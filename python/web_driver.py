@@ -42,6 +42,20 @@ BOOST_TARGETS = {
 CENTER_CATS = {"antiair"}
 
 
+# Layouts the clean-up already proved to be local optima for every small hand edit (final_touch finished its
+# tweak pass with nothing left to improve), per setup. The page runs rounds in the same worker, so the next round
+# skips re-checking them and spends the clean-up time on kick-and-repolish of the best layout instead.
+_POLISHED = {}
+
+
+def _setup_key(cfg):
+    return hash(json.dumps({k: v for k, v in cfg.items() if k not in ("search", "seed_states", "templates")}, sort_keys=True))
+
+
+def _state_key(st):
+    return (tuple(map(tuple, st["pos"])), tuple(map(tuple, st["lifts"])), tuple(map(tuple, st["vents"])))
+
+
 class _Stop(Exception):
     """Raised from the progress hook when the time limit is reached."""
 
@@ -278,7 +292,9 @@ def layout_json(m, res):
         pattern=info.get("pattern", 0.0), boosted_rooms=info.get("boosted", 0), gate_score=info.get("gate", 0.0),
         sweet_spot_shortfall=info["range_under"], sweet_spot_excess=info["range_over"],
         center_rooms=len(getattr(m, "CENTER_IDX", ())), center_distance=info.get("center_dist", 0.0),
-        resource_rooms_off_resource=info.get("res_off", 0),
+        resource_rooms_off_resource=info.get("res_off", 0),     # in rooms, by share of tiles off 'r' (2 of 6 = 0.33)
+        resource_tiles_on_ordinary=sum(m.ROOMS[r][2] * m.ROOMS[r][3] - _res_tiles(m, st["pos"][r][0], st["pos"][r][1], m.ROOMS[r][2], m.ROOMS[r][3])
+                                       for r in getattr(m, "RES_IDX", ())) if getattr(m, "RES_TILES", None) else 0,
         bonus_3x2=sum(1 for b in bonus if (b["w"], b["h"]) == (3, 2)), bonus_2x2=sum(1 for b in bonus if (b["w"], b["h"]) == (2, 2)),
     )
     res_tiles = sorted([list(t) for t in getattr(m, "RES_TILES", ())], key=lambda t: (t[1], t[0]))
@@ -329,9 +345,11 @@ def deck_state(m, rng, period, offset, nlifts):
     for r in order:
         w, h = m.ROOMS[r][2], m.ROOMS[r][3]
         if res_first and r in m.RES_IDX:              # resource rooms: resource space ('r' tiles) first
-            spots = [(x, y) for y in range(H - h + 1) for x in range(W - w + 1) if fits(r, x, y) and m.on_resource(x, y, w, h)]
+            spots = [(_res_tiles(m, x, y, w, h), -y, -x) for y in range(H - h + 1) for x in range(W - w + 1) if fits(r, x, y)]
+            spots = [c for c in spots if c[0] > 0]    # wholly on 'r' tiles, else the spot covering the most of them
             if spots:
-                put(r, *spots[0])
+                c = max(spots)
+                put(r, -c[2], -c[1])
                 continue
         if h == 2:
             placed = False
@@ -435,6 +453,13 @@ def template_state(m, tpl, rng):
     return None
 
 
+def _res_tiles(m, x, y, w, h):
+    """Resource ('r') tiles under a rectangle (engines without res_count: whole rectangle or nothing)."""
+    if hasattr(m, "res_count"):
+        return m.res_count(x, y, w, h)
+    return w * h if m.on_resource(x, y, w, h) else 0
+
+
 def _fill_free(m, st, anchored):
     occ = set()
     for r in anchored:
@@ -448,18 +473,24 @@ def _fill_free(m, st, anchored):
     for r in sorted((r for r in range(m.NR) if r not in anchored), key=lambda r: -m.ROOMS[r][2] * m.ROOMS[r][3]):
         w, h = m.ROOMS[r][2], m.ROOMS[r][3]
         spot = None
-        # resource rooms try resource space ('r' tiles) first, then anywhere they are allowed
-        for want_res in ((True, False) if res_first and r in m.RES_IDX else (False,)):
+        # resource rooms try resource space ('r' tiles) first (wholly, else the spot covering the most 'r'
+        # tiles: a room may straddle resource and ordinary tiles), then anywhere they are allowed
+        if res_first and r in m.RES_IDX:
+            cands = [(_res_tiles(m, x, y, w, h), -y, -x) for y in range(m.H - h + 1) for x in range(m.W - w + 1)
+                     if m.rect_ok(x, y, w, h, r) and not any((xx, yy) in occ for yy in range(y, y + h) for xx in range(x, x + w))]
+            cands = [c for c in cands if c[0] > 0]
+            if cands:
+                c = max(cands)
+                spot = (-c[2], -c[1])
+        if spot is None:
             for y in range(m.H - h + 1):
                 for x in range(m.W - w + 1):
-                    if (m.rect_ok(x, y, w, h, r) and (not want_res or m.on_resource(x, y, w, h))
+                    if (m.rect_ok(x, y, w, h, r)
                             and not any((xx, yy) in occ for yy in range(y, y + h) for xx in range(x, x + w))):
                         spot = (x, y)
                         break
                 if spot:
                     break
-            if spot:
-                break
         if spot is None:
             return False
         st["pos"][r] = spot
@@ -670,22 +701,49 @@ def run(cfg_json, source_path, emit_fn):
     if best is not None and hasattr(m, "final_touch"):
         emit(dict(type="log", msg="Final clean-up of the best layouts..."))
         rngf = random.Random(base_seed ^ 0xF1)
-        deadline = time.time() + (float(cleanup_s) if cleanup_s else max(4.0, min(20.0, 0.12 * (time_limit or 60))))
+        deadline = time.time() + (float(cleanup_s) if cleanup_s else max(4.0, min(30.0, 0.2 * (time_limit or 60))))
         cands = [best] + [r for _, r in sorted(population, key=lambda p: -p[0]) if r[2]["state"] != best[2]["state"]][:2]
         m.tick = lambda n: None                  # no time-limit stop inside the clean-up (it has its own deadline)
+        # (page only: with a fixed clean-up budget, the benchmark, results must not depend on earlier runs)
+        skey = _setup_key(cfg)
+        known = set()
+        if not cleanup_s:
+            known = _POLISHED[skey] = _POLISHED.pop(skey, set())     # latest setup last
+            for k in list(_POLISHED)[:-8]:                            # only the latest 8 setups
+                del _POLISHED[k]
         for res0 in cands:
             if time.time() > deadline:
                 break
+            if _state_key(res0[2]["state"]) in known:
+                continue                          # already a local optimum for every small edit
             try:
                 st2, r2 = m.final_touch(m.clone(res0[2]["state"]), res0, rngf, deadline)
             except Exception as e:                # never lose the search result over the clean-up
                 emit(dict(type="log", msg=f"Clean-up skipped: {e}"))
                 continue
+            if r2 and not cleanup_s and getattr(m, "TOUCH_FINISHED", False):
+                known.add(_state_key(r2[2]["state"]))
             if r2:
                 population = m.add_population(population, (r2[0], r2), pop_size)
                 if r2[0] > best_score:
                     best, best_score = r2, r2[0]
                     best_box[0] = best_score
+        # Time left (the best layouts were already polished): kick the best layout out of its local optimum and
+        # polish it again (Iterated Local Search), keeping what beats it. With a fixed clean-up budget
+        # (benchmark), `deep_seconds` sets this part's time explicitly (0 = off), so results stay repeatable.
+        deep_s = sc.get("deep_seconds")
+        deep_end = (time.time() + float(deep_s)) if (cleanup_s and deep_s) else (None if cleanup_s else deadline)
+        if deep_end and time.time() < deep_end and hasattr(m, "deep_polish"):
+            try:
+                st2, r2 = m.deep_polish(m.clone(best[2]["state"]), best, rngf, deep_end)
+            except Exception as e:
+                emit(dict(type="log", msg=f"Deep clean-up skipped: {e}"))
+                r2 = None
+            if r2 and r2[0] > best_score:
+                emit(dict(type="log", msg=f"Kick-and-repolish improved the best layout: {best_score:.1f} -> {r2[0]:.1f}"))
+                population = m.add_population(population, (r2[0], r2), pop_size)
+                best, best_score = r2, r2[0]
+                best_box[0] = best_score
         # Layouts that were not cleaned up but still have cut-off combat rooms: reconnect them too, so the
         # alternatives shown are not cut off either (each repair is bounded by its own, hull-sized budget).
         if getattr(m, "CONNECT_ALL", False) and hasattr(m, "repair_connections"):

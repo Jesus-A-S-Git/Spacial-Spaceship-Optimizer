@@ -617,7 +617,7 @@ function preflight() {
       if (!ok) continue;
       const n = r.w * r.h;
       if (!hasR) return true;
-      if (kind === "resource") { if (nr === n || (nx === n && cfgState.resource_anywhere)) return true; } else if (nx === n) return true;
+      if (kind === "resource") { if (nr === n || cfgState.resource_anywhere) return true; } else if (nx === n) return true;   // resource rooms may straddle r and x tiles
     }
     return false;
   };
