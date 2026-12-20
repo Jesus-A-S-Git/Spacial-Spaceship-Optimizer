@@ -33,6 +33,7 @@ const DEFAULTS = {
   ],
   resource_anywhere: true,
   place_bonus_rooms: true,
+  fill_gaps_armor: true,    // extra armor in leftover gaps that touch a combat room
   place_bonus_2x2: true,    // also 2x2 bonus rooms where a 3x2 no longer fits
   walk_noncombat: true,     // crew walk through every room (as in the game), not only combat rooms
   connect_all: true,        // after each search, add vents/lifts until every combat room is reachable
@@ -51,7 +52,7 @@ const DEFAULTS = {
     W_ARMOR_UNDER: 25, PRIORITY_UNDER_MULT: 2, W_ARMOR_OVER: 2,
     W_TRAVEL: 0.75, W_CORNER: 0.4, W_DISC: 20, CORNER_UNREACHABLE: 60,
     W_LIFT: 35, W_LTOUCH: 25, W_LIFT_BALANCE: 50, W_LIFT_COUNT: 18,
-    W_GAP: 2.5, W_EMPTY: 6, W_RUN: 6, W_ISO: 25, W_BONUS_3X2: 10, W_BONUS_2X2: 5,
+    W_GAP: 2.5, W_EMPTY: 6, W_POCKET: 0, W_RUN: 6, W_ISO: 25, W_BONUS_3X2: 10, W_BONUS_2X2: 5,
     W_SPREAD: 1.5, SPREAD_CAP: 24, W_VENT: 15, W_CENTER: 3, W_BOOST: 20, W_PATTERN: 3, W_SHELL: 3, W_NC_CLUSTER: 15, W_LIFT_DENSITY: 20, W_GATE: 10,
   },
   search: { iters: 1200, polish: 300, restarts: 0, time_limit: 300, seed: 1, stagnation: 0, population: 24, cores: 0 },
@@ -84,7 +85,7 @@ const WEIGHT_GROUPS = [
     ["W_LIFT", "Weak / broken lift"], ["W_LTOUCH", "Lift tile touching nothing"],
     ["W_LIFT_BALANCE", "Unbalanced lift traffic"], ["W_LIFT_COUNT", "Cost per lift"]]],
   ["Space and zoning", [
-    ["W_GAP", "Corridor tile"], ["W_EMPTY", "Unused interior tile"], ["W_RUN", "Long empty run"],
+    ["W_GAP", "Corridor tile"], ["W_EMPTY", "Unused interior tile"], ["W_POCKET", "Separate empty gap"], ["W_RUN", "Long empty run"],
     ["W_ISO", "Non-combat room touching armor/lift"],
     ["W_BONUS_3X2", "3x2 bonus room (reward per room)"], ["W_BONUS_2X2", "2x2 bonus room (reward per room, keep below 3x2)"]]],
   ["Priority spacing and vents", [
@@ -445,6 +446,8 @@ function buildRooms() {
   $("placeBonus2").checked = cfgState.place_bonus_2x2;
   $("placeBonus2").disabled = !cfgState.place_bonus_rooms;
   $("placeBonus2").onchange = (e) => { cfgState.place_bonus_2x2 = e.target.checked; saveSettings(); };
+  $("fillGapsArmor").checked = cfgState.fill_gaps_armor !== false;
+  $("fillGapsArmor").onchange = (e) => { cfgState.fill_gaps_armor = e.target.checked; saveSettings(); };
   $("resAnywhere").checked = cfgState.resource_anywhere;
   $("resAnywhere").onchange = (e) => { cfgState.resource_anywhere = e.target.checked; saveSettings(); };
 }
@@ -840,7 +843,7 @@ function buildConfig() {
   const rows = cfgState.hull.split("\n").map((r) => r.trim()).filter(Boolean);
   return {
     hull: rows, settings: cfgState.settings, priority_range: cfgState.priority_range,
-    combat_range: cfgState.combat_range, place_bonus_rooms: cfgState.place_bonus_rooms, place_bonus_2x2: cfgState.place_bonus_2x2,
+    combat_range: cfgState.combat_range, place_bonus_rooms: cfgState.place_bonus_rooms, place_bonus_2x2: cfgState.place_bonus_2x2, fill_gaps_armor: cfgState.fill_gaps_armor !== false,
     rooms: cfgState.rooms.map((r) => { const c = catOf(r.cat); return { name: r.name || c.label, short: r.short || "", cat: c.id, catLabel: c.label, kind: c.kind, w: r.w, h: r.h, count: r.count, armor: c.kind === "priority" || c.kind === "combat" ? (r.armor || "") : "" }; }),
     resource_anywhere: cfgState.resource_anywhere, search: cfgState.search,
     walk_noncombat: cfgState.walk_noncombat, vent_game_links: cfgState.walk_noncombat, connect_all: cfgState.connect_all,
@@ -1080,7 +1083,7 @@ function renderLayout() {
     ["Unreachable room pairs", s.unreachable_pairs, s.unreachable_pairs > 0], ["Lifts", s.lifts],
     ["Lift usage", Object.entries(s.lift_usage).map(([k, v]) => `x${k}: ${v}`).join(", ") || "-"],
     ["Vents (unlinked)", `${s.vents} (${s.vents_unlinked})`, s.vents_unlinked > 0],
-    ["Armor tiles placed", s.armor_wanted ? `${s.armor_tiles} of ${s.armor_wanted}` : s.armor_tiles, s.armor_wanted > s.armor_tiles], ["Armor touching no room", s.armor_touching_no_room, s.armor_touching_no_room > 0],
+    ["Armor tiles placed", (s.armor_wanted ? `${s.armor_tiles} of ${s.armor_wanted}` : s.armor_tiles) + (s.extra_armor ? ` + ${s.extra_armor} extra in leftover gaps` : ""), s.armor_wanted > s.armor_tiles], ["Armor touching no room", s.armor_touching_no_room, s.armor_touching_no_room > 0],
     ["Combat rooms with no armor", s.combat_rooms_without_armor, s.combat_rooms_without_armor > 0],
     ["Priority rooms with no armor", s.priority_rooms_without_armor, s.priority_rooms_without_armor > 0],
     ["Sweet-spot shortfall / excess", `${s.sweet_spot_shortfall.toFixed(0)} / ${s.sweet_spot_excess}`],

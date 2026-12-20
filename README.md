@@ -244,6 +244,27 @@ tiles (2 of 6 tiles off resource space = 2/6 of 50), and the search, the startin
 starts put each resource room where it covers the most `r` tiles first. With the option off, resource rooms stay
 wholly on `r` tiles. The layout stats give `resource_tiles_on_ordinary`.
 
+## Leftover gaps
+
+With a fixed room list and armor count, a layout always has the same number of leftover tiles; what the optimizer
+chooses is where they end up. Most are 1-2 tile gaps between rooms (88 of 110 pockets in 24 benchmark layouts), which
+players fill or close up by hand. Two settings do that:
+
+* **Put extra armor in leftover gaps** (*Armor, lifts and vents*, on by default; `FILL_GAPS_ARMOR`, `FILL_GAPS_MAX`):
+  every empty pocket of at most 3 tiles gets armor on its tiles that touch a combat room, beyond the armor count you
+  set. Tiles on crew's shortest routes stay empty. These tiles may touch non-combat rooms (they are not charged the
+  isolation penalty). The search scores layouts with them, so it also prefers layouts whose gaps sit where armor
+  helps. The stats show them as "80 of 80 + 9 extra in leftover gaps", and they are drawn and listed as armor.
+* **Separate empty gap** (*Scoring weights > Space and zoning*, `W_POCKET`, default 0 = off): a penalty per separate
+  pocket of unused tiles, on top of *Unused interior tile*. Scattered 1-tile gaps then cost more than one block of the
+  same size, so the clean-up slides rooms together to merge them (and a merged block can take a 2x2 bonus room). The
+  stats give `empty_pockets`. Off by default: at 4 it cut unused tiles only from 8.2 to 7.2 per benchmark layout
+  and cost about 1% armor value.
+
+Measured on the benchmark (8 ships x 3 seeds, fixed work, judged with gap filling): searching with gap filling leaves
+3.5 unused tiles per layout instead of 8.2, with 4.8 extra armor tiles in former gaps, the same armor value (196.7)
+and the same number of cut-off rooms. Real top-100 ships leave about 1.4.
+
 ## Bonus rooms (filler)
 
 After the search, *Fill leftover space with bonus rooms* (Advanced, on by default; `PLACE_BONUS_ROOMS`) fills

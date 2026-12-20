@@ -25,7 +25,7 @@ FLOAT_KEYS = {"PRIORITY_WEIGHT", "W_ARMOR", "W_UNARMORED", "W_PRIORITY_UNARMORED
               "W_TRAVEL", "W_CORNER", "W_DISC", "CORNER_UNREACHABLE", "W_LIFT", "W_LTOUCH",
               "W_LIFT_BALANCE", "W_LIFT_COUNT", "W_GAP", "W_EMPTY", "W_RUN", "W_ISO", "W_SPREAD",
               "SPREAD_CAP", "W_VENT", "W_ARMOR_UNDER", "PRIORITY_UNDER_MULT", "W_ARMOR_OVER", "W_SIDE", "W_CENTER", "W_PATTERN", "W_SHELL", "W_NC_CLUSTER", "W_LIFT_DENSITY", "W_BOOST", "W_GATE", "W_RES_OFF",
-              "W_BONUS_3X2", "W_BONUS_2X2"}
+              "W_BONUS_3X2", "W_BONUS_2X2", "W_POCKET"}
 # on/off switches that may also come in "settings" (e.g. benchmark_top.py --set PLACE_BONUS_ROOMS=1); they win
 # over the page's place_bonus_rooms / place_bonus_2x2 flags
 BOOL_KEYS = {"PLACE_BONUS_ROOMS": "place_bonus_rooms", "PLACE_BONUS_2X2": "place_bonus_2x2"}
@@ -99,6 +99,7 @@ def build_injection(cfg):
     sets = cfg.get("settings", {})
     for key, flag in BOOL_KEYS.items():
         lines.append(f"{key} = {bool(sets.get(key, cfg.get(flag, True)))}")
+    lines.append(f"FILL_GAPS_ARMOR = {bool(sets.get('FILL_GAPS_ARMOR', cfg.get('fill_gaps_armor', False)))}")
     lines.append(f"WALK_NONCOMBAT = {bool(cfg.get('walk_noncombat', False))}")
     lines.append(f"VENT_GAME_LINKS = {bool(cfg.get('vent_game_links', False))}")
     lines.append(f"CONNECT_ALL = {bool(cfg.get('connect_all', False))}")
@@ -279,7 +280,8 @@ def layout_json(m, res):
     legend = dict(m.SYMBOLS)
     legend.update(m.NONCOMBAT_SYMBOLS)
     stats = dict(
-        armor_tiles=len(info["armor"]), armor_wanted=int(m.ARMOR_COUNT), weighted_touchpoints=info["arm_sum"],
+        armor_tiles=len(info["armor"]) - info.get("extra_armor", 0), armor_wanted=int(m.ARMOR_COUNT),
+        extra_armor=info.get("extra_armor", 0), empty_pockets=info.get("pockets", 0), weighted_touchpoints=info["arm_sum"],
         avg_travel=info["avg"], corner_travel_max=info["cmax"], corner_travel_avg=info["cavg"],
         unreachable_pairs=info["unreach"], corridor_tiles=info["corridor"],
         weak_lift_columns=info["lift_pen"], lift_tiles_touching_nothing=info["lift_touch_bad"],
