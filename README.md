@@ -244,6 +244,54 @@ tiles (2 of 6 tiles off resource space = 2/6 of 50), and the search, the startin
 starts put each resource room where it covers the most `r` tiles first. With the option off, resource rooms stay
 wholly on `r` tiles. The layout stats give `resource_tiles_on_ordinary`.
 
+## Reach: the worst trip from each room
+
+*Average travel* only averages trips between combat rooms, so a room in the middle of the ship with no easy way to
+the far edge (or a room at one end behind a long detour) barely changes the score. **Reach** looks at each room's
+worst trip: the walking time (tiles, plus `LIFT_COST` per lift step) from that room to the room farthest from it.
+Every room counts: combat rooms to every room, and, with game-like walking, non-combat rooms to every combat room.
+Trips with no route at all are left out: cut-off combat rooms already cost *Connectivity*, and storage and other
+non-combat rooms that crew cannot reach are common on top ships.
+
+* *Worst trip per room (average)* (`W_REACH`): penalty per tile of the average worst trip over all rooms.
+* *Worst trip of the farthest room* (`W_REACH_MAX`): penalty per tile of the single longest one.
+
+The stats show both and name the farthest room ("Worst trip: average / worst room 33.6 / 51 (Bedroom #3)").
+
+On a tall hull the worst trip is mostly lift height, which no layout changes, so penalising it barely moves the
+search (weights 3 and 6 per tile improved it by 2-4% for 1-3% less armor). What the layout adds is the **detour**:
+the same worst trip minus the shortest trip the hull allows (straight across, plus the lift steps the height
+difference needs anyway). A room in the middle with no way toward one edge, or a deck reached only round the far
+end, has a long detour. Real top-100 ships have much shorter detours than the optimizer had:
+
+* *Detour per room (average)* (`W_DETOUR`, default 20 in the top-player style and on the page) and *Worst detour*
+  (`W_DETOUR_MAX`, default 6). A cut-off pair of combat rooms counts as a `CORNER_UNREACHABLE` (60) detour, so
+  cutting a far room off never looks shorter. The stats show "Detour (beyond the most direct route): average / worst".
+* Benchmark (8 ships x 3 seeds, fixed work): average worst detour per room 20.6 -> 16.2 tiles, worst room 43.1 ->
+  39.6, cut-off combat room pairs 214 -> 80, armor value 193.5 -> 188.4 (-2.6%). Weights 40 / 12 gave no more and
+  cost more armor. `W_REACH` / `W_REACH_MAX` (the raw worst trip) stay available, default 0.
+
+## Leftover gaps
+
+With a fixed room list and armor count, a layout always has the same number of leftover tiles; what the optimizer
+chooses is where they end up. Most are 1-2 tile gaps between rooms (88 of 110 pockets in 24 benchmark layouts), which
+players fill or close up by hand. Two settings do that:
+
+* **Put extra armor in leftover gaps** (*Armor, lifts and vents*, on by default; `FILL_GAPS_ARMOR`, `FILL_GAPS_MAX`):
+  every empty pocket of at most 3 tiles gets armor on its tiles that touch a combat room, beyond the armor count you
+  set. Tiles on crew's shortest routes stay empty. These tiles may touch non-combat rooms (they are not charged the
+  isolation penalty). The search scores layouts with them, so it also prefers layouts whose gaps sit where armor
+  helps. The stats show them as "80 of 80 + 9 extra in leftover gaps", and they are drawn and listed as armor.
+* **Separate empty gap** (*Scoring weights > Space and zoning*, `W_POCKET`, default 0 = off): a penalty per separate
+  pocket of unused tiles, on top of *Unused interior tile*. Scattered 1-tile gaps then cost more than one block of the
+  same size, so the clean-up slides rooms together to merge them (and a merged block can take a 2x2 bonus room). The
+  stats give `empty_pockets`. Off by default: at 4 it cut unused tiles only from 8.2 to 7.2 per benchmark layout
+  and cost about 1% armor value.
+
+Measured on the benchmark (8 ships x 3 seeds, fixed work, judged with gap filling): searching with gap filling leaves
+3.5 unused tiles per layout instead of 8.2, with 4.8 extra armor tiles in former gaps, the same armor value (196.7)
+and the same number of cut-off rooms. Real top-100 ships leave about 1.4.
+
 ## Bonus rooms (filler)
 
 After the search, *Fill leftover space with bonus rooms* (Advanced, on by default; `PLACE_BONUS_ROOMS`) fills

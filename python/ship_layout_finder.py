@@ -204,6 +204,21 @@ DUP_DISTANCE = 3                # Adjacency-signature distance used to identify 
 
 CORNER_UNREACHABLE = 60.0   # travel time assumed for an unreachable corner pair
 
+# 2b) REACH: how long crew take to get from each room to the room farthest from it (its worst trip). A room in the
+#     middle of the ship with no easy way to the far edge, or a room at one end behind a long detour, has a long
+#     worst trip. Every room counts: combat rooms to every room, and (with game-like walking, WALK_NONCOMBAT)
+#     non-combat rooms to every combat room. Trips with no route at all are left out (W_DISC covers cut-off combat
+#     rooms; storage and other non-combat rooms crew cannot reach are common on top ships).
+W_REACH = 0.0                  # penalty per tile of the average worst trip over all rooms
+W_REACH_MAX = 0.0              # penalty per tile of the single worst trip (the room farthest from everything)
+#     DETOUR: the same trips, minus the shortest trip the hull allows (straight across, plus the lift steps the
+#     height difference needs anyway). On a tall hull the worst trip is mostly lift height, which no layout changes;
+#     the detour is what the layout adds: a room in the middle with no way toward one edge, a deck reached only round
+#     the far end. Real top-100 ships have much shorter detours than layouts searched without this. A cut-off pair of
+#     combat rooms counts as a CORNER_UNREACHABLE detour (cutting a far room off never shortens it).
+W_DETOUR = 0.0                 # penalty per tile of the average worst detour over all rooms
+W_DETOUR_MAX = 0.0             # penalty per tile of the single worst detour
+
 # 7) Armor "sweet spot": how many armor tiles touching a room is good ENOUGH.
 #    A range is (low, high) = armor tiles orthogonally touching ONE room.
 #      * below low  : penalized, per missing tile
@@ -289,7 +304,7 @@ CONNECT_ALL = False
 #     Also on the command line:  --style top
 STYLE = "original"
 TOP_STYLE = dict(W_ARMOR=5.0, W_DISC=20.0, W_TRAVEL=0.75, W_CORNER=0.4, W_GAP=2.5,
-                 MIN_LIFTS=1, MAX_LIFTS=4, W_LIFT_COUNT=18.0)
+                 MIN_LIFTS=1, MAX_LIFTS=4, W_LIFT_COUNT=18.0, W_DETOUR=20.0, W_DETOUR_MAX=6.0)
 
 # ---- ROOMS: (width, height, how_many[, (armor_low, armor_high)]) ----------------------------------------------
 # Priority combat rooms: armor is concentrated on these (e.g. Reactors + Shield).
@@ -330,6 +345,13 @@ RESOURCE_ROOMS = [
 RESOURCE_ANYWHERE = True
 W_RES_OFF = 50.0        # penalty per resource room on ordinary tiles while the hull has resource space ('r'),
                         # charged by share: a room with 2 of its 6 tiles on ordinary tiles costs 2/6 of this
+FILL_GAPS_ARMOR = False # put extra armor (beyond ARMOR_COUNT) in small leftover gaps, as players do by hand: every
+                        # empty pocket of at most FILL_GAPS_MAX tiles, on its tiles that touch a combat room and that
+                        # crew do not walk through. These tiles may touch non-combat rooms (no W_ISO for them).
+                        # The search scores with it, so it also prefers layouts whose gaps sit where armor helps
+FILL_GAPS_MAX = 3       # largest pocket (tiles) counted as a gap to fill
+W_POCKET = 0.0          # penalty per separate pocket of unused tiles (scattered 1-tile gaps cost more than one
+                        # block of the same size, so the clean-up slides rooms together to close them up)
 BONUS_SIZE = (3, 2)     # filler rooms placed wherever they fit after the search
 BONUS_SIZE_2X2 = (2, 2) # second, smaller filler: only where a BONUS_SIZE room no longer fits
 PLACE_BONUS_2X2 = True  # also place 2x2 bonus rooms (only while PLACE_BONUS_ROOMS is on)
@@ -1962,6 +1984,28 @@ def _base_grid():
     return _BASE_GRID
 
 
+def _pockets(g, skip=()):
+    """Separate pockets (4-connected groups) of empty tiles ('.') on the grid, leaving out the tiles in `skip`."""
+    seen = set(skip)
+    out = []
+    for x0, y0 in ALL_TILES:
+        if g[y0][x0] != "." or (x0, y0) in seen:
+            continue
+        seen.add((x0, y0))
+        comp = [(x0, y0)]
+        k = 0
+        while k < len(comp):
+            x, y = comp[k]
+            k += 1
+            for dx, dy in NEIGH:
+                u = (x + dx, y + dy)
+                if 0 <= u[0] < W and 0 <= u[1] < H and u not in seen and g[u[1]][u[0]] == ".":
+                    seen.add(u)
+                    comp.append(u)
+        out.append(comp)
+    return out
+
+
 def finalize(state, final=False):
     """Finished layout and its score. final=True is only for OUTPUT (the driver's results, the CLI report): it
     adds the 2x2 bonus rooms and the per-room bonus reward. The search always scores with final=False, so it
@@ -2023,9 +2067,10 @@ def finalize(state, final=False):
 
     def adj_bad(x, y, w, h):
         for xx, yy in ring_of(x, y, w, h):
-            if 0 <= xx < W and 0 <= yy < H and g[yy][xx] in "AL":
+            if 0 <= xx < W and 0 <= yy < H and g[yy][xx] in "AL" and (xx, yy) not in extra_set:
                 return True
         return False
+    extra_set = ()
 
     def tuck(x, y, w, h):
         c = 0
@@ -2131,6 +2176,24 @@ def finalize(state, final=False):
         bonus_big = fill_bonus(*BONUS_SIZE)
         if final and PLACE_BONUS_2X2 and BONUS_SIZE_2X2 != BONUS_SIZE:
             bonus_small = fill_bonus(*BONUS_SIZE_2X2, keep=walk_tree_tiles() if NC else reserved)
+    extra_armor = 0
+    extra_set = ()
+    if FILL_GAPS_ARMOR:
+        # small leftover gaps become armor where they touch a combat room (players fill them by hand); tiles on
+        # crew's shortest routes from the first combat room stay empty
+        if near_c is None:
+            near_c = _near_combat(rings)
+        cand = [p for p in _pockets(g) if len(p) <= FILL_GAPS_MAX]
+        cand = [t for p in cand for t in p if t in near_c]
+        if cand:
+            keep = walk_tree_tiles() if NC else reserved
+            extra_set = set()
+            for x, y in cand:
+                if (x, y) not in keep:
+                    g[y][x] = "A"
+                    armor.append((x, y))
+                    extra_set.add((x, y))
+            extra_armor = len(extra_set)
 
     long_extra = 0
     dots = []                                  # empty tiles (walkable below)
@@ -2145,9 +2208,31 @@ def finalize(state, final=False):
     walk = set(lifts)
     walk |= floor_tiles(pos)
     walk.update(dots)
-    adj, reps, vl = make_graph(pos, lifts, vents, tiles, walk)
+    reach_on = bool(W_REACH or W_REACH_MAX or W_DETOUR or W_DETOUR_MAX) and NC > 0
+    # (reach: non-combat rooms are destinations too when crew walk through them; their anchors become nodes)
+    nc_reps = [(pos[r][0] + (ROOMS[r][2] - 1) // 2, pos[r][1] + ROOMS[r][3] - 1) for r in range(NC, NR)] \
+        if reach_on and WALK_NONCOMBAT else []
+    if nc_reps:
+        reps = reps_of(pos)
+        vl = vent_links(pos, vents, tiles)
+        extra = set(reps) | set(nc_reps)
+        for _, links in vl:
+            for ft, _, _ in links:
+                extra.add(ft)
+        adj = build_graph(walk, lifts, extra, vl)
+    else:
+        adj, reps, vl = make_graph(pos, lifts, vents, tiles, walk)
     nodes, idx, nbr = index_graph(adj)
     ri = [idx.get(t) for t in reps]
+    nci = [idx.get(t) for t in nc_reps]
+    nc_ids = {k for k in nci if k is not None}
+    ecc = [0.0] * (NC + len(nc_reps)) if reach_on else None
+    det = [0.0] * (NC + len(nc_reps)) if reach_on else None       # worst detour per room
+    anc = (list(reps) + list(nc_reps)) if reach_on else None
+    vstep = 1 + LIFT_COST
+
+    def direct(a, b):                    # shortest possible trip: straight across, lift steps where it must climb
+        return abs(anc[a][0] - anc[b][0]) + vstep * abs(anc[a][1] - anc[b][1])
     cr = corner_rooms(pos)
     crs = set(cr)
     cr_ids = {ri[c] for c in cr if ri[c] is not None}
@@ -2161,18 +2246,55 @@ def finalize(state, final=False):
         si = ri[i]
         if si is None:                      # room anchor joined to nothing: every other room unreachable
             unreach += NC - 1 - i
+            if det is not None and NC > 1:      # (cut off from every combat room: a long detour, as above)
+                det[i] = max(det[i], CORNER_UNREACHABLE)
+                for j in range(i + 1, NC):
+                    det[j] = max(det[j], CORNER_UNREACHABLE)
             if i in crs:
                 corner_d[i] = {}
             continue
         tg = {ri[j] for j in range(i + 1, NC) if ri[j] is not None}
         if i in crs:
             tg |= cr_ids
+        if ecc is not None:
+            tg |= nc_ids
         d, pr = dijkstra_idx(si, nbr, tg)
+        if ecc is not None:
+            for k, nk in enumerate(nci):
+                dk = d[nk] if nk is not None else _INF
+                if dk == _INF:
+                    continue                 # (no route at all: not a trip; cut-off combat rooms cost W_DISC)
+                if dk > ecc[i]:
+                    ecc[i] = dk
+                if dk > ecc[NC + k]:
+                    ecc[NC + k] = dk
+                dx_ = dk - direct(i, NC + k)
+                if dx_ > det[i]:
+                    det[i] = dx_
+                if dx_ > det[NC + k]:
+                    det[NC + k] = dx_
         if i in crs:
             corner_d[i] = {reps[c]: d[ri[c]] for c in cr if ri[c] is not None and d[ri[c]] < _INF}
         for j in range(i + 1, NC):
             tj = ri[j]
             dj = d[tj] if tj is not None else _INF
+            if ecc is not None and dj == _INF:
+                # a cut-off pair of combat rooms counts as a long detour, so cutting a far room off never looks
+                # like a shorter worst trip
+                if CORNER_UNREACHABLE > det[i]:
+                    det[i] = CORNER_UNREACHABLE
+                if CORNER_UNREACHABLE > det[j]:
+                    det[j] = CORNER_UNREACHABLE
+            if ecc is not None and dj != _INF:
+                if dj > ecc[i]:
+                    ecc[i] = dj
+                if dj > ecc[j]:
+                    ecc[j] = dj
+                dx_ = dj - direct(i, j)
+                if dx_ > det[i]:
+                    det[i] = dx_
+                if dx_ > det[j]:
+                    det[j] = dx_
             if dj == _INF:
                 unreach += 1
                 continue
@@ -2191,6 +2313,11 @@ def finalize(state, final=False):
                 node = prev
     avg = total / cnt if cnt else 99.0
     cmax, cavg = corner_stats(corner_d, reps, cr)
+    reach_avg = sum(ecc) / len(ecc) if ecc else 0.0
+    reach_max = max(ecc) if ecc else 0.0
+    detour_avg = sum(det) / len(det) if det else 0.0
+    detour_max = max(det) if det else 0.0
+    reach_worst = (list(range(NC)) + list(range(NC, NR)))[ecc.index(reach_max)] if ecc and reach_max > 0 else None
 
     traffic_total = sum(lift_usage.values())
     if len(lift_usage) > 1 and traffic_total:
@@ -2203,6 +2330,7 @@ def finalize(state, final=False):
     # Empty interior cells not reserved for walking are genuinely underused space.
     # Required corridors stay exempt so the optimizer doesn't fill in its own routes.
     empty_unused = len(dots) - sum(1 for t in reserved if g[t[1]][t[0]] == ".")
+    pockets = len(_pockets(g, reserved)) if W_POCKET else 0
     # Armor touching each room, judged against that room's sweet-spot range.
     touch = Counter()
     for x, y in armor:
@@ -2261,9 +2389,10 @@ def finalize(state, final=False):
              - W_PRIORITY_UNARMORED * unarmored_priority
              - W_ARMOR_UNDER * under_units - W_ARMOR_OVER * over_units
              - W_TRAVEL * avg - W_GAP * len(reserved) - W_DISC * unreach
+             - W_REACH * reach_avg - W_REACH_MAX * reach_max - W_DETOUR * detour_avg - W_DETOUR_MAX * detour_max
              - W_LIFT * lift_penalty(state, tiles) - W_RUN * long_extra - W_ISO * iso - W_LTOUCH * lift_touch_bad
              - W_VENT * vpen - W_FLOAT * floating - W_CORNER * 0.5 * (cmax + cavg) + W_SPREAD * spread
-             - W_EMPTY * empty_unused - W_LIFT_BALANCE * lift_balance_pen
+             - W_EMPTY * empty_unused - W_POCKET * pockets - W_LIFT_BALANCE * lift_balance_pen
              - W_LIFT_COUNT * len(state["lifts"])
              - W_RES_OFF * res_off
              + side_bonus
@@ -2290,7 +2419,9 @@ def finalize(state, final=False):
                 shell=shell, nc_alone=nc_alone, lift_density_pen=lift_density_pen,
                 edge_tiles=dict(edge_tiles), ring_tiles=dict(ring_tiles),
                 center_dist=center_dist, center_point=combat_center(pos), pattern=pattern,
-                boosted=boosted, gate=gate, res_off=res_off, bonus_3x2=bonus_big, bonus_2x2=bonus_small)
+                boosted=boosted, gate=gate, res_off=res_off, bonus_3x2=bonus_big, bonus_2x2=bonus_small,
+                extra_armor=extra_armor, pockets=pockets, reach_avg=reach_avg, reach_max=reach_max, reach_worst=reach_worst,
+                detour_avg=detour_avg, detour_max=detour_max)
     return score, g, info
 
 
