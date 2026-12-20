@@ -726,13 +726,34 @@ def run(cfg_json, source_path, emit_fn):
             except Exception as e:                # never lose the search result over the clean-up
                 emit(dict(type="log", msg=f"Clean-up skipped: {e}"))
                 continue
-            if r2 and not cleanup_s and getattr(m, "TOUCH_FINISHED", False):
-                known.add(_state_key(r2[2]["state"]))
+            if r2 and not cleanup_s and getattr(m, "TOUCH_FINISHED", False) and r2[0] <= res0[0] + 1e-6:
+                known.add(_state_key(r2[2]["state"]))     # a whole pass found nothing: a proven local optimum
             if r2:
                 population = m.add_population(population, (r2[0], r2), pop_size)
                 if r2[0] > best_score:
                     best, best_score = r2, r2[0]
                     best_box[0] = best_score
+        # A second (third...) clean-up pass on the best layout still gains a lot: each pass's edits open up
+        # new swaps, slides and shoves for the next. Repeat until a pass gains (almost) nothing, at most
+        # `touch_passes` more passes (default 3; fixed, so benchmark results stay repeatable).
+        for _ in range(int(sc.get("touch_passes", 3))):
+            if time.time() > deadline or _state_key(best[2]["state"]) in known:
+                break
+            try:
+                st2, r2 = m.final_touch(m.clone(best[2]["state"]), best, rngf, deadline)
+            except Exception as e:
+                emit(dict(type="log", msg=f"Clean-up pass skipped: {e}"))
+                break
+            gain = (r2[0] - best_score) if r2 else 0.0
+            if r2 and gain > 1e-6 and r2[2]["unreach"] <= best[2]["unreach"]:
+                emit(dict(type="log", msg=f"Another clean-up pass improved the best layout: {best_score:.1f} -> {r2[0]:.1f}"))
+                population = m.add_population(population, (r2[0], r2), pop_size)
+                best, best_score = r2, r2[0]
+                best_box[0] = best_score
+            if gain <= max(1.0, 0.002 * abs(best_score)):
+                if not cleanup_s and getattr(m, "TOUCH_FINISHED", False) and gain <= 1e-6:
+                    known.add(_state_key(best[2]["state"]))
+                break
         # Time left (the best layouts were already polished): kick the best layout out of its local optimum and
         # polish it again (Iterated Local Search), keeping what beats it. With a fixed clean-up budget
         # (benchmark), `deep_seconds` sets this part's time explicitly (0 = off), so results stay repeatable.

@@ -3396,6 +3396,7 @@ def lift_tweaks(st, rng):
             c = _with(st, lifts=[l for j, l in enumerate(lifts) if j != i])
             if c:
                 out.append(c)
+    out += lift_shove_cands(st, rng)
     if len(lifts) < MAX_LIFTS:
         seen = set()
         for _ in range(30):
@@ -3405,6 +3406,27 @@ def lift_tweaks(st, rng):
                 c = _with(st, lifts=list(lifts) + [lf])
                 if c:
                     out.append(c)
+    return out
+
+
+def lift_shove_cands(st, rng, reach=4):
+    """Lift edits that go THROUGH rooms, as a player would: make a lift 1-`reach` tiles longer at either end, or
+    move it a column, and shove the rooms in its way aside (legalize). This is how a deck the lifts stop short of
+    gets connected when no free column runs there."""
+    out = []
+    for i, (x, y0, y1) in enumerate(st["lifts"]):
+        tries = [(x, y0 - k, y1) for k in range(1, reach + 1)] + [(x, y0, y1 + k) for k in range(1, reach + 1)] + \
+                [(x - 1, y0, y1), (x + 1, y0, y1)]
+        for nl in tries:
+            if not all(free_tile(nl[0], yy) for yy in range(nl[1], nl[2] + 1)):
+                continue
+            s = dict(pos=list(st["pos"]), lifts=list(st["lifts"]), vents=list(st["vents"]))
+            s["lifts"][i] = nl
+            if s["lifts"] == st["lifts"] or not legalize(s, set(), rng, 40):
+                continue
+            c = trim_lifts(s)
+            if c and c["pos"] != st["pos"]:      # (moves over free tiles only are in lift_tweaks already)
+                out.append(c)
     return out
 
 
@@ -3501,8 +3523,24 @@ def final_touch(st, res, rng, deadline=None):
     st, res = band_polish(st, res, deadline)
     if deadline:
         st, res = swap_polish(st, res, deadline, rng=rng)
+    alt = None
     if CONNECT_ALL:
-        st, res = repair_connections(st, res, rng, moves=True)
+        st_r, res_r = repair_connections(st, res, rng, moves=True, keep_worse=True)
+        if res_r is not res and res_r[2]["unreach"] >= res[2]["unreach"] and res_r[0] <= res[0]:
+            alt = (st_r, res_r)          # scores worse as it stands, but often polishes to better: tried below
+        else:
+            st, res = st_r, res_r
+    st3, res3, done = _touch_tail(st, res, rng, deadline, end)
+    if alt and (not end or time.time() < end):
+        st4, res4, done4 = _touch_tail(alt[0], alt[1], rng, deadline, end)
+        if res4[0] > res3[0] and res4[2]["unreach"] <= res3[2]["unreach"]:
+            st3, res3, done = st4, res4, done4
+    TOUCH_FINISHED = done and (not end or time.time() <= end)
+    return st3, res3
+
+
+def _touch_tail(st, res, rng, deadline, end):
+    """The end of final_touch: drop unneeded vents, close up empty space, then every small hand edit."""
     if st["vents"]:
         st, res = prune_vents(st, res)
     # last: close up empty space (slide rooms until they touch, let rooms / decks fall together, close floor
@@ -3526,8 +3564,7 @@ def final_touch(st, res, rng, deadline=None):
             if res4 is not res3:
                 done = False
             st3, res3 = st4, res4
-    TOUCH_FINISHED = done and (not end or time.time() <= end)
-    return st3, res3
+    return st3, res3, done
 
 
 TOUCH_FINISHED = False     # set by final_touch: True when its last tweak pass found nothing left to improve
@@ -3639,7 +3676,7 @@ def gap_slides(st, max_gap=3):
     return out
 
 
-def repair_connections(st, res, rng, rounds=12, moves=False):
+def repair_connections(st, res, rng, rounds=12, moves=False, keep_worse=False):
     """CONNECT_ALL: while combat rooms are cut off, add the vent or lift that reconnects the most.
     moves=True also tries closing short floor gaps (gap_slides) and small moves of each cut-off room: slower,
     used for the final clean-up."""
@@ -3657,6 +3694,8 @@ def repair_connections(st, res, rng, rounds=12, moves=False):
                 if lf and lf not in seen:
                     seen.add(lf)
                     cands.append(dict(pos=cur["pos"], lifts=list(cur["lifts"]) + [lf], vents=cur["vents"]))
+        if moves:                                       # lifts stretched or moved through rooms (rooms shoved aside)
+            cands += lift_shove_cands(cur, rng)
         for r in (cut_off(cur, True) or ()) if moves else ():          # cut-off rooms: small moves of the room alone
             x0, y0 = cur["pos"][r]
             for dy in (0, -1, 1, -2, 2):
@@ -3683,7 +3722,11 @@ def repair_connections(st, res, rng, rounds=12, moves=False):
     if cur is st:
         return st, res
     r = finalize(cur)
-    return (cur, r) if r else (st, res)
+    # keep the change only when the scored layout really has fewer cut-off rooms or scores higher: the walk
+    # graph above ignores armor, so "reconnected" can still score far worse (and shoved rooms can cost a lot)
+    if r and (keep_worse or (res and (r[2]["unreach"] < res[2]["unreach"] or r[0] > res[0]))):
+        return cur, r
+    return (st, res) if res else ((cur, r) if r else (st, res))
 
 
 def run_restart(args):

@@ -149,10 +149,18 @@ optimizer learned:
   optimizer tries each small edit a player would make by hand and keeps the best one that raises the score without
   cutting off a combat room: move the room to any free spot on the hull (the nearest 20 and 20 random far ones),
   nudge it 1-3 tiles and shove what is in the way, or swap it with a room of another size (floor rows lined up);
-  move a lift 1-2 columns, make it longer or shorter at either end, remove or add one; remove, move or add a vent.
+  move a lift 1-2 columns, make it longer or shorter at either end, remove or add one; stretch a lift 1-4 tiles or
+  move it a column through rooms, shoving them aside; remove, move or add a vent.
   Cheap edits run until they find nothing, then a pass with the swaps; this repeats until a whole pass finds nothing.
   On 4 benchmark layouts the old engine had already cleaned up, this still found +19 to +308 points (about 20-30 s
   each). It always gets at least 40% of the clean-up time.
+* **Repeat the clean-up** (`search.touch_passes`, default 3): the whole clean-up runs again on the best layout until
+  a pass gains almost nothing (at most 3 more passes, within the clean-up time). Each pass's edits open up new swaps,
+  slides and shoves for the next. On the benchmark (8 ships x 3 seeds, fixed work) this raised the mean score from
+  -475 to -207, better on all 24 runs, armor value 189.3 -> 193.2, and left no combat room cut off (38 pairs before),
+  for about 40% more run time. The reconnect step also no longer accepts a layout that scores worse (its walk check
+  ignores armor; one ship went -611 -> -2768); such a reconnect is polished as a second candidate and kept only if it
+  then wins.
 * **Kick and repolish** (`deep_polish`; on the page, and in the benchmark only with `search.deep_seconds`): a layout
   for which a whole pass of the step above found nothing left to improve is remembered by the worker, so the next round
   does not check it again (far free spots and new lift spots are sampled, so this is a strong local optimum, not a proof). The clean-up time that frees up goes to
