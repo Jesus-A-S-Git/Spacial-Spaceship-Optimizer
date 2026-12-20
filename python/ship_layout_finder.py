@@ -319,7 +319,8 @@ NONCOMBAT_ROOMS = [
 #   * ONLY resource rooms may be placed on 'r' tiles: every other room, lift, vent, armor and filler is
 #     kept off them
 #   * resource rooms are scored exactly like non-combat rooms (never attract armor, never walkable)
-#   * with RESOURCE_ANYWHERE = True they may also sit on ordinary 'x' tiles (never straddling both kinds);
+#   * with RESOURCE_ANYWHERE = True they may also sit on ordinary 'x' tiles, wholly or PARTLY (a room may
+#     straddle resource and ordinary tiles, e.g. 4 tiles on 'r' and 2 on 'x' when that packs better);
 #     False confines them to 'r' space
 # Each entry is (name, symbol, width, height, how_many); symbols must be unused (not . # A L V x ~ P, digits...)
 RESOURCE_ROOMS = [
@@ -327,7 +328,8 @@ RESOURCE_ROOMS = [
     # ("Storage", "S", 3, 2, 2),
 ]
 RESOURCE_ANYWHERE = True
-W_RES_OFF = 50.0        # penalty per resource room on ordinary tiles while the hull has resource space ('r')
+W_RES_OFF = 50.0        # penalty per resource room on ordinary tiles while the hull has resource space ('r'),
+                        # charged by share: a room with 2 of its 6 tiles on ordinary tiles costs 2/6 of this
 BONUS_SIZE = (3, 2)     # filler rooms placed wherever they fit after the search
 BONUS_SIZE_2X2 = (2, 2) # second, smaller filler: only where a BONUS_SIZE room no longer fits
 PLACE_BONUS_2X2 = True  # also place 2x2 bonus rooms (only while PLACE_BONUS_ROOMS is on)
@@ -624,7 +626,8 @@ def free_tile(x, y):
 
 def rect_ok(x, y, w, h, r=None):
     """True if the w x h rectangle lies on hull tiles AND respects resource space (O(1)): only resource
-    rooms (room index r in RES_IDX) may use 'r' tiles; they never straddle resource and ordinary tiles."""
+    rooms (room index r in RES_IDX) may use 'r' tiles. With RESOURCE_ANYWHERE they may use ordinary tiles too,
+    also partly (straddling both kinds); without it they stay wholly on 'r' tiles."""
     if x < 0 or y < 0 or x + w > W or y + h > H:
         return False
     if PS[y + h][x + w] - PS[y][x + w] - PS[y + h][x] + PS[y][x] != w * h:
@@ -633,7 +636,7 @@ def rect_ok(x, y, w, h, r=None):
         return True
     n = PR[y + h][x + w] - PR[y][x + w] - PR[y + h][x] + PR[y][x]
     if r is not None and r in RES_IDX:
-        return n == w * h or (n == 0 and RESOURCE_ANYWHERE)
+        return n == w * h or RESOURCE_ANYWHERE
     return n == 0
 
 
@@ -642,11 +645,22 @@ def on_resource(x, y, w, h):
     return bool(RES_TILES) and PR[y + h][x + w] - PR[y][x + w] - PR[y + h][x] + PR[y][x] == w * h
 
 
+def res_count(x, y, w, h):
+    """Resource ('r') tiles under the rectangle (O(1)). Assumes it is inside the grid."""
+    return PR[y + h][x + w] - PR[y][x + w] - PR[y + h][x] + PR[y][x] if RES_TILES else 0
+
+
 def resource_off(pos):
-    """Resource rooms that sit on ordinary tiles although the hull has resource space."""
+    """How much of the resource rooms sits on ordinary tiles although the hull has resource space, in rooms:
+    each room counts the share of its tiles that are ordinary (1 = wholly off resource space, 1/3 = 2 of 6
+    tiles off), so a room that straddles both kinds costs only for the tiles it takes from ordinary space."""
     if not (RES_TILES and RES_IDX):
         return 0
-    return sum(1 for r in RES_IDX if not on_resource(pos[r][0], pos[r][1], ROOMS[r][2], ROOMS[r][3]))
+    off = 0.0
+    for r in RES_IDX:
+        w, h = ROOMS[r][2], ROOMS[r][3]
+        off += 1.0 - res_count(pos[r][0], pos[r][1], w, h) / (w * h)
+    return round(off, 6)
 
 
 def clone(st):
@@ -1308,30 +1322,34 @@ def init_state_decks(rng, deadline=None):
         floors, cap = pick_floors(rng, 1.15 + 0.4 * min(1.0, attempt / 400))
         if floors is None:
             return None
-        cols = [x for x in range(W) if all(free_tile(x, y) for y in range(floors[0], floors[-1] + 1))]
-        if len(cols) < START_LIFTS:
-            continue
-        lx = pick_lift_cols(rng, cols, START_LIFTS)
-        if lx is None:
-            continue
         rng.shuffle(combat)
         rng.shuffle(other)
         pos = [None] * NR
         deck_rooms = combat + other
+        taken = set()
         if RES_TILES and RES_IDX:
             # resource rooms go into resource space first (they are the only rooms allowed there)
-            taken = set()
             for r in sorted(RES_IDX, key=lambda r: -ROOMS[r][2] * ROOMS[r][3]):
                 w, h = ROOMS[r][2], ROOMS[r][3]
-                spot = next(((x, y) for y in range(H - h, -1, -1) for x in range(W - w + 1)
-                             if rect_ok(x, y, w, h, r) and on_resource(x, y, w, h)
-                             and not any(t in taken for t in rect_tiles(x, y, w, h))), None)
+                # wholly on resource space first; else the spot covering the most resource tiles (a room may
+                # straddle resource and ordinary tiles), never one with no resource tile at all
+                cands = [(res_count(x, y, w, h), (x, y)) for y in range(H - h, -1, -1) for x in range(W - w + 1)
+                         if rect_ok(x, y, w, h, r) and res_count(x, y, w, h) > 0
+                         and not any(t in taken for t in rect_tiles(x, y, w, h))]
+                spot = max(cands, key=lambda c: c[0])[1] if cands else None
                 if spot:
                     pos[r] = spot
                     taken.update(rect_tiles(spot[0], spot[1], w, h))
             if not RESOURCE_ANYWHERE and any(pos[r] is None for r in RES_IDX):
                 return None                  # resource space too small for the resource rooms
             deck_rooms = [r for r in deck_rooms if pos[r] is None]
+        # lift columns after the resource rooms: a resource room may straddle into ordinary tiles
+        cols = [x for x in range(W) if all(free_tile(x, y) and (x, y) not in taken for y in range(floors[0], floors[-1] + 1))]
+        if len(cols) < START_LIFTS:
+            continue
+        lx = pick_lift_cols(rng, cols, START_LIFTS)
+        if lx is None:
+            continue
         rows, widths = [[] for _ in floors], [0] * len(floors)
         for r in deck_rooms:
             d = min(range(len(floors)), key=lambda k: widths[k] / max(1, cap[floors[k]]) + rng.random() * 0.03)
@@ -1343,7 +1361,8 @@ def init_state_decks(rng, deadline=None):
             for r in rows[d]:
                 w, h = ROOMS[r][2], ROOMS[r][3]
                 while x + w <= W:
-                    if (not shove and any(x <= L < x + w for L in lx)) or not rect_ok(x, floor - h + 1, w, h, r):
+                    if ((not shove and any(x <= L < x + w for L in lx)) or not rect_ok(x, floor - h + 1, w, h, r)
+                            or (taken and any(t in taken for t in rect_tiles(x, floor - h + 1, w, h)))):
                         x += 1
                     else:
                         break
@@ -1380,8 +1399,9 @@ def init_state_packed(rng, deadline=None):
             if not spots:
                 okk = False
                 break
-            if r in RES_IDX and RES_TILES:                  # resource rooms: resource space first
-                spots = [t for t in spots if on_resource(t[0], t[1], w, h)] or spots
+            if r in RES_IDX and RES_TILES:                  # resource rooms: resource space first (wholly, else the most of it)
+                most = max(res_count(t[0], t[1], w, h) for t in spots)
+                spots = [t for t in spots if res_count(t[0], t[1], w, h) == most]
             x, y = spots[rng.randrange(min(len(spots), 4))]
             pos[r] = (x, y)
             used.update((xx, yy) for yy in range(y, y + h) for xx in range(x, x + w))
@@ -3146,11 +3166,205 @@ def compact_polish(st, res, deadline=None, passes=2):
     return cur, best
 
 
+def _blocked_tiles(st, skip=()):
+    """Tiles taken by rooms (other than those in `skip`), lifts and vents."""
+    pos = st["pos"]
+    blocked = set()
+    for q, (qx, qy) in enumerate(pos):
+        if q not in skip:
+            blocked.update(rect_tiles(qx, qy, ROOMS[q][2], ROOMS[q][3]))
+    for lx, y0, y1 in st["lifts"]:
+        blocked.update((lx, yy) for yy in range(y0, y1 + 1))
+    blocked.update(tuple(v) for v in st["vents"])
+    return blocked
+
+
+def _with(st, pos=None, lifts=None, vents=None):
+    cand = dict(pos=list(st["pos"]) if pos is None else pos, lifts=list(st["lifts"]) if lifts is None else lifts,
+                vents=list(st["vents"]) if vents is None else vents)
+    return trim_lifts(cand)
+
+
+TWEAK_FREE_SPOTS = 40      # free spots tried per room in one tweak pass (nearest half + random half)
+
+
+def room_tweaks(st, r, rng, kinds=("free", "nudge", "swap")):
+    """Every small hand edit of room r: move it to a free spot anywhere on the hull (nearest spots and a random
+    sample of far ones), nudge it 1-3 tiles and shove what is in the way, or swap it with a room of another
+    size (bottom rows lined up, then shoved legal). `kinds` picks which of these ("free", "nudge", "swap")."""
+    pos = st["pos"]
+    x0, y0 = pos[r]
+    w, h = ROOMS[r][2], ROOMS[r][3]
+    out = []
+    # 1) free spots: no other room, lift or vent under it
+    free = []
+    blocked = _blocked_tiles(st, skip=(r,)) if "free" in kinds else None
+    for y in range(H - h + 1) if "free" in kinds else ():
+        for x in range(W - w + 1):
+            if (x, y) != (x0, y0) and rect_ok(x, y, w, h, r) and not any(t in blocked for t in rect_tiles(x, y, w, h)):
+                free.append((abs(x - x0) + abs(y - y0), x, y))
+    free.sort()
+    if len(free) > TWEAK_FREE_SPOTS:
+        half = TWEAK_FREE_SPOTS // 2
+        free = free[:half] + rng.sample(free[half:], TWEAK_FREE_SPOTS - half)
+    for _, x, y in free:
+        p = list(pos)
+        p[r] = (x, y)
+        c = _with(st, pos=p)
+        if c:
+            out.append(c)
+    # 2) nudges that shove neighbours out of the way (the room stays where it is put)
+    for dx, dy in ((-1, 0), (1, 0), (-2, 0), (2, 0), (-3, 0), (3, 0), (0, -1), (0, 1), (0, -2), (0, 2),
+                   (-1, -2), (1, -2), (-1, 2), (1, 2)) if "nudge" in kinds else ():
+        if not rect_ok(x0 + dx, y0 + dy, w, h, r):
+            continue
+        s = dict(pos=list(pos), lifts=list(st["lifts"]), vents=list(st["vents"]))
+        s["pos"][r] = (x0 + dx, y0 + dy)
+        if legalize(s, {r}, rng):
+            c = trim_lifts(s)
+            if c:
+                out.append(c)
+    # 3) swap with a room of another size: each takes the other's floor row, lined up left or right
+    for q in range(NR) if "swap" in kinds else ():
+        if q == r or ROOMS[q][2:4] == (w, h):
+            continue
+        qx, qy = pos[q]
+        qw, qh = ROOMS[q][2], ROOMS[q][3]
+        for right in (False, True):
+            nr_ = (qx + qw - w if right else qx, qy + qh - h)
+            nq_ = (x0 + w - qw if right else x0, y0 + h - qh)
+            if not (rect_ok(*nr_, w, h, r) and rect_ok(*nq_, qw, qh, q)):
+                continue
+            s = dict(pos=list(pos), lifts=list(st["lifts"]), vents=list(st["vents"]))
+            s["pos"][r], s["pos"][q] = nr_, nq_
+            if legalize(s, {r, q}, rng, 40):
+                c = trim_lifts(s)
+                if c:
+                    out.append(c)
+    return out
+
+
+def lift_tweaks(st, rng):
+    """Every small hand edit of the lifts: move a lift 1-2 columns, make it 1-2 tiles longer or shorter at
+    either end, remove it (above MIN_LIFTS), or add one placed straight between two decks (below MAX_LIFTS)."""
+    out = []
+    lifts = st["lifts"]
+    for i, (x, y0, y1) in enumerate(lifts):
+        for nl in ((x - 1, y0, y1), (x + 1, y0, y1), (x - 2, y0, y1), (x + 2, y0, y1),
+                   (x, y0 - 1, y1), (x, y0 - 2, y1), (x, y0 + 1, y1), (x, y0 + 2, y1),
+                   (x, y0, y1 + 1), (x, y0, y1 + 2), (x, y0, y1 - 1), (x, y0, y1 - 2),
+                   (x, y0 - 1, y1 - 1), (x, y0 + 1, y1 + 1)):
+            if nl[2] - nl[1] < 1:
+                continue
+            ls = list(lifts)
+            ls[i] = nl
+            c = _with(st, lifts=ls)
+            if c:
+                out.append(c)
+        if len(lifts) > MIN_LIFTS:
+            c = _with(st, lifts=[l for j, l in enumerate(lifts) if j != i])
+            if c:
+                out.append(c)
+    if len(lifts) < MAX_LIFTS:
+        seen = set()
+        for _ in range(30):
+            lf = fit_lift(st, rng)
+            if lf and lf not in seen:
+                seen.add(lf)
+                c = _with(st, lifts=list(lifts) + [lf])
+                if c:
+                    out.append(c)
+    return out
+
+
+def vent_tweaks(st):
+    """Every small hand edit of the vents: remove one, move one to another gap, or add one (up to VENT_COUNT)."""
+    if VENT_COUNT <= 0:
+        return []
+    out = []
+    vents = [tuple(v) for v in st["vents"]]
+    spots = [sp for sp in vent_gap_spots(st) if sp not in vents]
+    for i in range(len(vents)):
+        out.append(_with(st, vents=vents[:i] + vents[i + 1:]))
+        for sp in spots:
+            vs = list(vents)
+            vs[i] = sp
+            out.append(_with(st, vents=vs))
+    if len(vents) < VENT_COUNT:
+        out += [_with(st, vents=vents + [sp]) for sp in spots]
+    return [c for c in out if c]
+
+
+TWEAK_KINDS = ("free", "nudge", "swap", "lifts", "vents")
+TWEAK_CHEAP = ("free", "nudge", "lifts", "vents")      # the swaps of different-size rooms cost ~5x more
+
+
+def tweak_polish(st, res, rng, deadline=None, passes=10, kinds=TWEAK_KINDS):
+    """Exhaustive small-edit hill climb: for every room (random order), lift and vent, try every small hand edit
+    (room_tweaks, lift_tweaks, vent_tweaks) and keep the best one that raises the score without cutting off a
+    combat room; repeat until a whole pass finds nothing (the layout is then a local optimum for every edit a
+    player would try by hand) or the deadline. The cheap edits run first until they find nothing, then a pass
+    with every edit. Returns (state, result, finished): finished is True when a pass with every edit in `kinds`
+    found nothing to improve."""
+    cur, best = st, res
+    cheap = tuple(k for k in kinds if k in TWEAK_CHEAP)
+    use = cheap if cheap and len(cheap) < len(kinds) else kinds
+    for _ in range(passes):
+        improved = False
+        rk = tuple(k for k in use if k in ("free", "nudge", "swap"))
+        units = ([("room", r) for r in range(NR)] if rk else []) + [(k, None) for k in ("lifts", "vents") if k in use]
+        rng.shuffle(units)
+        for kind, r in units:
+            if deadline and time.time() > deadline:
+                return cur, best, False
+            if kind == "room":
+                cands = room_tweaks(cur, r, rng, rk if not (deadline and deadline - time.time() < 1.0) else
+                                    tuple(k for k in rk if k != "swap"))      # near the deadline: skip slow swaps
+            elif kind == "lifts":
+                cands = lift_tweaks(cur, rng)
+            else:
+                cands = vent_tweaks(cur)
+            top = None
+            for cand in cands:
+                if deadline and time.time() > deadline:
+                    break
+                sc = score_only(cand)
+                if sc <= (top[1][0] if top else best[0]) + 1e-6:
+                    continue
+                rr = finalize(cand)
+                if rr and rr[2]["unreach"] <= best[2]["unreach"] and (top is None or rr[0] > top[1][0]):
+                    top = (cand, rr)
+            if top:
+                cur, best = top
+                improved = True
+        if improved:
+            use = cheap if cheap and len(cheap) < len(kinds) else kinds      # back to the cheap edits
+        elif use != kinds:
+            use = kinds                                                       # cheap edits exhausted: every edit
+        else:
+            return cur, best, True
+    return cur, best, False
+
+
+def kick(st, rng, moves=3):
+    """A random jump away from a local optimum: a few legal random moves (Iterated Local Search)."""
+    for _ in range(moves):
+        st = neighbour(st, rng)
+    return st
+
+
 def final_touch(st, res, rng, deadline=None):
     """Clean-up for a finished layout: swap same-size rooms, slide decks/columns, reconnect combat rooms,
     drop unneeded vents."""
     # The room swaps get at most half the time, so the deck/column slides always get their turn (on big hulls
     # one pass of swaps used to take the whole clean-up budget); time the slides leave goes to more swaps.
+    # The exhaustive small-edit pass (tweak_polish) at the end always keeps at least 40% of the time.
+    global TOUCH_FINISHED
+    TOUCH_FINISHED = False
+    t_start = time.time()
+    end = deadline
+    if deadline:
+        deadline = t_start + 0.6 * (end - t_start)
     half = time.time() + 0.5 * (deadline - time.time()) if deadline else None
     st, res = swap_polish(st, res, half, rng=rng)
     st, res = band_polish(st, res, deadline)
@@ -3170,7 +3384,45 @@ def final_touch(st, res, rng, deadline=None):
             st2, res2 = prune_vents(st2, res2)
         if res2[0] <= res[0] or res2[2]["unreach"] > res[2]["unreach"]:
             st2, res2 = st, res
-    return st2, res2
+    # every small hand edit (move a room to any free spot, nudge and shove, swap rooms of different sizes, move
+    # or stretch a lift, move a vent), until none helps: what a player would otherwise still fix by hand
+    st3, res3, done = tweak_polish(st2, res2, rng, end)
+    if res3 is not res2:
+        if st3["vents"]:
+            st3, res3 = prune_vents(st3, res3)
+        if not end or time.time() < end:
+            st4, res4 = compact_polish(st3, res3, end)
+            if res4 is not res3:
+                done = False
+            st3, res3 = st4, res4
+    TOUCH_FINISHED = done and (not end or time.time() <= end)
+    return st3, res3
+
+
+TOUCH_FINISHED = False     # set by final_touch: True when its last tweak pass found nothing left to improve
+
+
+def deep_polish(st, res, rng, deadline, kick_moves=(2, 3, 4, 6)):
+    """Iterated Local Search around a layout no small edit improves any more: kick it (a few random legal moves),
+    hill-climb, then run the exhaustive small-edit pass; keep the result when it beats the layout. Repeats until
+    the deadline. Escapes local optima that need two or three edits at once (e.g. move a room AND its lift)."""
+    cur, best = st, res
+    k = 0
+    while time.time() < deadline:
+        k += 1
+        cand = kick(cur, rng, rng.choice(kick_moves))
+        cand, r, _, _ = polish(cand, rng, 120)
+        if time.time() >= deadline:
+            break
+        if not r:
+            continue
+        # only spend the expensive pass on kicks that land close to the current best
+        if r[0] < best[0] - max(20.0, 0.05 * abs(best[0])):
+            continue
+        cand, r, _ = tweak_polish(cand, r, rng, deadline, passes=3)
+        if r[0] > best[0] + 1e-6 and r[2]["unreach"] <= best[2]["unreach"]:
+            cur, best = cand, r
+    return cur, best
 
 
 def cut_off(state, want_rooms=False):

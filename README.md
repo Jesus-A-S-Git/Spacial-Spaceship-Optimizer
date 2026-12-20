@@ -95,7 +95,7 @@ optimizer treats it:
 | Priority | Reactor, Shield generator, Other priority | gets the most armor |
 | Combat | Laser, Anti-air, Missile, Hangar, Anti-missile (engines, ship thrusters), Anti-teleport (teleport interdictors, repulsors, security gates, traps), Boarding (teleports), Crew support (android studios, med bays, revivers), Cloak & radar, Shield support (batteries, capacitors, overchargers), Command (command center, computer room, mainframe, bridge), Booster, Other utility, Other combat | armored, linked for crew travel; anti-air is also pulled to the middle of the other combat rooms; a booster earns points for every room it boosts that touches it (Gunnery Core: lasers and cannons, Missile Matrix: missile rooms, Flight Controller: hangars, Auxiliary Booster: any combat room; optimizer `ROOM_BOOSTS` / `W_BOOST`, section 15) |
 | Non-combat | Bedroom, Other non-combat | kept away from armor and lifts |
-| Resource | Resource | placed on `r` hull tiles |
+| Resource | Resource | placed on `r` hull tiles (wholly or partly, see Resource space below) |
 
 Type a game room's name (e.g. `Missile Launcher`) and pick it from the suggestions: its real size and
 type are filled in from `data/rooms.json`. The game's room types map to the page's types in `TYPE_CAT` in
@@ -145,6 +145,20 @@ optimizer learned:
   more deck. Only moves that raise the score and cut off no room are kept, and the result is kept only if it beats
   the layout before this step. Most unused tiles left after it are 1-tile strips in the armor rows between decks,
   which no room fits.
+* **Every small hand edit** (end of the final clean-up, `tweak_polish`): for every room, in random order, the
+  optimizer tries each small edit a player would make by hand and keeps the best one that raises the score without
+  cutting off a combat room: move the room to any free spot on the hull (the nearest 20 and 20 random far ones),
+  nudge it 1-3 tiles and shove what is in the way, or swap it with a room of another size (floor rows lined up);
+  move a lift 1-2 columns, make it longer or shorter at either end, remove or add one; remove, move or add a vent.
+  Cheap edits run until they find nothing, then a pass with the swaps; this repeats until a whole pass finds nothing.
+  On 4 benchmark layouts the old engine had already cleaned up, this still found +19 to +308 points (about 20-30 s
+  each). It always gets at least 40% of the clean-up time.
+* **Kick and repolish** (`deep_polish`; on the page, and in the benchmark only with `search.deep_seconds`): a layout
+  for which a whole pass of the step above found nothing left to improve is remembered by the worker, so the next round
+  does not check it again (far free spots and new lift spots are sampled, so this is a strong local optimum, not a proof). The clean-up time that frees up goes to
+  Iterated Local Search on the best layout: a few random legal moves, a short hill climb and the small-edit pass,
+  kept when it beats the best. This finds improvements that need two or three edits at once. The clean-up takes
+  20% of each round (at least 4 s, at most 30 s; it was 12%, at most 20 s).
 * **Connect every combat room** (*Armor, lifts and vents*, on by default; optimizer `CONNECT_ALL`, section 14): after
   each search the optimizer adds the vent or lift, or makes the small move of a cut-off room, that reconnects the
   most cut-off combat rooms; when none helps, it closes a short gap in a floor row by sliding rooms sideways. This
@@ -221,10 +235,14 @@ than the baseline`, or `RESULT: REGRESSION` and exit status 1 when the mean scor
   `--seconds 45 --rounds 2 --jobs 2`. `--rounds` runs like the page: rounds of `--seconds`, each continuing from
   the best layouts found so far.
 
-Resource space: only resource rooms may sit on `r` tiles (lifts, vents, armor and filler never do), and a
-resource room never straddles `r` and ordinary tiles. When the hull has `r` tiles, every resource room on
-ordinary tiles costs `W_RES_OFF` (default 50), and the search, the starting layouts and the deck / top-100
-starts put resource rooms on `r` tiles first.
+Resource space: only resource rooms may sit on `r` tiles (lifts, vents, armor and filler never do). With
+*Resource rooms may also use normal x tiles* (`RESOURCE_ANYWHERE`, on by default) a resource room may also sit on
+ordinary tiles, wholly or **partly**: it may straddle `r` and ordinary tiles, e.g. a 3x2 storage with 4 tiles on
+resource space and 2 on ordinary tiles, as 72 of the 749 resource rooms on Extended hulls in the top 100 do. When
+the hull has `r` tiles, resource rooms cost `W_RES_OFF` (default 50) for the share of their tiles on ordinary
+tiles (2 of 6 tiles off resource space = 2/6 of 50), and the search, the starting layouts and the deck / top-100
+starts put each resource room where it covers the most `r` tiles first. With the option off, resource rooms stay
+wholly on `r` tiles. The layout stats give `resource_tiles_on_ordinary`.
 
 ## Bonus rooms (filler)
 
