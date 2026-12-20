@@ -244,6 +244,33 @@ tiles (2 of 6 tiles off resource space = 2/6 of 50), and the search, the startin
 starts put each resource room where it covers the most `r` tiles first. With the option off, resource rooms stay
 wholly on `r` tiles. The layout stats give `resource_tiles_on_ordinary`.
 
+## Reach: the worst trip from each room
+
+*Average travel* only averages trips between combat rooms, so a room in the middle of the ship with no easy way to
+the far edge (or a room at one end behind a long detour) barely changes the score. **Reach** looks at each room's
+worst trip: the walking time (tiles, plus `LIFT_COST` per lift step) from that room to the room farthest from it.
+Every room counts: combat rooms to every room, and, with game-like walking, non-combat rooms to every combat room.
+Trips with no route at all are left out: cut-off combat rooms already cost *Connectivity*, and storage and other
+non-combat rooms that crew cannot reach are common on top ships.
+
+* *Worst trip per room (average)* (`W_REACH`): penalty per tile of the average worst trip over all rooms.
+* *Worst trip of the farthest room* (`W_REACH_MAX`): penalty per tile of the single longest one.
+
+The stats show both and name the farthest room ("Worst trip: average / worst room 33.6 / 51 (Bedroom #3)").
+
+On a tall hull the worst trip is mostly lift height, which no layout changes, so penalising it barely moves the
+search (weights 3 and 6 per tile improved it by 2-4% for 1-3% less armor). What the layout adds is the **detour**:
+the same worst trip minus the shortest trip the hull allows (straight across, plus the lift steps the height
+difference needs anyway). A room in the middle with no way toward one edge, or a deck reached only round the far
+end, has a long detour. Real top-100 ships have much shorter detours than the optimizer had:
+
+* *Detour per room (average)* (`W_DETOUR`, default 20 in the top-player style and on the page) and *Worst detour*
+  (`W_DETOUR_MAX`, default 6). A cut-off pair of combat rooms counts as a `CORNER_UNREACHABLE` (60) detour, so
+  cutting a far room off never looks shorter. The stats show "Detour (beyond the most direct route): average / worst".
+* Benchmark (8 ships x 3 seeds, fixed work): average worst detour per room 20.6 -> 16.2 tiles, worst room 43.1 ->
+  39.6, cut-off combat room pairs 214 -> 80, armor value 193.5 -> 188.4 (-2.6%). Weights 40 / 12 gave no more and
+  cost more armor. `W_REACH` / `W_REACH_MAX` (the raw worst trip) stay available, default 0.
+
 ## Leftover gaps
 
 With a fixed room list and armor count, a layout always has the same number of leftover tiles; what the optimizer

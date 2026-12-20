@@ -25,7 +25,7 @@ FLOAT_KEYS = {"PRIORITY_WEIGHT", "W_ARMOR", "W_UNARMORED", "W_PRIORITY_UNARMORED
               "W_TRAVEL", "W_CORNER", "W_DISC", "CORNER_UNREACHABLE", "W_LIFT", "W_LTOUCH",
               "W_LIFT_BALANCE", "W_LIFT_COUNT", "W_GAP", "W_EMPTY", "W_RUN", "W_ISO", "W_SPREAD",
               "SPREAD_CAP", "W_VENT", "W_ARMOR_UNDER", "PRIORITY_UNDER_MULT", "W_ARMOR_OVER", "W_SIDE", "W_CENTER", "W_PATTERN", "W_SHELL", "W_NC_CLUSTER", "W_LIFT_DENSITY", "W_BOOST", "W_GATE", "W_RES_OFF",
-              "W_BONUS_3X2", "W_BONUS_2X2", "W_POCKET"}
+              "W_BONUS_3X2", "W_BONUS_2X2", "W_POCKET", "W_REACH", "W_REACH_MAX", "W_DETOUR", "W_DETOUR_MAX"}
 # on/off switches that may also come in "settings" (e.g. benchmark_top.py --set PLACE_BONUS_ROOMS=1); they win
 # over the page's place_bonus_rooms / place_bonus_2x2 flags
 BOOL_KEYS = {"PLACE_BONUS_ROOMS": "place_bonus_rooms", "PLACE_BONUS_2X2": "place_bonus_2x2"}
@@ -281,7 +281,10 @@ def layout_json(m, res):
     legend.update(m.NONCOMBAT_SYMBOLS)
     stats = dict(
         armor_tiles=len(info["armor"]) - info.get("extra_armor", 0), armor_wanted=int(m.ARMOR_COUNT),
-        extra_armor=info.get("extra_armor", 0), empty_pockets=info.get("pockets", 0), weighted_touchpoints=info["arm_sum"],
+        extra_armor=info.get("extra_armor", 0), empty_pockets=info.get("pockets", 0),
+        reach_avg=info.get("reach_avg", 0.0), reach_max=info.get("reach_max", 0.0),
+        detour_avg=info.get("detour_avg", 0.0), detour_max=info.get("detour_max", 0.0),
+        reach_worst_room=(rooms[info["reach_worst"]]["name"] if info.get("reach_worst") is not None else None), weighted_touchpoints=info["arm_sum"],
         avg_travel=info["avg"], corner_travel_max=info["cmax"], corner_travel_avg=info["cavg"],
         unreachable_pairs=info["unreach"], corridor_tiles=info["corridor"],
         weak_lift_columns=info["lift_pen"], lift_tiles_touching_nothing=info["lift_touch_bad"],

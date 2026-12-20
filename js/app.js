@@ -50,7 +50,7 @@ const DEFAULTS = {
     VENT_LINK_COST: 1, LIFT_COST: 2, MAX_EMPTY_RUN: 3,
     PRIORITY_WEIGHT: 3, W_ARMOR: 5, W_UNARMORED: 250, W_PRIORITY_UNARMORED: 500, W_FLOAT: 45,
     W_ARMOR_UNDER: 25, PRIORITY_UNDER_MULT: 2, W_ARMOR_OVER: 2,
-    W_TRAVEL: 0.75, W_CORNER: 0.4, W_DISC: 20, CORNER_UNREACHABLE: 60,
+    W_TRAVEL: 0.75, W_CORNER: 0.4, W_REACH: 0, W_REACH_MAX: 0, W_DETOUR: 20, W_DETOUR_MAX: 6, W_DISC: 20, CORNER_UNREACHABLE: 60,
     W_LIFT: 35, W_LTOUCH: 25, W_LIFT_BALANCE: 50, W_LIFT_COUNT: 18,
     W_GAP: 2.5, W_EMPTY: 6, W_POCKET: 0, W_RUN: 6, W_ISO: 25, W_BONUS_3X2: 10, W_BONUS_2X2: 5,
     W_SPREAD: 1.5, SPREAD_CAP: 24, W_VENT: 15, W_CENTER: 3, W_BOOST: 20, W_PATTERN: 3, W_SHELL: 3, W_NC_CLUSTER: 15, W_LIFT_DENSITY: 20, W_GATE: 10,
@@ -79,7 +79,7 @@ const WEIGHT_GROUPS = [
     ["W_FLOAT", "Armor tile touching no room"], ["W_ARMOR_UNDER", "Armor short of sweet spot (per tile)"],
     ["PRIORITY_UNDER_MULT", "Shortfall multiplier for priority rooms"], ["W_ARMOR_OVER", "Armor above sweet spot (per tile)"]]],
   ["Travel and connectivity", [
-    ["W_TRAVEL", "Average travel time"], ["W_CORNER", "Corner-to-corner travel"],
+    ["W_TRAVEL", "Average travel time"], ["W_CORNER", "Corner-to-corner travel"], ["W_REACH", "Worst trip per room (average)"], ["W_REACH_MAX", "Worst trip of the farthest room"], ["W_DETOUR", "Detour per room (average)"], ["W_DETOUR_MAX", "Worst detour"],
     ["W_DISC", "Unreachable room pair"], ["CORNER_UNREACHABLE", "Assumed time for unreachable corners"]]],
   ["Lifts", [
     ["W_LIFT", "Weak / broken lift"], ["W_LTOUCH", "Lift tile touching nothing"],
@@ -936,6 +936,8 @@ const COMPARE_ROWS = [
   ["Priority rooms with no armor", (l) => l.stats.priority_rooms_without_armor, -1],
   ["Unreachable room pairs", (l) => l.stats.unreachable_pairs, -1],
   ["Average travel", (l) => l.stats.avg_travel, -1, (v) => v.toFixed(1)],
+  ["Average worst trip", (l) => l.stats.reach_avg || 0, -1, (v) => v.toFixed(1)],
+  ["Average detour", (l) => l.stats.detour_avg || 0, -1, (v) => v.toFixed(1)],
   ["Lifts", (l) => l.stats.lifts, 0],
   ["Vents (unlinked)", (l) => l.stats.vents_unlinked, -1, null, (l) => `${l.stats.vents} (${l.stats.vents_unlinked})`],
   ["Unused open tiles", (l) => l.stats.unused_open_tiles, -1],
@@ -1079,7 +1081,10 @@ function renderLayout() {
   const s = l.stats;
   const connectWanted = cfgState.connect_all;
   const defs = [
-    ["Average travel", s.avg_travel.toFixed(1)], ["Corner travel max / avg", `${s.corner_travel_max.toFixed(0)} / ${s.corner_travel_avg.toFixed(1)}`],
+    ["Average travel", s.avg_travel.toFixed(1)],
+    ...(s.reach_max ? [["Worst trip: average / worst room", `${(s.reach_avg || 0).toFixed(1)} / ${s.reach_max.toFixed(0)}` + (s.reach_worst_room ? ` (${s.reach_worst_room})` : "")],
+      ["Detour (beyond the most direct route): average / worst", `${(s.detour_avg || 0).toFixed(1)} / ${(s.detour_max || 0).toFixed(0)}`, (s.detour_max || 0) > 40]] : []),
+    ["Corner travel max / avg", `${s.corner_travel_max.toFixed(0)} / ${s.corner_travel_avg.toFixed(1)}`],
     ["Unreachable room pairs", s.unreachable_pairs, s.unreachable_pairs > 0], ["Lifts", s.lifts],
     ["Lift usage", Object.entries(s.lift_usage).map(([k, v]) => `x${k}: ${v}`).join(", ") || "-"],
     ["Vents (unlinked)", `${s.vents} (${s.vents_unlinked})`, s.vents_unlinked > 0],
