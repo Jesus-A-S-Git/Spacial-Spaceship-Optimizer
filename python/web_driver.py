@@ -641,8 +641,17 @@ def run(cfg_json, source_path, emit_fn):
     weights = list(m.OP_WEIGHTS)
     att_tot, succ_tot = [0.0] * m.NOPS, [0.0] * m.NOPS
     reason = "finished"
+    # Clean-up core (page, rounds after the first, with 2+ cores): no search, the whole round goes to cleaning
+    # up the best layout found so far by all cores (every clean-up pass until none gains, then kick and
+    # repolish). On a big hull the other cores' short clean-up never finishes a pass; this one does.
+    # When this worker already finished cleaning up that layout (no pass gains any more), it searches instead.
+    polish_only = (bool(sc.get("polish_only")) and best is not None and not cleanup_s
+                   and _state_key(best[2]["state"]) not in _POLISHED.get(_setup_key(cfg), ()))
+    if polish_only:
+        reason = "clean-up only"
+        emit(dict(type="log", msg="This core cleans up the best layout so far for the whole round."))
 
-    while True:
+    while not polish_only:
         if restarts and done[0] >= restarts:
             reason = "restart limit reached"
             break
@@ -707,7 +716,11 @@ def run(cfg_json, source_path, emit_fn):
         emit(dict(type="log", msg="Final clean-up of the best layouts..."))
         rngf = random.Random(base_seed ^ 0xF1)
         deadline = time.time() + (float(cleanup_s) if cleanup_s else max(4.0, min(30.0, 0.2 * (time_limit or 60))))
+        if polish_only and time_limit:
+            deadline = max(deadline, t0 + time_limit)
         cands = [best] + [r for _, r in sorted(population, key=lambda p: -p[0]) if r[2]["state"] != best[2]["state"]][:2]
+        if polish_only:
+            cands = cands[:1]
         m.tick = lambda n: None                  # no time-limit stop inside the clean-up (it has its own deadline)
         # (page only: with a fixed clean-up budget, the benchmark, results must not depend on earlier runs)
         skey = _setup_key(cfg)
@@ -736,7 +749,7 @@ def run(cfg_json, source_path, emit_fn):
         # A second (third...) clean-up pass on the best layout still gains a lot: each pass's edits open up
         # new swaps, slides and shoves for the next. Repeat until a pass gains (almost) nothing, at most
         # `touch_passes` more passes (default 3; fixed, so benchmark results stay repeatable).
-        for _ in range(int(sc.get("touch_passes", 3))):
+        for _ in range(int(sc.get("touch_passes", 10 if polish_only else 3))):
             if time.time() > deadline or _state_key(best[2]["state"]) in known:
                 break
             try:
