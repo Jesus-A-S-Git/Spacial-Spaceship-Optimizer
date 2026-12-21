@@ -161,6 +161,12 @@ optimizer learned:
   for about 40% more run time. The reconnect step also no longer accepts a layout that scores worse (its walk check
   ignores armor; one ship went -611 -> -2768); such a reconnect is polished as a second candidate and kept only if it
   then wins.
+* **Clean-up core** (page, from the second round on, with 2 or more cores; `search.polish_only`): one core does no
+  search and spends the whole round cleaning up the best layout found so far by all cores (every clean-up pass until
+  none gains, then kick and repolish). The other cores' clean-up gets only 20% of a round, which on a big hull is not
+  enough to finish one pass. Once that core has nothing left to gain on the best layout, it searches like the others
+  until a better layout turns up. Simulated page runs (4 cores, 6 rounds of 45 s, 4 ships, twice): about +79 points
+  per ship on average, better in 5 of 8 runs, up to +266 on the hardest hull.
 * **Kick and repolish** (`deep_polish`; on the page, and in the benchmark only with `search.deep_seconds`): a layout
   for which a whole pass of the step above found nothing left to improve is remembered by the worker, so the next round
   does not check it again (far free spots and new lift spots are sampled, so this is a strong local optimum, not a proof). The clean-up time that frees up goes to

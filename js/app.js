@@ -811,6 +811,9 @@ function startRound() {
     if (r.rounds) {
       search.time_limit = r.timeLimit ? Math.max(1, Math.min(r.roundLen, r.timeLimit - (Date.now() - r.t0) / 1000)) : r.roundLen;
       search.restarts = 0;
+      // from round 2 on, with 2+ cores, one core spends the whole round cleaning up the best layout so far
+      // (every clean-up pass, then kick and repolish) instead of searching
+      if (r.round > 1 && pool.length >= 2 && i === 0 && seeds.length) search.polish_only = true;
     } else if (r.restarts) {
       search.restarts = Math.floor(r.restarts / pool.length) + (i < r.restarts % pool.length ? 1 : 0);
       if (!search.restarts) { p.finished = true; return; }
