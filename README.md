@@ -154,8 +154,11 @@ optimizer learned:
   Cheap edits run until they find nothing, then a pass with the swaps; this repeats until a whole pass finds nothing.
   On 4 benchmark layouts the old engine had already cleaned up, this still found +19 to +308 points (about 20-30 s
   each). It always gets at least 40% of the clean-up time.
-* **Repeat the clean-up** (`search.touch_passes`, default 3): the whole clean-up runs again on the best layout until
-  a pass gains almost nothing (at most 3 more passes, within the clean-up time). Each pass's edits open up new swaps,
+* **Repeat the clean-up** (`search.touch_passes`, default 3): the whole clean-up runs again on each cleaned candidate
+  (the best first, then the two runners-up, which can overtake it) until a pass gains almost nothing (at most 3 more
+  passes each, within the clean-up time). Repeating it on the runners-up too raised the benchmark mean from -207 to
+  -139 (better on 9 of 24 runs, worse on none) for 2.3x the benchmark time; on the page the clean-up time stays the
+  same. Each pass's edits open up new swaps,
   slides and shoves for the next. On the benchmark (8 ships x 3 seeds, fixed work) this raised the mean score from
   -475 to -207, better on all 24 runs, armor value 189.3 -> 193.2, and left no combat room cut off (38 pairs before),
   for about 40% more run time. The reconnect step also no longer accepts a layout that scores worse (its walk check
