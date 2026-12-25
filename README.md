@@ -154,8 +154,11 @@ optimizer learned:
   Cheap edits run until they find nothing, then a pass with the swaps; this repeats until a whole pass finds nothing.
   On 4 benchmark layouts the old engine had already cleaned up, this still found +19 to +308 points (about 20-30 s
   each). It always gets at least 40% of the clean-up time.
-* **Repeat the clean-up** (`search.touch_passes`, default 3): the whole clean-up runs again on the best layout until
-  a pass gains almost nothing (at most 3 more passes, within the clean-up time). Each pass's edits open up new swaps,
+* **Repeat the clean-up** (`search.touch_passes`, default 3): the whole clean-up runs again on each cleaned candidate
+  (the best first, then the two runners-up, which can overtake it) until a pass gains almost nothing (at most 3 more
+  passes each, within the clean-up time). Repeating it on the runners-up too raised the benchmark mean from -207 to
+  -139 (better on 9 of 24 runs, worse on none) for 2.3x the benchmark time. On the page the clean-up time stays the
+  same, so these passes take time that kick and repolish used to get (not measured on the page). Each pass's edits open up new swaps,
   slides and shoves for the next. On the benchmark (8 ships x 3 seeds, fixed work) this raised the mean score from
   -475 to -207, better on all 24 runs, armor value 189.3 -> 193.2, and left no combat room cut off (38 pairs before),
   for about 40% more run time. The reconnect step also no longer accepts a layout that scores worse (its walk check
@@ -190,6 +193,13 @@ optimizer learned:
   made/needed ratio for the whole top 100 and for each build (median and middle half), and where the power goes by
   room type. The *Every ship* table lists each ship's power. The room recommender uses the chosen build's ratio.
 * Overview tiles include how much of their rooms' full power top ships make and how full their hulls are.
+* **Rooms left off the crew path** (Room placement tab): which combat rooms the real top layouts leave where crew
+  cannot walk to them, by the optimizer's walking model, per room type and category, with the armor share of those
+  rooms' outlines; the layout gallery can outline them in red. 80 of 99 top ships leave at least one combat room off
+  the path (median 3): most often Computer Rooms (85%) and Command Centers (77%), and Power Capacitors, Coal Reactors
+  and Interdictor Gates in 38-44% of cases. Rooms off the path usually carry more armor (49 of 60 room types): players
+  seal them in. Either players accept these rooms off the crew path, or the model misses a way crew get there; the
+  optimizer still connects every combat room by default.
 
 ## Builds (Top 100 page)
 

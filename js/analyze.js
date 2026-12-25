@@ -161,7 +161,8 @@ const BENCH_ROWS = [
   ["armor_float", "Armor touching no combat room", 1, false],
   ["lifts", "Lift columns", 1, null],
   ["vents", "Service vents", 1, null],
-  ["unreach", "Room pairs crew cannot reach", 0, null],
+  ["unreach", "Room pairs crew cannot reach (median ship)", 0, null],
+  ["travel", "Average trip between combat rooms", 1, false],
   ["nc_grouped", "Non-combat rooms grouped", "%", true],
   ["edge_nc", "Non-combat outline on the hull edge", "%", null],
 ];
@@ -197,6 +198,8 @@ function benchmark(a) {
         return el("td", { class: "num", text: show(v, d) + note });
       })));
   });
+  t.append(el("tr", {}, el("td", { text: "Room pairs crew cannot reach, all ships together (more armor is easy when rooms are left cut off)" }), el("td"),
+    ...b.configs.map((c) => el("td", { class: "num", text: c.total_unreach != null ? String(c.total_unreach) : "-" }))));
   t.append(el("tr", {}, el("td", { text: "Ships where the optimizer's armor value is at least the real ship's" }), el("td"),
     ...b.configs.map((c) => el("td", { class: "num", text: c.armor_at_least_real != null ? `${c.armor_at_least_real} of ${c.ships}` : "-" }))));
 }
@@ -470,7 +473,7 @@ function gatesSection(a) {
 }
 
 // ---------------------------------------------------------------- gallery
-function drawShip(l) {
+function drawShip(l, marks) {
   // raised-block edges for a room (pixel look): light top/left, dark bottom/right
   const bevel = (x, y, w, h) => `<rect x="${x}" y="${y}" width="${w}" height="2" fill="#fff" fill-opacity=".28"/><rect x="${x}" y="${y}" width="2" height="${h}" fill="#fff" fill-opacity=".15"/>` +
     `<rect x="${x}" y="${y + h - 2}" width="${w}" height="2" fill="#000" fill-opacity=".35"/><rect x="${x + w - 2}" y="${y}" width="2" height="${h}" fill="#000" fill-opacity=".25"/>`;
@@ -500,6 +503,9 @@ function drawShip(l) {
   p.armor.forEach(([x, y]) => out.push(`<rect x="${(x - x0) * T + 2}" y="${(y - y0) * T + 2}" width="${T - 4}" height="${T - 4}" fill="#e6b93c" stroke="#8a6a14"/>`));
   p.vents.forEach(([x, y]) => out.push(`<rect x="${(x - x0) * T + 3}" y="${(y - y0) * T + 3}" width="${T - 6}" height="${T - 6}" fill="#f5f5f5"><title>Service vent ${x}, ${y}</title></rect>`));
   p.lifts.forEach(([x, a, b]) => out.push(`<rect x="${(x - x0) * T + 3}" y="${(a - y0) * T}" width="${T - 6}" height="${(b - a + 1) * T}" fill="#38c6d9"><title>Lift x=${x}, y ${a}-${b}</title></rect>`));
+  if (marks && marks.size) p.rooms.forEach(([x, y, rw, rh, , , name]) => {
+    if (marks.has(`${x},${y}`)) out.push(`<rect x="${(x - x0) * T + 2}" y="${(y - y0) * T + 2}" width="${rw * T - 4}" height="${rh * T - 4}" fill="none" stroke="#ff3b3b" stroke-width="3" stroke-dasharray="5 3"><title>${esc(name)}: off the crew path</title></rect>`);
+  });
   out.push("</svg>");
   return { svg: out.join(""), p };
 }
@@ -510,12 +516,17 @@ function gallery(lays) {
   const render = () => {
     const l = lays.find((x) => String(x.rank) === sel.value);
     if (!l) return;
-    const { svg, p } = drawShip(l);
+    const ca = Top100.analysis && Top100.analysis.crew_access;
+    const cut = ca && ca.per_ship ? ca.per_ship[String(l.rank)] : null;
+    $("galCutBox").hidden = !cut;
+    const marks = cut && $("galCut").checked ? new Set(cut.map(([x, y]) => `${x},${y}`)) : null;
+    const { svg, p } = drawShip(l, marks);
     $("galSvg").innerHTML = svg;
     const cnt = {};
     p.rooms.forEach((r) => { cnt[r[4]] = (cnt[r[4]] || 0) + 1; });
     $("galInfo").textContent = `${l.ship_name}${l.ship_level != null ? ", level " + l.ship_level : ""}${l.alliance ? " - " + l.alliance : ""}: ${p.rooms.length} rooms, ` +
-      `${p.armor.length} armor tiles, ${new Set(p.lifts.map((s) => s[0])).size} lift columns, ${p.vents.length} vents.`;
+      `${p.armor.length} armor tiles, ${new Set(p.lifts.map((s) => s[0])).size} lift columns, ${p.vents.length} vents` +
+      (cut ? `, ${cut.length} combat room${cut.length === 1 ? "" : "s"} off the crew path.` : ".");
     $("galLegend").replaceChildren(...ROOM_CATEGORIES.filter((c) => cnt[c.id]).map((c) => el("span", {}, swatch(c.color), document.createTextNode(`${c.label} (${cnt[c.id]})`))),
       el("span", {}, swatch("#e6b93c"), document.createTextNode("Armor")), el("span", {}, swatch("#38c6d9"), document.createTextNode("Lift")), el("span", {}, swatch("#f5f5f5"), document.createTextNode("Vent")));
     $("galOpen").href = optimizerLink(l.ship_id);
@@ -528,7 +539,34 @@ function gallery(lays) {
     }
   };
   sel.onchange = render;
+  $("galCut").onchange = render;
   render();
+}
+
+// ---------------------------------------------------------------- crew paths
+function crewSection(a) {
+  const c = a.crew_access;
+  if (!c || !c.by_room) return false;
+  const top = c.by_room.filter((r) => r.share >= 0.5).map((r) => `${r.name} (${pct(r.share)})`);
+  const cuts = c.by_room.filter((r) => r.cut && r.armor_cut != null && r.armor_on != null);
+  const more = cuts.filter((r) => r.armor_cut > r.armor_on).length;
+  const take = [
+    `${c.ships_with_cut} of ${c.ships} ships leave at least one combat room off the crew path (median ${fmt(c.median_cut, 0)} rooms per ship, average ${fmt(c.mean_cut, 1)}).`,
+    top.length ? `Most often off the path: ${top.join(", ")}.` : null,
+    cuts.length ? `Rooms off the path carry more armor on their outline than the same room type on the path for ${more} of ${cuts.length} room types${more > cuts.length / 2 ? ": players often seal them in" : ""}.` : null,
+    c.travel != null ? `Real layouts by the optimizer's measures: average combat-room trip ${fmt(c.travel, 1)}, worst trip from a room ${fmt(c.worst_trip, 0)}, average detour ${fmt(c.detour, 1)} (trips that exist; lower is better).` : null,
+  ].filter(Boolean);
+  $("crewTake").replaceChildren(el("ul", {}, ...take.map((t) => el("li", { text: t }))));
+  const t = $("crewTable");
+  t.replaceChildren(el("tr", {}, el("th", { text: "Room" }), el("th", { class: "num", text: "Rooms" }), el("th", { class: "num", text: "Off the path" }),
+    el("th", { class: "num", text: "Share" }), el("th", { class: "num", text: "Armor share (off / on path)" })));
+  c.by_room.forEach((r) => t.append(el("tr", {}, el("td", {}, swatch(catOf(r.cat).color), document.createTextNode(" " + r.name)),
+    el("td", { class: "num", text: String(r.rooms) }), el("td", { class: "num", text: String(r.cut) }), el("td", { class: "num", text: pct(r.share) }),
+    el("td", { class: "num", text: `${pct(r.armor_cut)} / ${pct(r.armor_on)}` }))));
+  const rs = Object.entries(c.by_cat || {}).filter(([, v]) => v.rooms >= 8).sort((x, y) => y[1].share - x[1].share)
+    .map(([k, v]) => ({ label: `${catOf(k).label} (${v.cut} of ${v.rooms})`, color: catOf(k).color, v: v.share }));
+  hbars($("crewCats"), rs, Math.max(0.01, ...rs.map((r) => r.v)), "", pct);
+  return true;
 }
 
 // ---------------------------------------------------------------- start
@@ -552,6 +590,7 @@ Promise.all([Top100.load(), Hulls.load(false).catch(() => null)]).then(() => {
   adjTable(a); show("secAdj");
   if (powerSection(a)) show("secPower");
   if (gatesSection(a)) show("secGates");
+  if (crewSection(a)) show("secCrew");
   armor(a); show("secArmor");
   benchmark(a); show("secCalib");
   setupTabs();

@@ -2230,9 +2230,9 @@ def finalize(state, final=False):
     det = [0.0] * (NC + len(nc_reps)) if reach_on else None       # worst detour per room
     anc = (list(reps) + list(nc_reps)) if reach_on else None
     vstep = 1 + LIFT_COST
-
-    def direct(a, b):                    # shortest possible trip: straight across, lift steps where it must climb
-        return abs(anc[a][0] - anc[b][0]) + vstep * abs(anc[a][1] - anc[b][1])
+    # shortest possible trip between two anchors: straight across, lift steps where it must climb
+    axs = [a[0] for a in anc] if reach_on else None
+    ays = [vstep * a[1] for a in anc] if reach_on else None
     cr = corner_rooms(pos)
     crs = set(cr)
     cr_ids = {ri[c] for c in cr if ri[c] is not None}
@@ -2260,6 +2260,7 @@ def finalize(state, final=False):
             tg |= nc_ids
         d, pr = dijkstra_idx(si, nbr, tg)
         if ecc is not None:
+            axi, ayi = axs[i], ays[i]
             for k, nk in enumerate(nci):
                 dk = d[nk] if nk is not None else _INF
                 if dk == _INF:
@@ -2268,7 +2269,7 @@ def finalize(state, final=False):
                     ecc[i] = dk
                 if dk > ecc[NC + k]:
                     ecc[NC + k] = dk
-                dx_ = dk - direct(i, NC + k)
+                dx_ = dk - abs(axi - axs[NC + k]) - abs(ayi - ays[NC + k])
                 if dx_ > det[i]:
                     det[i] = dx_
                 if dx_ > det[NC + k]:
@@ -2290,7 +2291,7 @@ def finalize(state, final=False):
                     ecc[i] = dj
                 if dj > ecc[j]:
                     ecc[j] = dj
-                dx_ = dj - direct(i, j)
+                dx_ = dj - abs(axi - axs[j]) - abs(ayi - ays[j])
                 if dx_ > det[i]:
                     det[i] = dx_
                 if dx_ > det[j]:

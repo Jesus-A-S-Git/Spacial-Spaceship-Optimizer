@@ -768,6 +768,69 @@ def ship_module(ship, patterns, weights=None):
     return m, state
 
 
+def crew_access(ships, patterns, min_rooms=8):
+    """Which combat rooms top ships leave off the crew path, judged by the optimizer's walking model (crew walk
+    through rooms sideways, lifts go up and down, game-like vents): per room type, per category, per ship (the
+    rooms' positions, for the gallery), plus crew travel and the worst trip of the real layouts."""
+    by_name, by_cat, cat_of = defaultdict(lambda: [0, 0, 0.0, 0.0]), defaultdict(lambda: [0, 0]), {}
+    per_ship, counts, travel, worst, detour, skipped = {}, [], [], [], [], 0
+    for s in ships:
+        try:
+            cfg, rooms = ship_cfg(s, patterns)
+            cfg["settings"]["W_DETOUR"] = 1e-6                 # (only so the walk keeps the reach numbers)
+            m = web_driver.build_module(cfg, os.path.join(ROOT, "python", "ship_layout_finder.py"))
+            st = dict(pos=[(r["x"], r["y"]) for r in rooms], lifts=list(s.lifts), vents=[])
+            st["vents"] = legal_vents(m, st, s.vents)
+            cut = m.cut_off(st, True)
+            res = m.finalize(st)
+        except Exception:
+            skipped += 1
+            continue
+        if cut is None or not res:
+            skipped += 1
+            continue
+        info, cut = res[2], set(cut)
+        arm = set(s.armor)
+        for r in range(m.NC):
+            q = rooms[r]
+            ring = [t for t in ring_of(q["x"], q["y"], q["w"], q["h"]) if t in s.inside]
+            a = sum(1 for t in ring if t in arm) / len(ring) if ring else 0.0
+            e = by_name[q["name"]]
+            cat_of[q["name"]] = q["cat"]
+            e[0] += 1
+            c = by_cat[q["cat"]]
+            c[0] += 1
+            if r in cut:
+                e[1] += 1
+                e[2] += a
+                c[1] += 1
+            else:
+                e[3] += a
+        counts.append(len(cut))
+        per_ship[str(s.lay.get("rank"))] = [[rooms[r]["x"], rooms[r]["y"]] for r in sorted(cut)]
+        travel.append(info.get("avg", 0.0))
+        if info.get("reach_max") is not None:
+            worst.append(info["reach_max"])
+            detour.append(info.get("detour_avg", 0.0))
+    if not counts:
+        return None
+    rows = []
+    for n, (tot, ncut, a_cut, a_on) in by_name.items():
+        if tot >= min_rooms:
+            rows.append(dict(name=n, cat=cat_of[n], rooms=tot, cut=ncut, share=round(ncut / tot, 3),
+                             armor_cut=round(a_cut / ncut, 3) if ncut else None,
+                             armor_on=round(a_on / (tot - ncut), 3) if tot > ncut else None))
+    rows.sort(key=lambda r: (-r["share"], -r["rooms"]))
+    if skipped:
+        print(f"crew access: {skipped} ship(s) skipped (layout not legal in the model)")
+    return dict(ships=len(counts), ships_with_cut=sum(1 for c in counts if c),
+                median_cut=statistics.median(counts), mean_cut=round(statistics.mean(counts), 2),
+                travel=round(statistics.mean(travel), 2), worst_trip=round(statistics.mean(worst), 1) if worst else None,
+                detour=round(statistics.mean(detour), 1) if detour else None,
+                by_room=rows, by_cat={k: dict(rooms=v[0], cut=v[1], share=round(v[1] / v[0], 3)) for k, v in by_cat.items() if v[0]},
+                per_ship=per_ship)
+
+
 def legal_vents(m, state, vents):
     """The real vents the optimizer's vent rules accept (game-like vents may only touch side by side)."""
     keep = []
@@ -929,6 +992,7 @@ def main():
     result["insights"] = insights(ships)
     result["gates"] = gate_analysis(ships)
     result["patterns"]["gates"] = result["gates"]["patterns"]
+    result["crew_access"] = crew_access(ships, result["patterns"])
     result["levels"] = dict(Counter(l.get("ship_level") for l in lays if l.get("ship_level") is not None))
     result["updated"] = updated
     m0 = web_driver.build_module(dict(hull=["x" * 12] * 12, rooms=[], settings={"ARMOR_COUNT": 4}), os.path.join(ROOT, "python", "ship_layout_finder.py"))

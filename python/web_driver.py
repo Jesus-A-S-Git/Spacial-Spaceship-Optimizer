@@ -729,6 +729,7 @@ def run(cfg_json, source_path, emit_fn):
             known = _POLISHED[skey] = _POLISHED.pop(skey, set())     # latest setup last
             for k in list(_POLISHED)[:-8]:                            # only the latest 8 setups
                 del _POLISHED[k]
+        cleaned = []                             # each candidate after its first clean-up pass
         for res0 in cands:
             if time.time() > deadline:
                 break
@@ -742,31 +743,42 @@ def run(cfg_json, source_path, emit_fn):
             if r2 and not cleanup_s and getattr(m, "TOUCH_FINISHED", False) and r2[0] <= res0[0] + 1e-6:
                 known.add(_state_key(r2[2]["state"]))     # a whole pass found nothing: a proven local optimum
             if r2:
+                cleaned.append(r2)
                 population = m.add_population(population, (r2[0], r2), pop_size)
                 if r2[0] > best_score:
                     best, best_score = r2, r2[0]
                     best_box[0] = best_score
-        # A second (third...) clean-up pass on the best layout still gains a lot: each pass's edits open up
-        # new swaps, slides and shoves for the next. Repeat until a pass gains (almost) nothing, at most
-        # `touch_passes` more passes (default 3; fixed, so benchmark results stay repeatable).
-        for _ in range(int(sc.get("touch_passes", 10 if polish_only else 3))):
-            if time.time() > deadline or _state_key(best[2]["state"]) in known:
-                break
-            try:
-                st2, r2 = m.final_touch(m.clone(best[2]["state"]), best, rngf, deadline)
-            except Exception as e:
-                emit(dict(type="log", msg=f"Clean-up pass skipped: {e}"))
-                break
-            gain = (r2[0] - best_score) if r2 else 0.0
-            if r2 and gain > 1e-6 and r2[2]["unreach"] <= best[2]["unreach"]:
-                emit(dict(type="log", msg=f"Another clean-up pass improved the best layout: {best_score:.1f} -> {r2[0]:.1f}"))
-                population = m.add_population(population, (r2[0], r2), pop_size)
-                best, best_score = r2, r2[0]
-                best_box[0] = best_score
-            if gain <= max(1.0, 0.002 * abs(best_score)):
-                if not cleanup_s and getattr(m, "TOUCH_FINISHED", False) and gain <= 1e-6:
-                    known.add(_state_key(best[2]["state"]))
-                break
+        # A second (third...) clean-up pass still gains a lot: each pass's edits open up new swaps, slides and
+        # shoves for the next. Repeat on each cleaned candidate (best first; a runner-up can overtake the best)
+        # until a pass gains (almost) nothing, at most `touch_passes` more passes (default 3; fixed, so benchmark
+        # results stay repeatable).
+        todo, seen = [], set()
+        for r in sorted(cleaned + [best], key=lambda r: -r[0]):     # best always included; same layout once
+            k = _state_key(r[2]["state"])
+            if k not in seen:
+                seen.add(k)
+                todo.append(r)
+        for cur in todo:
+            for _ in range(int(sc.get("touch_passes", 10 if polish_only else 3))):
+                if time.time() > deadline or _state_key(cur[2]["state"]) in known:
+                    break
+                try:
+                    st2, r2 = m.final_touch(m.clone(cur[2]["state"]), cur, rngf, deadline)
+                except Exception as e:
+                    emit(dict(type="log", msg=f"Clean-up pass skipped: {e}"))
+                    break
+                gain = (r2[0] - cur[0]) if r2 else 0.0
+                if r2 and gain > 1e-6 and r2[2]["unreach"] <= cur[2]["unreach"]:
+                    population = m.add_population(population, (r2[0], r2), pop_size)
+                    cur = r2
+                    if r2[0] > best_score and r2[2]["unreach"] <= best[2]["unreach"]:
+                        emit(dict(type="log", msg=f"Another clean-up pass improved the best layout: {best_score:.1f} -> {r2[0]:.1f}"))
+                        best, best_score = r2, r2[0]
+                        best_box[0] = best_score
+                if gain <= max(1.0, 0.002 * abs(cur[0])):
+                    if not cleanup_s and getattr(m, "TOUCH_FINISHED", False) and gain <= 1e-6:
+                        known.add(_state_key(cur[2]["state"]))
+                    break
         # Time left (the best layouts were already polished): kick the best layout out of its local optimum and
         # polish it again (Iterated Local Search), keeping what beats it. With a fixed clean-up budget
         # (benchmark), `deep_seconds` sets this part's time explicitly (0 = off), so results stay repeatable.

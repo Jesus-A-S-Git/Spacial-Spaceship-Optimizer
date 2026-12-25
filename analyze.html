@@ -118,6 +118,7 @@
       </div>
       <div id="galInfo" class="muted"></div>
       <div id="galBuild" class="buildlabel"></div>
+      <label id="galCutBox" class="muted" hidden><input type="checkbox" id="galCut"> Mark combat rooms off the crew path (red outline)</label>
       <div id="galSvg" class="layoutbox"></div>
       <div id="galLegend" class="legend"></div>
     </section>
@@ -145,6 +146,21 @@
       <div class="tablewrap free"><table id="gateCounts"></table></div>
       <h3>What the optimizer learns</h3>
       <div id="gateLearn" class="muted"></div>
+    </section>
+    <section class="panel" id="secCrew" hidden>
+      <h2>Rooms left off the crew path</h2>
+      <p class="muted">Combat rooms (reactors and shields included) that crew cannot walk to from the rest of the ship, as the optimizer's walking model sees
+        the real layouts: crew walk sideways through rooms, lifts take them up and down, Service Vents link rooms side by side.
+        A high share means top players accept that room type off the crew path, or that the model misses a way crew get
+        there. The optimizer still connects every combat room by default (<i>Connect every combat room</i>).
+        Mark these rooms in a ship's layout under <i>Ships &amp; layouts &gt; Layouts</i>.</p>
+      <div id="crewTake" class="takeaways"></div>
+      <h3>By room type</h3>
+      <p class="muted">Room types with at least 8 rooms in the top 100. Armor share = how much of the room's outline is armor,
+        for rooms off the path and rooms on it.</p>
+      <div class="tablewrap tall"><table id="crewTable"></table></div>
+      <h3>By room category</h3>
+      <div id="crewCats" class="hbars"></div>
     </section>
     <section class="panel" id="secEdge" hidden>
       <h2>Which rooms face the hull edge</h2>
