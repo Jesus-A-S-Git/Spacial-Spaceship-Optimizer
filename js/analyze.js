@@ -161,7 +161,8 @@ const BENCH_ROWS = [
   ["armor_float", "Armor touching no combat room", 1, false],
   ["lifts", "Lift columns", 1, null],
   ["vents", "Service vents", 1, null],
-  ["unreach", "Room pairs crew cannot reach", 0, null],
+  ["unreach", "Room pairs crew cannot reach (median ship)", 0, null],
+  ["travel", "Average trip between combat rooms", 1, false],
   ["nc_grouped", "Non-combat rooms grouped", "%", true],
   ["edge_nc", "Non-combat outline on the hull edge", "%", null],
 ];
@@ -197,6 +198,8 @@ function benchmark(a) {
         return el("td", { class: "num", text: show(v, d) + note });
       })));
   });
+  t.append(el("tr", {}, el("td", { text: "Room pairs crew cannot reach, all ships together (more armor is easy when rooms are left cut off)" }), el("td"),
+    ...b.configs.map((c) => el("td", { class: "num", text: c.total_unreach != null ? String(c.total_unreach) : "-" }))));
   t.append(el("tr", {}, el("td", { text: "Ships where the optimizer's armor value is at least the real ship's" }), el("td"),
     ...b.configs.map((c) => el("td", { class: "num", text: c.armor_at_least_real != null ? `${c.armor_at_least_real} of ${c.ships}` : "-" }))));
 }
@@ -560,7 +563,7 @@ function crewSection(a) {
   c.by_room.forEach((r) => t.append(el("tr", {}, el("td", {}, swatch(catOf(r.cat).color), document.createTextNode(" " + r.name)),
     el("td", { class: "num", text: String(r.rooms) }), el("td", { class: "num", text: String(r.cut) }), el("td", { class: "num", text: pct(r.share) }),
     el("td", { class: "num", text: `${pct(r.armor_cut)} / ${pct(r.armor_on)}` }))));
-  const rs = Object.entries(c.by_cat).filter(([, v]) => v.rooms >= 8).sort((x, y) => y[1].share - x[1].share)
+  const rs = Object.entries(c.by_cat || {}).filter(([, v]) => v.rooms >= 8).sort((x, y) => y[1].share - x[1].share)
     .map(([k, v]) => ({ label: `${catOf(k).label} (${v.cut} of ${v.rooms})`, color: catOf(k).color, v: v.share }));
   hbars($("crewCats"), rs, Math.max(0.01, ...rs.map((r) => r.v)), "", pct);
   return true;

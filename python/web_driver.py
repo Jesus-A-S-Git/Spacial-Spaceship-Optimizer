@@ -752,7 +752,13 @@ def run(cfg_json, source_path, emit_fn):
         # shoves for the next. Repeat on each cleaned candidate (best first; a runner-up can overtake the best)
         # until a pass gains (almost) nothing, at most `touch_passes` more passes (default 3; fixed, so benchmark
         # results stay repeatable).
-        for cur in sorted(cleaned, key=lambda r: -r[0]) or [best]:
+        todo, seen = [], set()
+        for r in sorted(cleaned + [best], key=lambda r: -r[0]):     # best always included; same layout once
+            k = _state_key(r[2]["state"])
+            if k not in seen:
+                seen.add(k)
+                todo.append(r)
+        for cur in todo:
             for _ in range(int(sc.get("touch_passes", 10 if polish_only else 3))):
                 if time.time() > deadline or _state_key(cur[2]["state"]) in known:
                     break
@@ -765,7 +771,7 @@ def run(cfg_json, source_path, emit_fn):
                 if r2 and gain > 1e-6 and r2[2]["unreach"] <= cur[2]["unreach"]:
                     population = m.add_population(population, (r2[0], r2), pop_size)
                     cur = r2
-                    if r2[0] > best_score:
+                    if r2[0] > best_score and r2[2]["unreach"] <= best[2]["unreach"]:
                         emit(dict(type="log", msg=f"Another clean-up pass improved the best layout: {best_score:.1f} -> {r2[0]:.1f}"))
                         best, best_score = r2, r2[0]
                         best_box[0] = best_score

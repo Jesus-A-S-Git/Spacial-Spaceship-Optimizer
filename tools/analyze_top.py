@@ -773,7 +773,7 @@ def crew_access(ships, patterns, min_rooms=8):
     through rooms sideways, lifts go up and down, game-like vents): per room type, per category, per ship (the
     rooms' positions, for the gallery), plus crew travel and the worst trip of the real layouts."""
     by_name, by_cat, cat_of = defaultdict(lambda: [0, 0, 0.0, 0.0]), defaultdict(lambda: [0, 0]), {}
-    per_ship, counts, travel, worst, detour = {}, [], [], [], []
+    per_ship, counts, travel, worst, detour, skipped = {}, [], [], [], [], 0
     for s in ships:
         try:
             cfg, rooms = ship_cfg(s, patterns)
@@ -784,8 +784,10 @@ def crew_access(ships, patterns, min_rooms=8):
             cut = m.cut_off(st, True)
             res = m.finalize(st)
         except Exception:
+            skipped += 1
             continue
         if cut is None or not res:
+            skipped += 1
             continue
         info, cut = res[2], set(cut)
         arm = set(s.armor)
@@ -813,12 +815,14 @@ def crew_access(ships, patterns, min_rooms=8):
     if not counts:
         return None
     rows = []
-    for n, (tot, cut, a_cut, a_on) in by_name.items():
+    for n, (tot, ncut, a_cut, a_on) in by_name.items():
         if tot >= min_rooms:
-            rows.append(dict(name=n, cat=cat_of[n], rooms=tot, cut=cut, share=round(cut / tot, 3),
-                             armor_cut=round(a_cut / cut, 3) if cut else None,
-                             armor_on=round(a_on / (tot - cut), 3) if tot > cut else None))
+            rows.append(dict(name=n, cat=cat_of[n], rooms=tot, cut=ncut, share=round(ncut / tot, 3),
+                             armor_cut=round(a_cut / ncut, 3) if ncut else None,
+                             armor_on=round(a_on / (tot - ncut), 3) if tot > ncut else None))
     rows.sort(key=lambda r: (-r["share"], -r["rooms"]))
+    if skipped:
+        print(f"crew access: {skipped} ship(s) skipped (layout not legal in the model)")
     return dict(ships=len(counts), ships_with_cut=sum(1 for c in counts if c),
                 median_cut=statistics.median(counts), mean_cut=round(statistics.mean(counts), 2),
                 travel=round(statistics.mean(travel), 2), worst_trip=round(statistics.mean(worst), 1) if worst else None,
