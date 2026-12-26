@@ -785,6 +785,7 @@ def run(cfg_json, source_path, emit_fn):
         reason = "clean-up only"
         emit(dict(type="log", msg="This core cleans up the best layout so far for the whole round."))
 
+    t_search, done0 = time.time(), done[0]
     while not polish_only:
         if restarts and done[0] >= restarts:
             reason = "restart limit reached"
@@ -815,10 +816,36 @@ def run(cfg_json, source_path, emit_fn):
             else:                                                     # mutate a ranked elite
                 start_state = m.evolve_seed(m.select_parent(population, jr), jr, pop_size)
                 start_t = 9.0
+        it, po = iters, polish
+        if time_limit and done[0] > done0 and best is not None:
+            # Time mode: a restart that would not finish before the time limit is shortened to the time left,
+            # so it still cools down and gets polished and reconnected (it used to be cut off by the time
+            # limit and lost: up to a quarter of a short run's search). A very short one refines the best layout.
+            per = (time.time() - t_search) / (done[0] - done0)
+            frac = (t0 + time_limit - time.time()) / per if per > 0 else 1.0
+            if frac < 1.0:
+                frac = max(0.05, 0.9 * frac)
+                it, po = max(25, int(iters * frac)), max(25, int(polish * frac))
+                if frac < 0.5:
+                    start_state, start_t = m.clone(best[2]["state"]), 4.0
+        if hasattr(m, "_PARTIAL"):
+            m._PARTIAL[0] = None
         try:
-            _, score, res, att, succ, _ = m.run_restart((seed, iters, polish, start_state, start_t, weights))
+            _, score, res, att, succ, _ = m.run_restart((seed, it, po, start_state, start_t, weights))
         except _Stop:
             reason = "time limit reached"
+            # keep the best layout the interrupted restart got to (it is cleaned up below like any other)
+            part = getattr(m, "_PARTIAL", [None])[0]
+            if part is not None:
+                try:
+                    score, res = m.score_state(m.clone(part))
+                except Exception:
+                    res = None
+                if res:
+                    population = m.add_population(population, (score, res), pop_size)
+                    if score > best_score:
+                        best, best_score = res, score
+                        best_box[0] = score
             break
         except Exception as e:                                        # one bad restart should not kill the run
             emit(dict(type="log", msg=f"Restart {done[0] + 1} failed: {e}"))
