@@ -191,7 +191,9 @@ optimizer learned:
   connected one always gets its turn (before, the first clean-up used the whole budget on the page). Timed benchmark
   (16 ships x 40 s, like a page round; seeds 1 and 2): cut-off pairs 38 -> 0, 39 -> 0, 290 -> 79 and 194 -> 0 (top,
   top+templates); mean score +34, +164, +415, +410; mean armor about the same (-1.5 to +2.0); same run time. The two
-  ships still cut off keep a cut-off layout because it scores higher than every connected one found.
+  ships still cut off keep a cut-off layout because it scores higher than every connected one found. Fixed-work benchmark
+  (ships 2, 6, 14, 6 restarts, seeds 1-3): unchanged on the 3 seed-2 runs, mean score 188 -> 218 over the 9 runs
+  (better on 3, worse on 3), armor 208.7 -> 207.7, no cut-off rooms either way.
 
 ## More on the Top 100 page
 
