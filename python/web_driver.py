@@ -641,9 +641,7 @@ CLEANUP_EXTRA = 0.15    # share of a timed run's search time that goes to the fi
 
 
 def _cleanup_extra(sc):
-    """(the clean-up core, search.polish_only, keeps its own timing)"""
-    if sc.get("polish_only"):
-        return 0.0
+    """(a core that only cleans up keeps its own timing: final_cleanup passes 0 for it)"""
     return min(0.8, max(0.0, float(sc.get("cleanup_extra", CLEANUP_EXTRA))))
 
 
@@ -659,7 +657,7 @@ def final_cleanup(m, cfg, sc, best, best_score, population, pop_size, polish_onl
     emit(dict(type="log", msg="Final clean-up of the best layouts..."))
     rngf = random.Random(base_seed ^ 0xF1)
     deadline = time.time() + (float(cleanup_s) if cleanup_s else max(4.0, min(30.0, 0.2 * (time_limit or 60)))
-                              + (time_limit * _cleanup_extra(sc) if time_limit else 0.0))
+                              + (time_limit * _cleanup_extra(sc) if time_limit and not polish_only else 0.0))
     if polish_only and time_limit:
         deadline = max(deadline, t0 + time_limit)
     cands = [best] + [r for _, r in sorted(population, key=lambda p: -p[0]) if r[2]["state"] != best[2]["state"]][:2]

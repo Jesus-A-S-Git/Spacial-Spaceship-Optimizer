@@ -2734,7 +2734,7 @@ GNN_F = 20                       # features per node
 GNN_D = 48                       # hidden width
 GNN_L = 3                        # message-passing layers
 NN = NR + MAX_LIFTS              # node slots: every room, then every possible lift
-NEEDS_NODE = [True] * 9 + [False, False, False]          # moves 0-8 act on one room/lift; add/remove lift, vent do not
+NEEDS_NODE = [True] * 9 + [False, False, False]          # moves 0-8 act on one room/lift; add/remove lift, vent and deck (room optional) do not need one
 REWARD_SCALE = 20.0              # a 20-point score change = reward 1.0
 NOOP_REWARD = -0.05              # wasted proposal (no legal change)
 BAD_REWARD = -0.3                # proposal that produced an illegal layout
