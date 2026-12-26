@@ -76,6 +76,7 @@ import time
 import sys
 from collections import Counter, defaultdict
 from functools import lru_cache
+from itertools import islice
 import re
 from multiprocessing import Pool, Value
 
@@ -902,6 +903,65 @@ def dijkstra_idx(src, nbr, targets):
     return dist, par
 
 
+def dijkstra_order(src, nbr, targets):
+    """dijkstra_idx() that also returns the nodes in the order they were settled (a node always after its
+    parent on the shortest-path tree): (dist, par, order). Same distances and parents as dijkstra_idx.
+    With whole-number step costs (the usual case) the heap holds single numbers dist * n + node instead of
+    (dist, node) pairs: they sort exactly the same way, so every heap decision is the same, just faster."""
+    n = len(nbr)
+    dist = [_INF] * n
+    par = [-1] * n
+    dist[src] = 0
+    order = [src]
+    left = len(targets) - (src in targets)
+    if left <= 0:
+        return dist, par, order
+    pop, push, add = heapq.heappop, heapq.heappush, order.append
+    if type(LIFT_COST) is not int or type(VENT_LINK_COST) is not int:
+        pq = [(0, src)]
+        first = True
+        while pq:
+            d, u = pop(pq)
+            if d > dist[u]:
+                continue
+            if first:
+                first = False
+            else:
+                add(u)
+            if u in targets and u != src:
+                left -= 1
+                if not left:
+                    break
+            for v, c in nbr[u]:
+                nd = d + c
+                if nd < dist[v]:
+                    dist[v] = nd
+                    par[v] = u
+                    push(pq, (nd, v))
+        return dist, par, order
+    pq = [src]
+    first = True
+    while pq:
+        d, u = divmod(pop(pq), n)
+        if d > dist[u]:
+            continue
+        if first:
+            first = False
+        else:
+            add(u)
+        if u in targets and u != src:
+            left -= 1
+            if not left:
+                break
+        for v, c in nbr[u]:
+            nd = d + c
+            if nd < dist[v]:
+                dist[v] = nd
+                par[v] = u
+                push(pq, nd * n + v)
+    return dist, par, order
+
+
 def make_graph(pos, lifts, vents, tiles, walk):
     reps = reps_of(pos)
     vl = vent_links(pos, vents, tiles)
@@ -1299,12 +1359,18 @@ def tick(n):
 
 
 # ------------------------------------------------------------- search ------
+_FLOOR_CAP = None
+
+
 def pick_floors(rng, slack):
     """Choose deck floor rows from the hull itself (not hard-coded): rank candidate rows by how many
     columns of 2-high room space they offer, then take spaced rows until the decks can hold every
     room with `slack` spare."""
+    global _FLOOR_CAP
     need = sum(ROOMS[r][2] for r in range(NR))
-    cap = {f: sum(1 for x in range(W) if ok_tile(x, f - 1) and ok_tile(x, f)) for f in range(1, H)}
+    if _FLOOR_CAP is None:
+        _FLOOR_CAP = {f: sum(1 for x in range(W) if ok_tile(x, f - 1) and ok_tile(x, f)) for f in range(1, H)}
+    cap = dict(_FLOOR_CAP)
     order = sorted(cap, key=lambda f: -(cap[f] + rng.random() * 6))
     floors, total = [], 0
     for f in order:
@@ -1406,6 +1472,21 @@ def init_state_decks(rng, deadline=None):
     return None
 
 
+_SPOTS = {}
+
+
+def _legal_spots(w, h, res):
+    """Every (x, y, tiles) where a w x h room fits the hull (rect_ok), bottom row first, left to right.
+    `res`: for a resource room. Cached."""
+    k = (w, h, res)
+    v = _SPOTS.get(k)
+    if v is None:
+        r = next(iter(RES_IDX)) if res else None
+        v = _SPOTS[k] = [(x, y, rect_tiles(x, y, w, h)) for y in range(H - h, -1, -1) for x in range(W - w + 1)
+                         if rect_ok(x, y, w, h, r)]
+    return v
+
+
 def init_state_packed(rng, deadline=None):
     """Fallback for awkward hull shapes: pack rooms bottom-up into the first free spots, then add lifts."""
     for _ in range(200):
@@ -1415,13 +1496,15 @@ def init_state_packed(rng, deadline=None):
         used, pos, okk = set(), [None] * NR, True
         for r in order:
             w, h = ROOMS[r][2], ROOMS[r][3]
-            spots = [(x, y) for y in range(H - h, -1, -1) for x in range(W - w + 1)
-                     if rect_ok(x, y, w, h, r)
-                     and not any((xx, yy) in used for yy in range(y, y + h) for xx in range(x, x + w))]
+            res_room = r in RES_IDX and RES_TILES
+            gen = ((x, y) for x, y, rt in _legal_spots(w, h, r in RES_IDX)
+                   if (x, y) not in used and used.isdisjoint(rt))
+            # only one of the first 4 free spots is used (resource rooms look at all of them)
+            spots = list(gen) if res_room else list(islice(gen, 4))
             if not spots:
                 okk = False
                 break
-            if r in RES_IDX and RES_TILES:                  # resource rooms: resource space first (wholly, else the most of it)
+            if res_room:                                    # resource rooms: resource space first (wholly, else the most of it)
                 most = max(res_count(t[0], t[1], w, h) for t in spots)
                 spots = [t for t in spots if res_count(t[0], t[1], w, h) == most]
             x, y = spots[rng.randrange(min(len(spots), 4))]
@@ -1502,8 +1585,13 @@ def legalize(s, anchors, rng, max_iter=60):
 
     def free_spot(r, x, y):
         w, h = ROOMS[r][2], ROOMS[r][3]
-        return rect_ok(x, y, w, h, r) and not any(
-            (xx, yy) in fixed for yy in range(y, y + h) for xx in range(x, x + w))
+        if not rect_ok(x, y, w, h, r):
+            return False
+        if fixed:
+            for t in rect_tiles(x, y, w, h):
+                if t in fixed:
+                    return False
+        return True
 
     occ = defaultdict(set)                 # tile -> rooms on it
 
@@ -1515,14 +1603,17 @@ def legalize(s, anchors, rng, max_iter=60):
         """(blocker_room, blocker_rect) for room r against fixed tiles and LOWER-numbered rooms, in tile
         order; (None, None) if r is off the hull; False if r is fine."""
         x, y = pos[r]
-        if not rect_ok(x, y, ROOMS[r][2], ROOMS[r][3], r):
+        w, h = ROOMS[r][2], ROOMS[r][3]
+        if not rect_ok(x, y, w, h, r):
             return (None, None)
-        for t in tiles_of(r):
+        for t in rect_tiles(x, y, w, h):
             if t in fixed:
                 return (None, fixed[t])
-            lower = [o for o in occ[t] if o < r]
-            if lower:
-                return (lower[0], None)
+            on = occ[t]
+            if len(on) > 1:
+                for o in on:                   # (the first lower room in the set's order, as before)
+                    if o < r:
+                        return (o, None)
         return False
 
     bad = set()
@@ -1636,8 +1727,8 @@ def vent_gap_spots(s):
 
 
 OP_NAMES = ["nudge", "snap", "relocate", "swap", "slide", "reorder",
-            "lift_move", "lift_snap", "lift_fit", "lift_addrem", "vent"]
-OP_WEIGHTS = [0.13, 0.19, 0.05, 0.10, 0.10, 0.08, 0.08, 0.05, 0.08, 0.06, 0.08]   # starting odds, then adapted
+            "lift_move", "lift_snap", "lift_fit", "lift_addrem", "vent", "deck"]
+OP_WEIGHTS = [0.13, 0.19, 0.05, 0.10, 0.10, 0.08, 0.08, 0.05, 0.08, 0.06, 0.08, 0.06]   # starting odds, then adapted
 NOPS = len(OP_NAMES)
 ROOM_OPS = (0, 1, 2, 3, 4, 5)            # moves that only touch rooms (used in the combat-only phase)
 ROOM_ALL = list(range(NR))
@@ -1786,6 +1877,24 @@ def apply_op(st, rng, op, combat_only=False, node=None):
             s["lifts"].append(cand)
         else:
             s["lifts"].pop(rng.randrange(n))
+    elif op == 11:                    # slide a deck one row: open or close an armor belt between two decks
+        r = nr if nr is not None else rng.choice(pool)
+        x, y = pos[r]
+        d = rng.choice((1, -1))
+        at = y if d > 0 else y + ROOMS[r][3] - 1
+        lo = hi = None
+        if rng.random() < 0.5:        # only the stretch between the lifts on either side of the room
+            cols = sorted({lx for lx, _, _ in s["lifts"]})
+            lo = max([c + 1 for c in cols if c < x], default=0)
+            hi = min([c - 1 for c in cols if c > x], default=W - 1)
+        cand = shift_band(s, 1, at, d, lo, hi)
+        if cand["pos"] == pos:
+            return st
+        s = dict(pos=list(cand["pos"]), lifts=list(s["lifts"]), vents=list(s["vents"]))
+        if rng.random() < 0.5:        # take the lifts along into the moved deck
+            ext = stretch_lifts(s, d)
+            if ext is not None:
+                s = dict(pos=s["pos"], lifts=list(ext["lifts"]), vents=s["vents"])
     else:                             # vents: add / move / remove
         if VENT_COUNT <= 0:
             return st
@@ -1914,12 +2023,27 @@ def _crossover_once(a, b, rng):
 _CACHE = {}
 
 
+_LAST = [None, None]     # the layout score_only last finalized, and its full result
+
+
+def finalize_again(state):
+    """finalize(state), reusing the result when score_only just finalized this very layout (same object,
+    unchanged since)."""
+    r = _LAST[1]
+    if r is not None and r[2]["state"] is state and \
+            _LAST[0] == (tuple(state["pos"]), tuple(state["lifts"]), tuple(state["vents"])):
+        return r
+    return finalize(state)
+
+
 def score_only(state):
     """Full finalized score, cached per process by layout hash. -inf for illegal layouts."""
-    k = hash((tuple(state["pos"]), tuple(state["lifts"]), tuple(state["vents"])))
+    key = (tuple(state["pos"]), tuple(state["lifts"]), tuple(state["vents"]))
+    k = hash(key)
     v = _CACHE.get(k)
     if v is None:
         r = finalize(state)
+        _LAST[0], _LAST[1] = key, r
         v = r[0] if r else float("-inf")
         if len(_CACHE) > 150000:
             _CACHE.clear()
@@ -1933,12 +2057,16 @@ def score_state(state):
     return (result[0], result) if result else (float("-inf"), None)
 
 
+_PARTIAL = [None]        # best layout of the restart running now (the driver keeps it when the time limit stops it)
+
+
 def anneal(rng, iters, start=None, t0=24.0, weights=None, phase_frac=0.4, policy=None):
     """Simulated annealing driven by the full finalized-layout score.
     Returns (best_state, best_score, attempts_per_move, improvements_per_move)."""
     cur = start if start is not None else init_state(rng)
     cs = score_only(cur)
     best, bs = cur, cs
+    _PARTIAL[0] = best
     T0, T1 = t0, 0.12
     combat_phase_end = int(iters * phase_frac)    # early phase: combat geometry only (fresh starts only)
     att, succ = [0] * NOPS, [0] * NOPS
@@ -1970,6 +2098,7 @@ def anneal(rng, iters, start=None, t0=24.0, weights=None, phase_frac=0.4, policy
             cur, cs = nxt, ns
             if cs > bs:
                 best, bs = cur, cs
+                _PARTIAL[0] = best
     tick(iters % TICK)
     return best, bs, att, succ
 
@@ -2242,6 +2371,9 @@ def finalize(state, final=False):
     lcol = [t[0] if t in lifts else None for t in nodes]
     corner_d = {}
     total = cnt = unreach = 0
+    if reach_on:
+        nc_list = [(NC + k, nk, axs[NC + k], ays[NC + k]) for k, nk in enumerate(nci) if nk is not None]
+        c_list = [(j, ri[j], axs[j], ays[j]) for j in range(NC)]
     for i in range(NC):
         si = ri[i]
         if si is None:                      # room anchor joined to nothing: every other room unreachable
@@ -2258,60 +2390,77 @@ def finalize(state, final=False):
             tg |= cr_ids
         if ecc is not None:
             tg |= nc_ids
-        d, pr = dijkstra_idx(si, nbr, tg)
+        d, pr, order = dijkstra_order(si, nbr, tg)
+        through = [0] * len(nbr) if lift_usage else None     # combat-room paths (to rooms j > i) through each node
         if ecc is not None:
             axi, ayi = axs[i], ays[i]
-            for k, nk in enumerate(nci):
-                dk = d[nk] if nk is not None else _INF
+            ecci, deti = ecc[i], det[i]
+            for kk, nk, ax, ay in nc_list:
+                dk = d[nk]
                 if dk == _INF:
                     continue                 # (no route at all: not a trip; cut-off combat rooms cost W_DISC)
-                if dk > ecc[i]:
-                    ecc[i] = dk
-                if dk > ecc[NC + k]:
-                    ecc[NC + k] = dk
-                dx_ = dk - abs(axi - axs[NC + k]) - abs(ayi - ays[NC + k])
-                if dx_ > det[i]:
-                    det[i] = dx_
-                if dx_ > det[NC + k]:
-                    det[NC + k] = dx_
+                if dk > ecci:
+                    ecci = dk
+                if dk > ecc[kk]:
+                    ecc[kk] = dk
+                dx_ = dk - abs(axi - ax) - abs(ayi - ay)
+                if dx_ > deti:
+                    deti = dx_
+                if dx_ > det[kk]:
+                    det[kk] = dx_
         if i in crs:
             corner_d[i] = {reps[c]: d[ri[c]] for c in cr if ri[c] is not None and d[ri[c]] < _INF}
-        for j in range(i + 1, NC):
-            tj = ri[j]
-            dj = d[tj] if tj is not None else _INF
-            if ecc is not None and dj == _INF:
-                # a cut-off pair of combat rooms counts as a long detour, so cutting a far room off never looks
-                # like a shorter worst trip
-                if CORNER_UNREACHABLE > det[i]:
-                    det[i] = CORNER_UNREACHABLE
-                if CORNER_UNREACHABLE > det[j]:
-                    det[j] = CORNER_UNREACHABLE
-            if ecc is not None and dj != _INF:
-                if dj > ecc[i]:
-                    ecc[i] = dj
+        if ecc is not None:
+            for j, tj, ax, ay in c_list[i + 1:]:
+                dj = d[tj] if tj is not None else _INF
+                if dj == _INF:
+                    # a cut-off pair of combat rooms counts as a long detour, so cutting a far room off never
+                    # looks like a shorter worst trip
+                    if CORNER_UNREACHABLE > deti:
+                        deti = CORNER_UNREACHABLE
+                    if CORNER_UNREACHABLE > det[j]:
+                        det[j] = CORNER_UNREACHABLE
+                    unreach += 1
+                    continue
+                if dj > ecci:
+                    ecci = dj
                 if dj > ecc[j]:
                     ecc[j] = dj
-                dx_ = dj - abs(axi - axs[j]) - abs(ayi - ays[j])
-                if dx_ > det[i]:
-                    det[i] = dx_
+                dx_ = dj - abs(axi - ax) - abs(ayi - ay)
+                if dx_ > deti:
+                    deti = dx_
                 if dx_ > det[j]:
                     det[j] = dx_
-            if dj == _INF:
-                unreach += 1
-                continue
-            total += dj
-            cnt += 1
-            # Estimate lift traffic by reconstructing each combat-room pair's shortest path: count
-            # vertical transitions in each lift column (penalized below when one lift is overused).
-            node = tj
-            while node != si:
-                prev = pr[node]
-                if prev < 0:
-                    break
-                lc = lcol[prev]
-                if lc is not None and lc == lcol[node] and nodes[prev][1] != nodes[node][1]:
-                    lift_usage[lc] = lift_usage.get(lc, 0) + 1
-                node = prev
+                total += dj
+                cnt += 1
+                if through is not None:
+                    through[tj] += 1
+            ecc[i], det[i] = ecci, deti
+        else:
+            for j in range(i + 1, NC):
+                tj = ri[j]
+                dj = d[tj] if tj is not None else _INF
+                if dj == _INF:
+                    unreach += 1
+                    continue
+                total += dj
+                cnt += 1
+                if through is not None:
+                    through[tj] += 1
+        # Estimate lift traffic from each combat-room pair's shortest path: count vertical transitions in
+        # each lift column (penalized below when one lift is overused). Each tree edge carries every path to
+        # the rooms below it, so the paths are counted on the shortest-path tree, children before parents.
+        if through is not None:
+            for node in reversed(order):
+                k = through[node]
+                if k:
+                    prev = pr[node]
+                    if prev < 0:
+                        continue
+                    through[prev] += k
+                    lc = lcol[prev]
+                    if lc is not None and lc == lcol[node] and nodes[prev][1] != nodes[node][1]:
+                        lift_usage[lc] = lift_usage.get(lc, 0) + k
     avg = total / cnt if cnt else 99.0
     cmax, cavg = corner_stats(corner_d, reps, cr)
     reach_avg = sum(ecc) / len(ecc) if ecc else 0.0
@@ -2452,6 +2601,7 @@ def polish(state, rng, steps, weights=None, policy=None):
             if sc > cs + 1e-9:
                 succ[op] += 1
             cur, cs = n, sc
+            _PARTIAL[0] = cur
     tick(steps % TICK)
     if cur is not state:
         res = finalize(cur)
@@ -2584,7 +2734,7 @@ GNN_F = 20                       # features per node
 GNN_D = 48                       # hidden width
 GNN_L = 3                        # message-passing layers
 NN = NR + MAX_LIFTS              # node slots: every room, then every possible lift
-NEEDS_NODE = [True] * 9 + [False, False]          # moves 0-8 act on one room/lift; add/remove lift, vent do not
+NEEDS_NODE = [True] * 9 + [False, False, False]          # moves 0-8 act on one room/lift; add/remove lift, vent and deck (room optional) do not need one
 REWARD_SCALE = 20.0              # a 20-point score change = reward 1.0
 NOOP_REWARD = -0.05              # wasted proposal (no legal change)
 BAD_REWARD = -0.3                # proposal that produced an illegal layout
@@ -3318,6 +3468,15 @@ def _with(st, pos=None, lifts=None, vents=None):
 
 
 TWEAK_FREE_SPOTS = 40      # free spots tried per room in one tweak pass (nearest half + random half)
+TWEAK_SAME_SWAP = True     # room_tweaks "swap" also exchanges the room with same-size rooms of another type
+TWEAK_CHEAP_FIRST = False  # tweak_polish runs the cheap edits until they find nothing before it tries the swaps
+TWEAK_FIRST_IMPROVE = False  # tweak_polish keeps the first improving edit of a room instead of the best one
+
+
+def _same_room(a, b):
+    """Rooms a and b are interchangeable (same type, kind, boosts and gates): swapping them changes nothing."""
+    return (_TAGS[a] == _TAGS[b] and ROOM_KIND[a] == ROOM_KIND[b] and ROOM_BOOSTS[a:a + 1] == ROOM_BOOSTS[b:b + 1]
+            and ROOM_GATES[a:a + 1] == ROOM_GATES[b:b + 1])
 
 
 def room_tweaks(st, r, rng, kinds=("free", "nudge", "swap")):
@@ -3331,10 +3490,9 @@ def room_tweaks(st, r, rng, kinds=("free", "nudge", "swap")):
     # 1) free spots: no other room, lift or vent under it
     free = []
     blocked = _blocked_tiles(st, skip=(r,)) if "free" in kinds else None
-    for y in range(H - h + 1) if "free" in kinds else ():
-        for x in range(W - w + 1):
-            if (x, y) != (x0, y0) and rect_ok(x, y, w, h, r) and not any(t in blocked for t in rect_tiles(x, y, w, h)):
-                free.append((abs(x - x0) + abs(y - y0), x, y))
+    for x, y, rt in _legal_spots(w, h, r in RES_IDX) if "free" in kinds else ():
+        if (x, y) != (x0, y0) and (x, y) not in blocked and blocked.isdisjoint(rt):
+            free.append((abs(x - x0) + abs(y - y0), x, y))
     free.sort()
     if len(free) > TWEAK_FREE_SPOTS:
         half = TWEAK_FREE_SPOTS // 2
@@ -3357,8 +3515,17 @@ def room_tweaks(st, r, rng, kinds=("free", "nudge", "swap")):
             if c:
                 out.append(c)
     # 3) swap with a room of another size: each takes the other's floor row, lined up left or right
+    #    (TWEAK_SAME_SWAP: and with a room of the same size but another type, a plain exchange of places)
     for q in range(NR) if "swap" in kinds else ():
-        if q == r or ROOMS[q][2:4] == (w, h):
+        if q == r:
+            continue
+        if ROOMS[q][2:4] == (w, h):
+            if TWEAK_SAME_SWAP and not _same_room(r, q):
+                p = list(pos)
+                p[r], p[q] = p[q], p[r]
+                c = _with(st, pos=p)
+                if c:
+                    out.append(c)
             continue
         qx, qy = pos[q]
         qw, qh = ROOMS[q][2], ROOMS[q][3]
@@ -3461,7 +3628,7 @@ def tweak_polish(st, res, rng, deadline=None, passes=10, kinds=TWEAK_KINDS):
     with every edit. Returns (state, result, finished): finished is True when a pass with every edit in `kinds`
     found nothing to improve."""
     cur, best = st, res
-    cheap = tuple(k for k in kinds if k in TWEAK_CHEAP)
+    cheap = tuple(k for k in kinds if k in TWEAK_CHEAP) if TWEAK_CHEAP_FIRST else ()
     use = cheap if cheap and len(cheap) < len(kinds) else kinds
     for _ in range(passes):
         improved = False
@@ -3485,9 +3652,11 @@ def tweak_polish(st, res, rng, deadline=None, passes=10, kinds=TWEAK_KINDS):
                 sc = score_only(cand)
                 if sc <= (top[1][0] if top else best[0]) + 1e-6:
                     continue
-                rr = finalize(cand)
+                rr = finalize_again(cand)
                 if rr and rr[2]["unreach"] <= best[2]["unreach"] and (top is None or rr[0] > top[1][0]):
                     top = (cand, rr)
+                    if TWEAK_FIRST_IMPROVE:
+                        break
             if top:
                 cur, best = top
                 improved = True
@@ -3507,6 +3676,10 @@ def kick(st, rng, moves=3):
     return st
 
 
+TOUCH_SWAP_SHARE = 0.5     # share of final_touch's first 60% that the same-size swaps (swap_polish) get first
+TOUCH_TAIL_SHARE = 0.6     # share of the clean-up time kept for the small-edit pass (tweak_polish) at the end
+
+
 def final_touch(st, res, rng, deadline=None):
     """Clean-up for a finished layout: swap same-size rooms, slide decks/columns, reconnect combat rooms,
     drop unneeded vents."""
@@ -3518,17 +3691,18 @@ def final_touch(st, res, rng, deadline=None):
     t_start = time.time()
     end = deadline
     if deadline:
-        deadline = t_start + 0.6 * (end - t_start)
+        deadline = t_start + (1.0 - TOUCH_TAIL_SHARE) * (end - t_start)
     if CONNECT_ALL and res[2]["unreach"] > 0:
         # cut-off combat rooms: reconnect FIRST, so the swaps and slides below polish the reconnected layout
         # (with a short clean-up budget they used to take all the time before the reconnect ran)
         st_r, res_r = repair_connections(st, res, rng, moves=True, deadline=deadline)
         if res_r[2]["unreach"] < res[2]["unreach"]:
             st, res = st_r, res_r
-    half = time.time() + 0.5 * (deadline - time.time()) if deadline else None
-    st, res = swap_polish(st, res, half, rng=rng)
+    half = time.time() + TOUCH_SWAP_SHARE * (deadline - time.time()) if deadline else None
+    if TOUCH_SWAP_SHARE > 0 or not deadline:
+        st, res = swap_polish(st, res, half, rng=rng)
     st, res = band_polish(st, res, deadline)
-    if deadline:
+    if deadline and TOUCH_SWAP_SHARE > 0:
         st, res = swap_polish(st, res, deadline, rng=rng)
     alt = None
     if CONNECT_ALL:
