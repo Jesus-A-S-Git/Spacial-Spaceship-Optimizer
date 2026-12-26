@@ -166,12 +166,21 @@ optimizer learned:
 * **Every small hand edit** (end of the final clean-up, `tweak_polish`): for every room, in random order, the
   optimizer tries each small edit a player would make by hand and keeps the best one that raises the score without
   cutting off a combat room: move the room to any free spot on the hull (the nearest 20 and 20 random far ones),
-  nudge it 1-3 tiles and shove what is in the way, or swap it with a room of another size (floor rows lined up);
+  nudge it 1-3 tiles and shove what is in the way, swap it with a room of another size (floor rows lined up), or
+  swap it with a room of the same size but another type (`TWEAK_SAME_SWAP`);
   move a lift 1-2 columns, make it longer or shorter at either end, remove or add one; stretch a lift 1-4 tiles or
   move it a column through rooms, shoving them aside; remove, move or add a vent.
-  Cheap edits run until they find nothing, then a pass with the swaps; this repeats until a whole pass finds nothing.
+  This repeats until a whole pass finds nothing.
   On 4 benchmark layouts the old engine had already cleaned up, this still found +19 to +308 points (about 20-30 s
-  each). It always gets at least 40% of the clean-up time.
+  each). It always gets at least 60% of the clean-up time (`TOUCH_TAIL_SHARE`, was 40%).
+  *What short runs left undone*: on the final layouts of 40 s timed runs, single swaps still found +100 to +960
+  points (different sizes) and +8 to +265 (same size), because the swaps only ran after the cheap edits (moves,
+  nudges, lifts, vents) had found nothing, which a short clean-up never reached. Now every edit kind is tried from
+  the first pass (`TWEAK_CHEAP_FIRST` off). Measured on the clean-up alone (32 saved search results of 8 ships,
+  8 s clean-up on a virtual clock that counts scorings, so the result does not depend on machine load): mean
+  -924 -> -870 with both changes, -846 with the 60% share (better on 23, worse on 8); trying the first improving
+  edit instead of the best one (-884), or the cheap edits first with that (-952), or no same-size swap pass at the
+  start of the clean-up (-920) were worse.
 * **Repeat the clean-up** (`search.touch_passes`, default 3): the whole clean-up runs again on each cleaned candidate
   (the best first, then the two runners-up, which can overtake it) until a pass gains almost nothing (at most 3 more
   passes each, within the clean-up time). Repeating it on the runners-up too raised the benchmark mean from -207 to
@@ -193,7 +202,28 @@ optimizer learned:
   does not check it again (far free spots and new lift spots are sampled, so this is a strong local optimum, not a proof). The clean-up time that frees up goes to
   Iterated Local Search on the best layout: a few random legal moves, a short hill climb and the small-edit pass,
   kept when it beats the best. This finds improvements that need two or three edits at once. The clean-up takes
-  20% of each round (at least 4 s, at most 30 s; it was 12%, at most 20 s).
+  20% of each round (at least 4 s, at most 30 s; it was 12%, at most 20 s), and the search stops 15% of the round
+  early to give the clean-up that time too (`CLEANUP_EXTRA` in `web_driver.py`; the round is as long as before).
+  Timed benchmark below: 15% gave +165 to +501 points per config over the old engine, 0% +136 to +257 (seed 2),
+  30% only +166 to +342 and one ship cut off.
+* **Search speed** (same results, faster): the score of a layout (`finalize`, most of the run time) counts lift
+  traffic on the shortest-path tree instead of walking every combat-room pair's path, and its Dijkstra keeps
+  plain numbers in the heap (same order, same paths); shoving rooms aside (`legalize`) builds no temporary lists;
+  a starting layout packed from scratch (`init_state_packed`) only looks for the 4 free spots it picks from, in a
+  cached list of the spots each room size fits (3-4x faster: it took up to 8 s of a 40 s run on hull #2).
+  Counted in machine instructions (valgrind) for one fixed restart: ship #8 16.0 -> 8.7 billion, #14 19.4 -> 15.1
+  billion, same score; `finalize` alone 2-10% fewer. Checked identical on 1800 recorded search layouts and on 2
+  ships of the fixed-work benchmark.
+* **The last restart of a timed run** (`web_driver.run`): a restart that would not finish before the time limit is
+  shortened to the time left (to a short refinement of the best layout when little is left), and the best layout
+  of a restart stopped by the time limit is kept. Before, the time limit cut the last restart off and threw it
+  away: on a 40 s run with 3-8 restarts that is up to a quarter of the search (hull #2 under load: 0 finished
+  restarts before, 2 now).
+  Timed benchmark (16 ships x 40 s, top / top+templates, old and new engine at the same time on a busy machine):
+  speed-ups and last restart only, seed 1: mean score +274 / +109 (better on 14 and 9 of 16 runs); with the
+  clean-up changes above: seed 1 -1648 -> -1147 / -1399 -> -1074 (+501 / +325, better on 14 and 12 of 16),
+  seed 2 -920 -> -755 / -694 -> -362 (+165 / +332, better on 14 and 14 of 16); mean armor +4.4 / +4.1 and
+  +5.3 / +3.9; cut-off pairs unchanged (0, 114, 79, 0).
 * **Connect every combat room** (*Armor, lifts and vents*, on by default; optimizer `CONNECT_ALL`, section 14): after
   each search the optimizer adds the vent or lift, or makes the small move of a cut-off room, that reconnects the
   most cut-off combat rooms; when none helps, it closes a short gap in a floor row by sliding rooms sideways, and
