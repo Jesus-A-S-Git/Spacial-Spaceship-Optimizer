@@ -831,6 +831,134 @@ def crew_access(ships, patterns, min_rooms=8):
                 per_ship=per_ship)
 
 
+# ------------------------------------------------------------------ layout structure (decks, armor belts, lifts, vents)
+def layout_structure(ships):
+    """How top ships are built up: decks (rooms stacked per hull column, rows between floors), where armor goes
+    (belts between decks, columns between rooms, hull edge), lifts (length, floors served, spacing, position),
+    vents (where they sit) and how the hull is used. Per-ship numbers -> quartiles over the ships, plus top 10
+    against the rest for a few headline measures."""
+    ships = sorted(ships, key=lambda s: s.lay["rank"])
+    per = defaultdict(list)                  # measure -> one value per ship
+    pooled = defaultdict(Counter)            # tallies over all ships
+    lift_len, lift_floors, lift_pos, lift_gap = [], [], [], []
+    for s in ships:
+        R, occ = s.rooms, s.occupancy()
+        if not R or not s.inside:
+            continue
+        cols = defaultdict(list)
+        for x, y in s.inside:
+            cols[x].append(y)
+        x0, x1 = min(cols), max(cols)
+        width = x1 - x0 + 1
+        floor = [r["y"] + r["h"] - 1 for r in R]
+        arm, lift, vent = set(s.armor), set(s.lift_cells), set(s.vents)
+        # decks: per hull column, the rooms stacked on it and the rows from one floor to the next
+        stacked, rows_per = [], []
+        for x, ys in cols.items():
+            fl = sorted({floor[i] for i in {occ[(x, y)] for y in ys if (x, y) in occ}})
+            if not fl:
+                continue
+            stacked.append(len(fl))
+            rows_per.append(len(ys) / len(fl))
+            for a, b in zip(fl, fl[1:]):
+                g = b - a
+                pooled["gap"]["2" if g == 2 else "3" if g == 3 else "4+" if g > 3 else "1"] += 1
+                if g == 3:                                   # what fills the single row between the two rooms
+                    t = (x, a + 1)
+                    pooled["gap_fill"]["armor" if t in arm else "lift" if t in lift else "vent" if t in vent
+                                       else "room" if t in occ else "empty"] += 1
+        per["decks"].append(statistics.median(stacked))
+        per["decks_max"].append(max(stacked))
+        per["rows_per_deck"].append(statistics.median(rows_per))
+        per["floor_rows"].append(len(set(floor)))
+        per["h2"].append(sum(1 for r in R if r["h"] == 2) / len(R))
+        for r in R:
+            pooled["height"][str(min(r["h"], 4))] += 1
+        # rooms side by side: on the same floor row (crew walk straight across) or offset
+        pairs = set()
+        for i, r in enumerate(R):
+            for yy in range(r["y"], r["y"] + r["h"]):
+                j = occ.get((r["x"] + r["w"], yy))
+                if j is not None:
+                    pairs.add((i, j))
+        if pairs:
+            per["same_floor"].append(sum(1 for i, j in pairs if floor[i] == floor[j]) / len(pairs))
+        # armor: belt (room above and below), column (room left and right), hull edge, other; rooms touched
+        cls, touch = Counter(), Counter()
+        for x, y in s.armor:
+            up, dn, lf, rt = (occ.get(t) for t in ((x, y - 1), (x, y + 1), (x - 1, y), (x + 1, y)))
+            n = len({v for v in (up, dn, lf, rt) if v is not None})
+            touch["2+" if n >= 2 else str(n)] += 1
+            edge = any(t not in s.inside for t in ((x, y - 1), (x, y + 1), (x - 1, y), (x + 1, y)))
+            cls["belt" if up is not None and dn is not None else "column" if lf is not None and rt is not None
+                else "edge" if edge else "other"] += 1
+        pooled["armor"] += cls
+        pooled["armor_touch"] += touch
+        if s.armor:
+            for k in ("belt", "column", "edge", "other"):
+                per["armor_" + k].append(cls[k] / len(s.armor))
+            per["armor_2plus"].append(touch["2+"] / len(s.armor))
+        # lifts: columns, length against the hull height where the lift stands, floors served, position, spacing
+        lx = sorted({x for x, _, _ in s.lifts})
+        per["lift_cols"].append(len(lx))
+        per["lift_segs"].append(len(s.lifts))
+        for x, a, b in s.lifts:
+            lift_len.append((b - a + 1) / max(1, len(cols.get(x, ())) or 1))
+            served = {floor[occ[(xx, y)]] for y in range(a, b + 1) for xx in (x - 1, x + 1)
+                      if (xx, y) in occ and floor[occ[(xx, y)]] == y}
+            lift_floors.append(len(served))
+        for x in lx:
+            p = (x - x0) / max(1, width - 1)
+            lift_pos.append(p)
+            pooled["lift_pos"]["middle" if 1 / 3 <= p <= 2 / 3 else "edge"] += 1
+        lift_gap.extend((b - a) / width for a, b in zip(lx, lx[1:]))
+        # vents: count and where they sit
+        per["vents"].append(len(s.vents))
+        for x, y in s.vents:
+            lf, rt = occ.get((x - 1, y)), occ.get((x + 1, y))
+            near = ((x - 1, y), (x + 1, y), (x, y - 1), (x, y + 1))
+            pooled["vent_at"][
+                "between rooms" if lf is not None and rt is not None and floor[lf] == y and floor[rt] == y
+                else "next to a lift" if (x - 1, y) in lift or (x + 1, y) in lift
+                else "in a belt" if (x, y - 1) in occ and (x, y + 1) in occ
+                else "hull edge" if any(t not in s.inside for t in near)
+                else "other"] += 1
+            pooled["vent_run"]["run" if any(t in vent for t in near) else "single"] += 1
+        # hull use
+        n = len(s.inside)
+        room_t = sum(1 for t in s.inside if t in occ)
+        use = dict(rooms=room_t / n, armor=len(arm & s.inside) / n, lifts=len(lift & s.inside) / n,
+                   vents=len(vent & s.inside) / n)
+        use["empty"] = max(0.0, 1 - sum(use.values()))
+        for k, v in use.items():
+            per["use_" + k].append(v)
+        per["_rank"].append(s.lay["rank"])
+    if not per["decks"]:
+        return None
+    r3 = lambda v, d=3: [round(x, d) for x in q3(v)]
+    share = lambda c: {k: round(v / max(1, sum(c.values())), 3) for k, v in c.most_common()}
+    ranks = per.pop("_rank")
+    top = [i for i, rk in enumerate(ranks) if rk <= 10]
+    rest = [i for i, rk in enumerate(ranks) if rk > 10]
+    head = ("decks", "rows_per_deck", "h2", "same_floor", "armor_belt", "armor_2plus", "lift_cols", "vents", "use_empty")
+    def mean_of(k, idx):
+        v = [per[k][i] for i in idx if i < len(per[k])]
+        return round(statistics.mean(v), 3) if v else None
+    return dict(
+        ships=len(per["decks"]),
+        per_ship={k: r3(v) for k, v in per.items()},
+        gap=share(pooled["gap"]), gap_fill=share(pooled["gap_fill"]), heights=share(pooled["height"]),
+        armor=share(pooled["armor"]), armor_touch=share(pooled["armor_touch"]),
+        armor_tiles=sum(pooled["armor"].values()),
+        lift_len=r3(lift_len), lift_floors=r3(lift_floors), lift_pos=r3(lift_pos), lift_gap=r3(lift_gap),
+        lift_floor_counts={str(k): v for k, v in sorted(Counter(min(f, 6) for f in lift_floors).items())},
+        lift_middle=share(pooled["lift_pos"]).get("middle", 0.0), lifts=len(lift_len),
+        vent_at=share(pooled["vent_at"]), vent_run=share(pooled["vent_run"]).get("run", 0.0), vent_total=sum(pooled["vent_at"].values()),
+        ships_with_vents=sum(1 for v in per["vents"] if v),
+        top10={k: dict(top=mean_of(k, top), rest=mean_of(k, rest)) for k in head} if top and rest else None,
+        top10_ships=len(top))
+
+
 def legal_vents(m, state, vents):
     """The real vents the optimizer's vent rules accept (game-like vents may only touch side by side)."""
     keep = []
@@ -993,6 +1121,7 @@ def main():
     result["gates"] = gate_analysis(ships)
     result["patterns"]["gates"] = result["gates"]["patterns"]
     result["crew_access"] = crew_access(ships, result["patterns"])
+    result["structure"] = layout_structure(ships)
     result["levels"] = dict(Counter(l.get("ship_level") for l in lays if l.get("ship_level") is not None))
     result["updated"] = updated
     m0 = web_driver.build_module(dict(hull=["x" * 12] * 12, rooms=[], settings={"ARMOR_COUNT": 4}), os.path.join(ROOT, "python", "ship_layout_finder.py"))

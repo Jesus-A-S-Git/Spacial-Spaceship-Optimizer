@@ -200,6 +200,13 @@ optimizer learned:
   and Interdictor Gates in 38-44% of cases. Rooms off the path usually carry more armor (49 of 60 room types): players
   seal them in. Either players accept these rooms off the crew path, or the model misses a way crew get there; the
   optimizer still connects every combat room by default.
+* **Layout structure** (Room placement tab): how top layouts are built up in decks. A typical hull column holds 4
+  rooms stacked, one every 2.6 hull rows; 94% of rooms are 2 tiles high; between one deck and the next there is a
+  single row (almost always armor) in 51% of cases and none in 41%. 71% of armor tiles are belts between decks (a room
+  above and below), 16% sit on the hull edge, 9% between rooms side by side; 85% touch two or more rooms. Ships run 2
+  lift columns (middle half 1-3), a lift spans 55% of the hull height where it stands and serves 4 floors; 66 of 99
+  ships use Service Vents (27% link two rooms on their floor row, 40% sit on the hull edge). Hulls are full: 77% rooms,
+  19% armor, 4% lifts, almost nothing empty. The top 10 differ little from the rest (a few more lifts and vents).
 
 ## Builds (Top 100 page)
 
