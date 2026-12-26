@@ -278,6 +278,21 @@ optimizer learned:
   lift columns (middle half 1-3), a lift spans 55% of the hull height where it stands and serves 4 floors; 66 of 99
   ships use Service Vents (27% link two rooms on their floor row, 40% sit on the hull edge). Hulls are full: 77% rooms,
   19% armor, 4% lifts, almost nothing empty. The top 10 differ little from the rest (a few more lifts and vents).
+* **Engine vs top 100** (Optimizer check tab, `engine_vs_top` in `data/top_analysis.json`, `tools/analyze_top.py
+  engine_vs_top`): the engine's top-style layouts on the benchmark ships (same hull, rooms, armor and vent count) against
+  the players' layouts on every per-layout measure of the page (layout structure, crew path, hull edge, armor per room
+  type, room pairs, gates), biggest differences first, each ship's two layouts side by side, and the players' layouts
+  scored with the engine's own score, split into its terms. `benchmark_top.py --into` refreshes it from its `top` config;
+  `analyze_top.py --engine-vs-top saved.json` adds it from a `--save` file. First results (16 ships x 40 s, seeds 1-3,
+  48 runs): the engine beats 45 of 48 player layouts on its own score (median +2826); the 3 it loses are all ship #24
+  (by 82-1074). Most of the margin is crew-path terms the players ignore (cut-off pairs +4227 on average, detours +484),
+  but without any crew-path term it still wins 33 of 48 (rooms without armor +313, armor outside its range +126). So the
+  search finds what the score asks for, and the differences below come from the score: the engine uses 1 lift column
+  (players 2) that runs 89% of the hull height (players 64%), almost no vents (median 0, players 4; none on the hull
+  edge, players 33%), rarely puts a Security Gate beside a lift (median 0%, players: every one), puts 28% of its armor on the hull
+  edge (players 13%) and 57% in belts between decks (players 78%; armor touching 2+ rooms 76% against 89%), gives
+  reactors and shields more armor (5 tiles against 4) and other combat rooms less (2.5 against 3.4), and keeps reactors
+  and shields off the hull edge (6% of their outline against 13%).
 
 ## Builds (Top 100 page)
 

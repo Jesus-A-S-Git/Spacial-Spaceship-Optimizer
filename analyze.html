@@ -205,10 +205,46 @@
     </div>
     <div class="tabpane" data-tab="optimizer" hidden>
       <p class="tabintro">How close the optimizer gets to the real top ships with the same hull and rooms.</p>
+      <nav class="inpage" aria-label="Optimizer check sections"><a href="#secCalib">How close the optimizer gets</a><a href="#secEngine">Engine vs top 100: where layouts still differ</a></nav>
     <section class="panel" id="secCalib" hidden>
       <h2>How close the optimizer gets</h2>
       <div id="benchText"></div>
       <div class="tablewrap free"><table id="benchTable"></table></div>
+    </section>
+    <section class="panel" id="secEngine" hidden>
+      <h2>Engine vs top 100: where layouts still differ</h2>
+      <div id="evtText" class="muted"></div>
+      <div id="evtTake" class="takeaways"></div>
+      <h3>The players' layouts on the engine's own score</h3>
+      <p class="muted">Each player's layout scored the way the search scores its own (top-player style, same settings),
+        split into the score's terms. Engine minus player, averaged over the runs: positive = the engine's layout gets more
+        points from that term. <i>Engine still ahead without it</i>: runs the engine would still win if that term were left out.</p>
+      <div class="tablewrap free"><table id="evtTerms"></table></div>
+      <h3>Layout measures, biggest differences first</h3>
+      <p class="muted">The same per-layout measures as <i>Layout structure</i>, <i>Rooms left off the crew path</i>, hull edge,
+        armor and gates on the Room placement tab, taken on the players' layouts and on the engine's (same ships). Medians
+        with the middle half. <i>Difference</i>: engine mean minus player mean in units of the measure's spread over both
+        (bar to the end = 2); <i>engine higher / lower</i>: on how many ships.</p>
+      <div class="toolbar"><select id="evtGroup" aria-label="Measure group"></select></div>
+      <div class="tablewrap tall"><table id="evtMeasures"></table></div>
+      <div class="grid2col">
+        <div><h3>Per room type</h3>
+          <p class="muted">All rooms of the compared ships together, player / engine: outline on the hull edge, armor tiles on
+            the outline (median room), share off the crew path.</p>
+          <div class="tablewrap tall"><table id="evtCats"></table></div></div>
+        <div><h3>Room pairs side by side</h3>
+          <p class="muted">Share of all touching room pairs, the pairs that differ most.</p>
+          <div class="tablewrap tall"><table id="evtPairs"></table></div></div>
+      </div>
+      <h3>Per ship: the player's layout and the engine's</h3>
+      <div class="toolbar"><select id="evtPick" aria-label="Ship"></select>
+        <label class="muted"><input type="checkbox" id="evtCut" checked> Mark combat rooms off the crew path (red outline)</label></div>
+      <div id="evtShipInfo" class="muted"></div>
+      <div class="grid2col">
+        <div><h3 id="evtPlayerHead">Player</h3><div id="evtPlayerSvg" class="layoutbox"></div></div>
+        <div><h3 id="evtEngineHead">Engine</h3><div id="evtEngineSvg" class="layoutbox"></div></div>
+      </div>
+      <div class="tablewrap free"><table id="evtShipTable"></table></div>
     </section>
     </div>
   </main>
