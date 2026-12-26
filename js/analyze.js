@@ -74,6 +74,7 @@ function hbars(box, rows, max, unit, valText) {
     const single = q == null;
     const [lo, med, hi] = single ? [v, v, v] : q;
     const title = single ? `${label}: ${valText ? valText(med) : fmt(med) + (unit || "")}`
+      : valText ? `${label}: median ${valText(med)}, middle half ${valText(lo)}-${valText(hi)}`
       : `${label}: median ${fmt(med)}${unit || ""}, middle half ${fmt(lo)}-${fmt(hi)}`;
     const track = el("div", { class: "track", title },
       el("div", { class: "fill", style: `width:${w(med)}%` }),
@@ -570,7 +571,7 @@ function crewSection(a) {
 }
 
 // ---------------------------------------------------------------- layout structure (decks, armor belts, lifts, vents)
-// [key, label, kind ("n" number / "%" share), source ("ship" per ship / "lift" per lift)]
+// [key, label, kind ("n" number / "%" share), source ("lift" per lift; left out = per ship)]
 const STRUCT_ROWS = [
   ["decks", "Decks stacked on a hull column", "n"],
   ["decks_max", "Most decks on one column", "n"],
@@ -599,9 +600,9 @@ function structSection(a) {
   const diffs = Object.entries(t10).filter(([, v]) => v.top != null && v.rest != null && Math.abs(v.top - v.rest) > 0.15 * Math.max(Math.abs(v.rest), 0.05));
   const lab = (k) => (STRUCT_ROWS.find((r) => r[0] === k) || [k, k])[1].toLowerCase();
   const val = (k, v) => ((STRUCT_ROWS.find((r) => r[0] === k) || [])[2] === "%" ? pct(v) : fmt(v, 1));
-  const gap3 = share(s.gap, "3"), gap2 = share(s.gap, "2");
+  const gap1 = share(s.gap, "1"), gap0 = share(s.gap, "0");
   const take = [
-    `Decks: a typical hull column holds ${fmt(q("decks")[1], 1)} rooms stacked (middle half ${fmt(q("decks")[0], 1)}-${fmt(q("decks")[2], 1)}), one every ${fmt(q("rows_per_deck")[1], 1)} hull rows. ${pct(share(s.heights, "2"))} of rooms are 2 tiles high. Between one deck and the next there is a single row (${pct(share(s.gap_fill, "armor"))} of it armor) in ${pct(gap3)} of cases; in ${pct(gap2)} the rooms sit directly on each other.`,
+    `Decks: a typical hull column holds ${fmt(q("decks")[1], 1)} rooms stacked (middle half ${fmt(q("decks")[0], 1)}-${fmt(q("decks")[2], 1)}), one every ${fmt(q("rows_per_deck")[1], 1)} hull rows. ${pct(share(s.heights, "2"))} of rooms are 2 tiles high. Between one deck and the next there is a single row (${pct(share(s.gap_fill, "armor"))} of it armor) in ${pct(gap1)} of cases; in ${pct(gap0)} the rooms sit directly on each other.`,
     `${pct(q("same_floor")[1])} of rooms side by side stand on the same floor row (median ship), so crew walk straight across; the rest are offset by a row or more.`,
     `Armor: ${pct(share(s.armor, "belt"))} of armor tiles are belts between decks, ${pct(share(s.armor, "edge"))} sit on the hull edge, ${pct(share(s.armor, "column"))} between rooms side by side. ${pct(share(s.armor_touch, "2+"))} touch two or more rooms; armor touching no room is almost never used (${pct(share(s.armor_touch, "0"))}).`,
     `Lifts: ${fmt(q("lift_cols")[1], 0)} lift columns per ship (middle half ${fmt(q("lift_cols")[0], 0)}-${fmt(q("lift_cols")[2], 0)}). A lift runs ${pct(s.lift_len[1])} of the hull height where it stands and serves ${fmt(s.lift_floors[1], 0)} floors (median); neighbouring lift columns are ${pct(s.lift_gap[1])} of the hull width apart, and ${pct(s.lift_middle)} of lift columns stand in the middle third of the hull.`,

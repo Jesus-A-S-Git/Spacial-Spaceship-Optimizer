@@ -181,7 +181,7 @@ optimizer learned:
   most cut-off combat rooms; when none helps, it closes a short gap in a floor row by sliding rooms sideways, and
   when that does not help either and at most 3 rooms are cut off, it tries every hand edit on those rooms (move to
   a free spot, nudge and shove, swap with a room of another size or with any room of the same size) and keeps the
-  best-scoring edit that reconnects the most. This repeats until all are reachable (if the hull, vent count and lift
+  best-scoring of the first 40 edits that reconnect the most. This repeats until all are reachable (if the hull, vent count and lift
   count allow it). A cut-off room in a dead-end corner (no space for a lift or vent there) usually just trades places
   with a non-combat room on a connected deck: on one benchmark ship this took the score from -1557 to -214.
   In the final clean-up the reconnect now runs *first* when the layout has cut-off rooms, so the swaps and slides
@@ -216,7 +216,7 @@ optimizer learned:
   optimizer still connects every combat room by default.
 * **Layout structure** (Room placement tab): how top layouts are built up in decks. A typical hull column holds 4
   rooms stacked, one every 2.6 hull rows; 94% of rooms are 2 tiles high; between one deck and the next there is a
-  single row (almost always armor) in 51% of cases and none in 41%. 71% of armor tiles are belts between decks (a room
+  single row (99% of it armor) in 47% of cases and none in 46%. 71% of armor tiles are belts between decks (a room
   above and below), 16% sit on the hull edge, 9% between rooms side by side; 85% touch two or more rooms. Ships run 2
   lift columns (middle half 1-3), a lift spans 55% of the hull height where it stands and serves 4 floors; 66 of 99
   ships use Service Vents (27% link two rooms on their floor row, 40% sit on the hull edge). Hulls are full: 77% rooms,

@@ -861,9 +861,10 @@ def layout_structure(ships):
             stacked.append(len(fl))
             rows_per.append(len(ys) / len(fl))
             for a, b in zip(fl, fl[1:]):
-                g = b - a
-                pooled["gap"]["2" if g == 2 else "3" if g == 3 else "4+" if g > 3 else "1"] += 1
-                if g == 3:                                   # what fills the single row between the two rooms
+                # rows left between the upper room's floor and the top of the room whose floor is b
+                e = b - a - R[occ[(x, b)]]["h"]
+                pooled["gap"]["0" if e <= 0 else "1" if e == 1 else "2+"] += 1
+                if e == 1:                                   # what fills the single row between the two rooms
                     t = (x, a + 1)
                     pooled["gap_fill"]["armor" if t in arm else "lift" if t in lift else "vent" if t in vent
                                        else "room" if t in occ else "empty"] += 1
@@ -881,8 +882,7 @@ def layout_structure(ships):
                 j = occ.get((r["x"] + r["w"], yy))
                 if j is not None:
                     pairs.add((i, j))
-        if pairs:
-            per["same_floor"].append(sum(1 for i, j in pairs if floor[i] == floor[j]) / len(pairs))
+        per["same_floor"].append(sum(1 for i, j in pairs if floor[i] == floor[j]) / len(pairs) if pairs else None)
         # armor: belt (room above and below), column (room left and right), hull edge, other; rooms touched
         cls, touch = Counter(), Counter()
         for x, y in s.armor:
@@ -894,10 +894,10 @@ def layout_structure(ships):
                 else "edge" if edge else "other"] += 1
         pooled["armor"] += cls
         pooled["armor_touch"] += touch
-        if s.armor:
-            for k in ("belt", "column", "edge", "other"):
-                per["armor_" + k].append(cls[k] / len(s.armor))
-            per["armor_2plus"].append(touch["2+"] / len(s.armor))
+        na = len(s.armor)
+        for k in ("belt", "column", "edge", "other"):         # None keeps every list in step with _rank
+            per["armor_" + k].append(cls[k] / na if na else None)
+        per["armor_2plus"].append(touch["2+"] / na if na else None)
         # lifts: columns, length against the hull height where the lift stands, floors served, position, spacing
         lx = sorted({x for x, _, _ in s.lifts})
         per["lift_cols"].append(len(lx))
@@ -935,14 +935,14 @@ def layout_structure(ships):
         per["_rank"].append(s.lay["rank"])
     if not per["decks"]:
         return None
-    r3 = lambda v, d=3: [round(x, d) for x in q3(v)]
+    r3 = lambda v, d=3: [round(x, d) for x in q3([x for x in v if x is not None])]
     share = lambda c: {k: round(v / max(1, sum(c.values())), 3) for k, v in c.most_common()}
     ranks = per.pop("_rank")
     top = [i for i, rk in enumerate(ranks) if rk <= 10]
     rest = [i for i, rk in enumerate(ranks) if rk > 10]
     head = ("decks", "rows_per_deck", "h2", "same_floor", "armor_belt", "armor_2plus", "lift_cols", "vents", "use_empty")
     def mean_of(k, idx):
-        v = [per[k][i] for i in idx if i < len(per[k])]
+        v = [per[k][i] for i in idx if per[k][i] is not None]
         return round(statistics.mean(v), 3) if v else None
     return dict(
         ships=len(per["decks"]),
