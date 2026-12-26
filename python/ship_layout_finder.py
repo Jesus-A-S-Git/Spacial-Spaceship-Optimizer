@@ -2023,12 +2023,27 @@ def _crossover_once(a, b, rng):
 _CACHE = {}
 
 
+_LAST = [None, None]     # the layout score_only last finalized, and its full result
+
+
+def finalize_again(state):
+    """finalize(state), reusing the result when score_only just finalized this very layout (same object,
+    unchanged since)."""
+    r = _LAST[1]
+    if r is not None and r[2]["state"] is state and \
+            _LAST[0] == (tuple(state["pos"]), tuple(state["lifts"]), tuple(state["vents"])):
+        return r
+    return finalize(state)
+
+
 def score_only(state):
     """Full finalized score, cached per process by layout hash. -inf for illegal layouts."""
-    k = hash((tuple(state["pos"]), tuple(state["lifts"]), tuple(state["vents"])))
+    key = (tuple(state["pos"]), tuple(state["lifts"]), tuple(state["vents"]))
+    k = hash(key)
     v = _CACHE.get(k)
     if v is None:
         r = finalize(state)
+        _LAST[0], _LAST[1] = key, r
         v = r[0] if r else float("-inf")
         if len(_CACHE) > 150000:
             _CACHE.clear()
@@ -3453,6 +3468,15 @@ def _with(st, pos=None, lifts=None, vents=None):
 
 
 TWEAK_FREE_SPOTS = 40      # free spots tried per room in one tweak pass (nearest half + random half)
+TWEAK_SAME_SWAP = True     # room_tweaks "swap" also exchanges the room with same-size rooms of another type
+TWEAK_CHEAP_FIRST = False  # tweak_polish runs the cheap edits until they find nothing before it tries the swaps
+TWEAK_FIRST_IMPROVE = False  # tweak_polish keeps the first improving edit of a room instead of the best one
+
+
+def _same_room(a, b):
+    """Rooms a and b are interchangeable (same type, kind, boosts and gates): swapping them changes nothing."""
+    return (_TAGS[a] == _TAGS[b] and ROOM_KIND[a] == ROOM_KIND[b] and ROOM_BOOSTS[a:a + 1] == ROOM_BOOSTS[b:b + 1]
+            and ROOM_GATES[a:a + 1] == ROOM_GATES[b:b + 1])
 
 
 def room_tweaks(st, r, rng, kinds=("free", "nudge", "swap")):
@@ -3466,10 +3490,9 @@ def room_tweaks(st, r, rng, kinds=("free", "nudge", "swap")):
     # 1) free spots: no other room, lift or vent under it
     free = []
     blocked = _blocked_tiles(st, skip=(r,)) if "free" in kinds else None
-    for y in range(H - h + 1) if "free" in kinds else ():
-        for x in range(W - w + 1):
-            if (x, y) != (x0, y0) and rect_ok(x, y, w, h, r) and not any(t in blocked for t in rect_tiles(x, y, w, h)):
-                free.append((abs(x - x0) + abs(y - y0), x, y))
+    for x, y, rt in _legal_spots(w, h, r in RES_IDX) if "free" in kinds else ():
+        if (x, y) != (x0, y0) and (x, y) not in blocked and blocked.isdisjoint(rt):
+            free.append((abs(x - x0) + abs(y - y0), x, y))
     free.sort()
     if len(free) > TWEAK_FREE_SPOTS:
         half = TWEAK_FREE_SPOTS // 2
@@ -3492,8 +3515,17 @@ def room_tweaks(st, r, rng, kinds=("free", "nudge", "swap")):
             if c:
                 out.append(c)
     # 3) swap with a room of another size: each takes the other's floor row, lined up left or right
+    #    (TWEAK_SAME_SWAP: and with a room of the same size but another type, a plain exchange of places)
     for q in range(NR) if "swap" in kinds else ():
-        if q == r or ROOMS[q][2:4] == (w, h):
+        if q == r:
+            continue
+        if ROOMS[q][2:4] == (w, h):
+            if TWEAK_SAME_SWAP and not _same_room(r, q):
+                p = list(pos)
+                p[r], p[q] = p[q], p[r]
+                c = _with(st, pos=p)
+                if c:
+                    out.append(c)
             continue
         qx, qy = pos[q]
         qw, qh = ROOMS[q][2], ROOMS[q][3]
@@ -3596,7 +3628,7 @@ def tweak_polish(st, res, rng, deadline=None, passes=10, kinds=TWEAK_KINDS):
     with every edit. Returns (state, result, finished): finished is True when a pass with every edit in `kinds`
     found nothing to improve."""
     cur, best = st, res
-    cheap = tuple(k for k in kinds if k in TWEAK_CHEAP)
+    cheap = tuple(k for k in kinds if k in TWEAK_CHEAP) if TWEAK_CHEAP_FIRST else ()
     use = cheap if cheap and len(cheap) < len(kinds) else kinds
     for _ in range(passes):
         improved = False
@@ -3620,9 +3652,11 @@ def tweak_polish(st, res, rng, deadline=None, passes=10, kinds=TWEAK_KINDS):
                 sc = score_only(cand)
                 if sc <= (top[1][0] if top else best[0]) + 1e-6:
                     continue
-                rr = finalize(cand)
+                rr = finalize_again(cand)
                 if rr and rr[2]["unreach"] <= best[2]["unreach"] and (top is None or rr[0] > top[1][0]):
                     top = (cand, rr)
+                    if TWEAK_FIRST_IMPROVE:
+                        break
             if top:
                 cur, best = top
                 improved = True
@@ -3642,6 +3676,10 @@ def kick(st, rng, moves=3):
     return st
 
 
+TOUCH_SWAP_SHARE = 0.5     # share of final_touch's first 60% that the same-size swaps (swap_polish) get first
+TOUCH_TAIL_SHARE = 0.6     # share of the clean-up time kept for the small-edit pass (tweak_polish) at the end
+
+
 def final_touch(st, res, rng, deadline=None):
     """Clean-up for a finished layout: swap same-size rooms, slide decks/columns, reconnect combat rooms,
     drop unneeded vents."""
@@ -3653,17 +3691,18 @@ def final_touch(st, res, rng, deadline=None):
     t_start = time.time()
     end = deadline
     if deadline:
-        deadline = t_start + 0.6 * (end - t_start)
+        deadline = t_start + (1.0 - TOUCH_TAIL_SHARE) * (end - t_start)
     if CONNECT_ALL and res[2]["unreach"] > 0:
         # cut-off combat rooms: reconnect FIRST, so the swaps and slides below polish the reconnected layout
         # (with a short clean-up budget they used to take all the time before the reconnect ran)
         st_r, res_r = repair_connections(st, res, rng, moves=True, deadline=deadline)
         if res_r[2]["unreach"] < res[2]["unreach"]:
             st, res = st_r, res_r
-    half = time.time() + 0.5 * (deadline - time.time()) if deadline else None
-    st, res = swap_polish(st, res, half, rng=rng)
+    half = time.time() + TOUCH_SWAP_SHARE * (deadline - time.time()) if deadline else None
+    if TOUCH_SWAP_SHARE > 0 or not deadline:
+        st, res = swap_polish(st, res, half, rng=rng)
     st, res = band_polish(st, res, deadline)
-    if deadline:
+    if deadline and TOUCH_SWAP_SHARE > 0:
         st, res = swap_polish(st, res, deadline, rng=rng)
     alt = None
     if CONNECT_ALL:

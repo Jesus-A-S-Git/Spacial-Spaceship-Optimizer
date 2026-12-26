@@ -637,6 +637,145 @@ def _fill_free(m, st, anchored):
     return True
 
 
+CLEANUP_EXTRA = 0.15    # share of a timed run's search time that goes to the final clean-up instead
+
+
+def _cleanup_extra(sc):
+    """(the clean-up core, search.polish_only, keeps its own timing)"""
+    if sc.get("polish_only"):
+        return 0.0
+    return min(0.8, max(0.0, float(sc.get("cleanup_extra", CLEANUP_EXTRA))))
+
+
+def final_cleanup(m, cfg, sc, best, best_score, population, pop_size, polish_only, time_limit, t0, emit,
+                  best_box=None):
+    """Final clean-up of the best layouts (the end of run()): slide whole decks/columns (moves armor belts
+    between decks), reconnect combat rooms, drop vents that are not needed, every small hand edit, kick and
+    repolish. Returns (best, best_score, population)."""
+    best_box = best_box if best_box is not None else [best_score]
+    cleanup_s = sc.get("cleanup_seconds")
+    base_seed = int(sc.get("seed", 1))
+    pop_size = max(1, pop_size)
+    emit(dict(type="log", msg="Final clean-up of the best layouts..."))
+    rngf = random.Random(base_seed ^ 0xF1)
+    deadline = time.time() + (float(cleanup_s) if cleanup_s else max(4.0, min(30.0, 0.2 * (time_limit or 60)))
+                              + (time_limit * _cleanup_extra(sc) if time_limit else 0.0))
+    if polish_only and time_limit:
+        deadline = max(deadline, t0 + time_limit)
+    cands = [best] + [r for _, r in sorted(population, key=lambda p: -p[0]) if r[2]["state"] != best[2]["state"]][:2]
+    # The best layout has cut-off combat rooms: the reconnect (first step of each clean-up) often fixes it,
+    # but some cannot be reconnected by small edits (a room on a spire with no space for a lift). Then the
+    # best connected layout of the population is cleaned up second, and the best layout's first clean-up
+    # gets only half of the time, so the connected one always gets its turn (it often wins once cleaned).
+    split = False
+    if getattr(m, "CONNECT_ALL", False) and best[2].get("unreach", 0) > 0 and not polish_only:
+        conn = next((r for _, r in sorted(population, key=lambda p: -p[0]) if r[2].get("unreach", 0) == 0), None)
+        if conn is not None:
+            cands = [best, conn] + [r for r in cands[1:] if r is not conn][:1]
+            split = True
+    if polish_only:
+        cands = cands[:1]
+    m.tick = lambda n: None                  # no time-limit stop inside the clean-up (it has its own deadline)
+    # (page only: with a fixed clean-up budget, the benchmark, results must not depend on earlier runs)
+    skey = _setup_key(cfg)
+    known = set()
+    if not cleanup_s:
+        known = _POLISHED[skey] = _POLISHED.pop(skey, set())     # latest setup last
+        for k in list(_POLISHED)[:-8]:                            # only the latest 8 setups
+            del _POLISHED[k]
+    cleaned = []                             # each candidate after its first clean-up pass
+    for i, res0 in enumerate(cands):
+        if time.time() > deadline:
+            break
+        if _state_key(res0[2]["state"]) in known:
+            continue                          # already a local optimum for every small edit
+        dl = time.time() + 0.5 * (deadline - time.time()) if split and i == 0 else deadline
+        try:
+            st2, r2 = m.final_touch(m.clone(res0[2]["state"]), res0, rngf, dl)
+        except Exception as e:                # never lose the search result over the clean-up
+            emit(dict(type="log", msg=f"Clean-up skipped: {e}"))
+            continue
+        if r2 and not cleanup_s and getattr(m, "TOUCH_FINISHED", False) and r2[0] <= res0[0] + 1e-6:
+            known.add(_state_key(r2[2]["state"]))     # a whole pass found nothing: a proven local optimum
+        if r2:
+            cleaned.append(r2)
+            population = m.add_population(population, (r2[0], r2), pop_size)
+            if r2[0] > best_score:
+                best, best_score = r2, r2[0]
+                best_box[0] = best_score
+    # A second (third...) clean-up pass still gains a lot: each pass's edits open up new swaps, slides and
+    # shoves for the next. Repeat on each cleaned candidate (best first; a runner-up can overtake the best)
+    # until a pass gains (almost) nothing, at most `touch_passes` more passes (default 3; fixed, so benchmark
+    # results stay repeatable).
+    todo, seen = [], set()
+    for r in sorted(cleaned + [best], key=lambda r: -r[0]):     # best always included; same layout once
+        k = _state_key(r[2]["state"])
+        if k not in seen:
+            seen.add(k)
+            todo.append(r)
+    for cur in todo:
+        for _ in range(int(sc.get("touch_passes", 10 if polish_only else 3))):
+            if time.time() > deadline or _state_key(cur[2]["state"]) in known:
+                break
+            try:
+                st2, r2 = m.final_touch(m.clone(cur[2]["state"]), cur, rngf, deadline)
+            except Exception as e:
+                emit(dict(type="log", msg=f"Clean-up pass skipped: {e}"))
+                break
+            gain = (r2[0] - cur[0]) if r2 else 0.0
+            if r2 and gain > 1e-6 and r2[2]["unreach"] <= cur[2]["unreach"]:
+                population = m.add_population(population, (r2[0], r2), pop_size)
+                cur = r2
+                if r2[0] > best_score and r2[2]["unreach"] <= best[2]["unreach"]:
+                    emit(dict(type="log", msg=f"Another clean-up pass improved the best layout: {best_score:.1f} -> {r2[0]:.1f}"))
+                    best, best_score = r2, r2[0]
+                    best_box[0] = best_score
+            if gain <= max(1.0, 0.002 * abs(cur[0])):
+                if not cleanup_s and getattr(m, "TOUCH_FINISHED", False) and gain <= 1e-6:
+                    known.add(_state_key(cur[2]["state"]))
+                break
+    # Time left (the best layouts were already polished): kick the best layout out of its local optimum and
+    # polish it again (Iterated Local Search), keeping what beats it. With a fixed clean-up budget
+    # (benchmark), `deep_seconds` sets this part's time explicitly (0 = off), so results stay repeatable.
+    deep_s = sc.get("deep_seconds")
+    deep_end = (time.time() + float(deep_s)) if (cleanup_s and deep_s) else (None if cleanup_s else deadline)
+    if deep_end and time.time() < deep_end and hasattr(m, "deep_polish"):
+        try:
+            st2, r2 = m.deep_polish(m.clone(best[2]["state"]), best, rngf, deep_end)
+        except Exception as e:
+            emit(dict(type="log", msg=f"Deep clean-up skipped: {e}"))
+            r2 = None
+        if r2 and r2[0] > best_score:
+            emit(dict(type="log", msg=f"Kick-and-repolish improved the best layout: {best_score:.1f} -> {r2[0]:.1f}"))
+            population = m.add_population(population, (r2[0], r2), pop_size)
+            best, best_score = r2, r2[0]
+            best_box[0] = best_score
+    # Layouts that were not cleaned up but still have cut-off combat rooms: reconnect them too, so the
+    # alternatives shown are not cut off either (each repair is bounded by its own, hull-sized budget).
+    if getattr(m, "CONNECT_ALL", False) and hasattr(m, "repair_connections"):
+        deadline2 = time.time() + (float(cleanup_s) if cleanup_s else max(3.0, min(15.0, len(m.ALL_TILES) / 40.0)))
+        fixed = []
+        for sc0, res0 in population:
+            if time.time() > deadline2:
+                break
+            if res0[2].get("unreach", 0) <= 0:
+                continue
+            try:
+                st2, r2 = m.repair_connections(m.clone(res0[2]["state"]), res0, rngf, moves=True,
+                                               **({} if cleanup_s else dict(deadline=deadline2)))
+            except Exception:
+                continue
+            if r2 is not res0 and r2 and r2[0] != res0[0]:
+                fixed.append((sc0, res0, r2))
+        for sc0, res0, r2 in fixed:
+            population = [p for p in population if p[1] is not res0]
+            population = m.add_population(population, (r2[0], r2), pop_size)
+            if r2[0] > best_score:
+                best, best_score = r2, r2[0]
+                best_box[0] = best_score
+    return best, best_score, population
+
+
 def run(cfg_json, source_path, emit_fn):
     """Entry point called by the web worker. emit_fn takes one JSON string."""
     def emit(obj):
@@ -654,6 +793,8 @@ def run(cfg_json, source_path, emit_fn):
     polish = max(0, int(sc.get("polish", 300)))
     restarts = max(0, int(sc.get("restarts", 0)))
     time_limit = max(0.0, float(sc.get("time_limit", 0)))
+    # time mode: the search stops this much earlier and the final clean-up gets that time (same total time)
+    search_limit = time_limit * (1.0 - _cleanup_extra(sc))
     base_seed = int(sc.get("seed", 1))
     stagnation = max(0, int(sc.get("stagnation", 0)))
     pop_size = max(1, int(sc.get("population", 12)))
@@ -690,7 +831,7 @@ def run(cfg_json, source_path, emit_fn):
 
     def tick(n):
         units[0] += n
-        if time_limit and time.time() - t0 >= time_limit:
+        if time_limit and time.time() - t0 >= search_limit:
             raise _Stop()
         progress()
 
@@ -790,7 +931,7 @@ def run(cfg_json, source_path, emit_fn):
         if restarts and done[0] >= restarts:
             reason = "restart limit reached"
             break
-        if time_limit and time.time() - t0 >= time_limit:
+        if time_limit and time.time() - t0 >= search_limit:
             reason = "time limit reached"
             break
         if stagnation and stale[0] >= stagnation:
@@ -822,7 +963,7 @@ def run(cfg_json, source_path, emit_fn):
             # so it still cools down and gets polished and reconnected (it used to be cut off by the time
             # limit and lost: up to a quarter of a short run's search). A very short one refines the best layout.
             per = (time.time() - t_search) / (done[0] - done0)
-            frac = (t0 + time_limit - time.time()) / per if per > 0 else 1.0
+            frac = (t0 + search_limit - time.time()) / per if per > 0 else 1.0
             if frac < 1.0:
                 frac = max(0.05, 0.9 * frac)
                 it, po = max(25, int(iters * frac)), max(25, int(polish * frac))
@@ -874,122 +1015,8 @@ def run(cfg_json, source_path, emit_fn):
     # Final clean-up of the best layouts: slide whole decks/columns (moves armor belts between decks),
     # reconnect combat rooms, drop vents that are not needed.
     if best is not None and hasattr(m, "final_touch"):
-        emit(dict(type="log", msg="Final clean-up of the best layouts..."))
-        rngf = random.Random(base_seed ^ 0xF1)
-        deadline = time.time() + (float(cleanup_s) if cleanup_s else max(4.0, min(30.0, 0.2 * (time_limit or 60))))
-        if polish_only and time_limit:
-            deadline = max(deadline, t0 + time_limit)
-        cands = [best] + [r for _, r in sorted(population, key=lambda p: -p[0]) if r[2]["state"] != best[2]["state"]][:2]
-        # The best layout has cut-off combat rooms: the reconnect (first step of each clean-up) often fixes it,
-        # but some cannot be reconnected by small edits (a room on a spire with no space for a lift). Then the
-        # best connected layout of the population is cleaned up second, and the best layout's first clean-up
-        # gets only half of the time, so the connected one always gets its turn (it often wins once cleaned).
-        split = False
-        if getattr(m, "CONNECT_ALL", False) and best[2].get("unreach", 0) > 0 and not polish_only:
-            conn = next((r for _, r in sorted(population, key=lambda p: -p[0]) if r[2].get("unreach", 0) == 0), None)
-            if conn is not None:
-                cands = [best, conn] + [r for r in cands[1:] if r is not conn][:1]
-                split = True
-        if polish_only:
-            cands = cands[:1]
-        m.tick = lambda n: None                  # no time-limit stop inside the clean-up (it has its own deadline)
-        # (page only: with a fixed clean-up budget, the benchmark, results must not depend on earlier runs)
-        skey = _setup_key(cfg)
-        known = set()
-        if not cleanup_s:
-            known = _POLISHED[skey] = _POLISHED.pop(skey, set())     # latest setup last
-            for k in list(_POLISHED)[:-8]:                            # only the latest 8 setups
-                del _POLISHED[k]
-        cleaned = []                             # each candidate after its first clean-up pass
-        for i, res0 in enumerate(cands):
-            if time.time() > deadline:
-                break
-            if _state_key(res0[2]["state"]) in known:
-                continue                          # already a local optimum for every small edit
-            dl = time.time() + 0.5 * (deadline - time.time()) if split and i == 0 else deadline
-            try:
-                st2, r2 = m.final_touch(m.clone(res0[2]["state"]), res0, rngf, dl)
-            except Exception as e:                # never lose the search result over the clean-up
-                emit(dict(type="log", msg=f"Clean-up skipped: {e}"))
-                continue
-            if r2 and not cleanup_s and getattr(m, "TOUCH_FINISHED", False) and r2[0] <= res0[0] + 1e-6:
-                known.add(_state_key(r2[2]["state"]))     # a whole pass found nothing: a proven local optimum
-            if r2:
-                cleaned.append(r2)
-                population = m.add_population(population, (r2[0], r2), pop_size)
-                if r2[0] > best_score:
-                    best, best_score = r2, r2[0]
-                    best_box[0] = best_score
-        # A second (third...) clean-up pass still gains a lot: each pass's edits open up new swaps, slides and
-        # shoves for the next. Repeat on each cleaned candidate (best first; a runner-up can overtake the best)
-        # until a pass gains (almost) nothing, at most `touch_passes` more passes (default 3; fixed, so benchmark
-        # results stay repeatable).
-        todo, seen = [], set()
-        for r in sorted(cleaned + [best], key=lambda r: -r[0]):     # best always included; same layout once
-            k = _state_key(r[2]["state"])
-            if k not in seen:
-                seen.add(k)
-                todo.append(r)
-        for cur in todo:
-            for _ in range(int(sc.get("touch_passes", 10 if polish_only else 3))):
-                if time.time() > deadline or _state_key(cur[2]["state"]) in known:
-                    break
-                try:
-                    st2, r2 = m.final_touch(m.clone(cur[2]["state"]), cur, rngf, deadline)
-                except Exception as e:
-                    emit(dict(type="log", msg=f"Clean-up pass skipped: {e}"))
-                    break
-                gain = (r2[0] - cur[0]) if r2 else 0.0
-                if r2 and gain > 1e-6 and r2[2]["unreach"] <= cur[2]["unreach"]:
-                    population = m.add_population(population, (r2[0], r2), pop_size)
-                    cur = r2
-                    if r2[0] > best_score and r2[2]["unreach"] <= best[2]["unreach"]:
-                        emit(dict(type="log", msg=f"Another clean-up pass improved the best layout: {best_score:.1f} -> {r2[0]:.1f}"))
-                        best, best_score = r2, r2[0]
-                        best_box[0] = best_score
-                if gain <= max(1.0, 0.002 * abs(cur[0])):
-                    if not cleanup_s and getattr(m, "TOUCH_FINISHED", False) and gain <= 1e-6:
-                        known.add(_state_key(cur[2]["state"]))
-                    break
-        # Time left (the best layouts were already polished): kick the best layout out of its local optimum and
-        # polish it again (Iterated Local Search), keeping what beats it. With a fixed clean-up budget
-        # (benchmark), `deep_seconds` sets this part's time explicitly (0 = off), so results stay repeatable.
-        deep_s = sc.get("deep_seconds")
-        deep_end = (time.time() + float(deep_s)) if (cleanup_s and deep_s) else (None if cleanup_s else deadline)
-        if deep_end and time.time() < deep_end and hasattr(m, "deep_polish"):
-            try:
-                st2, r2 = m.deep_polish(m.clone(best[2]["state"]), best, rngf, deep_end)
-            except Exception as e:
-                emit(dict(type="log", msg=f"Deep clean-up skipped: {e}"))
-                r2 = None
-            if r2 and r2[0] > best_score:
-                emit(dict(type="log", msg=f"Kick-and-repolish improved the best layout: {best_score:.1f} -> {r2[0]:.1f}"))
-                population = m.add_population(population, (r2[0], r2), pop_size)
-                best, best_score = r2, r2[0]
-                best_box[0] = best_score
-        # Layouts that were not cleaned up but still have cut-off combat rooms: reconnect them too, so the
-        # alternatives shown are not cut off either (each repair is bounded by its own, hull-sized budget).
-        if getattr(m, "CONNECT_ALL", False) and hasattr(m, "repair_connections"):
-            deadline2 = time.time() + (float(cleanup_s) if cleanup_s else max(3.0, min(15.0, len(m.ALL_TILES) / 40.0)))
-            fixed = []
-            for sc0, res0 in population:
-                if time.time() > deadline2:
-                    break
-                if res0[2].get("unreach", 0) <= 0:
-                    continue
-                try:
-                    st2, r2 = m.repair_connections(m.clone(res0[2]["state"]), res0, rngf, moves=True,
-                                                   **({} if cleanup_s else dict(deadline=deadline2)))
-                except Exception:
-                    continue
-                if r2 is not res0 and r2 and r2[0] != res0[0]:
-                    fixed.append((sc0, res0, r2))
-            for sc0, res0, r2 in fixed:
-                population = [p for p in population if p[1] is not res0]
-                population = m.add_population(population, (r2[0], r2), pop_size)
-                if r2[0] > best_score:
-                    best, best_score = r2, r2[0]
-                    best_box[0] = best_score
+        best, best_score, population = final_cleanup(m, cfg, sc, best, best_score, population, pop_size,
+                                                     polish_only, time_limit, t0, emit, best_box)
         emit(dict(type="best", score=best_score, layouts=top_layouts(), restart=done[0]))
 
     odds = {n: w for n, w in zip(m.OP_NAMES, weights)}
