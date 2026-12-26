@@ -211,8 +211,8 @@ optimizer learned:
   plain numbers in the heap (same order, same paths); shoving rooms aside (`legalize`) builds no temporary lists;
   a starting layout packed from scratch (`init_state_packed`) only looks for the 4 free spots it picks from, in a
   cached list of the spots each room size fits (3-4x faster: it took up to 8 s of a 40 s run on hull #2).
-  Counted in machine instructions (valgrind) for one fixed restart: ship #8 16.0 -> 8.7 billion, #14 19.4 -> 15.1
-  billion, same score; `finalize` alone 2-10% fewer. Checked identical on 1800 recorded search layouts and on 2
+  Counted in machine instructions (valgrind) for one fixed restart (300 steps, from scratch): ship #2 40.1 -> 20.2
+  billion, #6 21.3 -> 15.4, #8 16.0 -> 8.7, #14 19.4 -> 15.1 (1.3-2x), same score; `finalize` alone 2-10% fewer. Checked identical on 1800 recorded search layouts and on 2
   ships of the fixed-work benchmark.
 * **The last restart of a timed run** (`web_driver.run`): a restart that would not finish before the time limit is
   shortened to the time left (to a short refinement of the best layout when little is left), and the best layout
