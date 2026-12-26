@@ -180,7 +180,13 @@ optimizer learned:
   8 s clean-up on a virtual clock that counts scorings, so the result does not depend on machine load): mean
   -924 -> -870 with both changes, -846 with the 60% share (better on 23, worse on 8); trying the first improving
   edit instead of the best one (-884), or the cheap edits first with that (-952), or no same-size swap pass at the
-  start of the clean-up (-920) were worse.
+  start of the clean-up (-920) were worse. Fixed-work benchmark (8 ships, 6 restarts, seeds 1-3; the clean-up runs
+  until no pass gains, so only the order of the edits changes there): mean -267 -> -247, better on 11, worse on 13
+  of 24 runs, armor 189.7 -> 190.2, no cut-off rooms either way, 7% less run time.
+  On converged layouts (timed results cleaned up until no pass gains: +150 to +1450 points in 80-140 s more)
+  further edit kinds found nothing (0 of 4 layouts): a room moved 4-10 tiles onto taken space with the others
+  shoved aside, 3-way rotations of same-size rooms, swaps of different-size rooms lined up at the top or centred
+  (one +6). What short runs miss is clean-up time, not a kind of edit.
 * **Repeat the clean-up** (`search.touch_passes`, default 3): the whole clean-up runs again on each cleaned candidate
   (the best first, then the two runners-up, which can overtake it) until a pass gains almost nothing (at most 3 more
   passes each, within the clean-up time). Repeating it on the runners-up too raised the benchmark mean from -207 to
