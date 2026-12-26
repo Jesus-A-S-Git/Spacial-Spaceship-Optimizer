@@ -114,6 +114,8 @@ const clone = (o) => JSON.parse(JSON.stringify(o));
 let cfgState = loadSettings();
 let running = false;
 let layouts = [], activeIdx = 0, lastBest = null;
+// a new search shows its Best as it comes in, until the user picks a tab (also one of their own layouts)
+let followBest = false;
 let mine = [];           // the user's own layouts (imported, or with suggested edits applied), shown as extra tabs
 
 function loadSettings() {
@@ -881,9 +883,10 @@ function start(opts) {
   const sc = cfgState.search;
   const resume = $("resume").checked && !$("resume").disabled;
   const sig = setupSig();
-  found = resume && foundSig === sig ? found.filter((l) => l.state) : [];
+  found = resume && !opts.seeds && foundSig === sig ? found.filter((l) => l.state) : [];
   foundSig = sig;
   restoredAt = null;
+  followBest = true;
   if (!found.length) {
     if (mine.length) setLayouts([], true);
     else { layouts = []; activeIdx = 0; $("altTabs").hidden = true; $("scoreNote").hidden = true; $("layoutWrap").hidden = true; $("emptyMsg").hidden = false; }
@@ -894,7 +897,8 @@ function start(opts) {
     sig, dims: [hullRows()[0].length, hullRows().length], t0: Date.now(), round: 0, doneBefore: 0, roundLen: ROUND_SECONDS,
     timeLimit: Math.max(0, +sc.time_limit || 0), restarts: Math.max(0, Math.round(+sc.restarts || 0)),
     rounds: !(+sc.restarts) && !(+sc.stagnation),            // rounds share results between cores
-    firstSeeds: (opts.seeds || []).concat(resume ? loadSavedBest() : []),
+    // from the user's layout: that layout alone, never the saved bests of earlier searches
+    firstSeeds: opts.seeds ? opts.seeds.slice() : resume ? loadSavedBest() : [],
     // a search from the user's own layout starts from it alone (no top-100 or deck starts beside it)
     templates: cfgState.use_top && !opts.seeds ? topTemplates().list : [],
     fromLayout: !!opts.seeds, cleanupOnly: !!opts.cleanupOnly,
@@ -929,11 +933,12 @@ function setLayouts(list, keepTab) {
   if (!list.length && !mine.length) return;
   const cur = layouts[activeIdx];
   layouts = list.concat(mine);
-  if (cur && mine.includes(cur)) activeIdx = layouts.indexOf(cur);
+  if (cur && mine.includes(cur) && !(followBest && running && list.length)) activeIdx = layouts.indexOf(cur);
   else if (!keepTab || activeIdx >= list.length) activeIdx = 0;
   renderTabs(); renderLayout();
 }
 function showLayout(l) {
+  followBest = false;
   setLayouts(found, true);
   const k = layouts.indexOf(l);
   if (k >= 0) { activeIdx = k; renderTabs(); renderLayout(); }
@@ -957,7 +962,7 @@ function renderTabs() {
     const l = layouts[i];
     const b = el("button", { class: (i === activeIdx ? "active" : "") + (isMine(l) ? " minetab" : ""), text: tabName(i) + ` (${l.score.toFixed(0)})`,
       title: isMine(l) ? (l.origin === "Imported" ? "The layout you imported" : "A layout with your applied edits") + " (kept in this browser)" : "" });
-    b.onclick = () => { activeIdx = i; renderTabs(); renderLayout(); };
+    b.onclick = () => { followBest = false; activeIdx = i; renderTabs(); renderLayout(); };
     box.append(b);
   });
   const hidden = layouts.length - shown.length;
@@ -992,7 +997,7 @@ function renderCompare(shown) {
   const name = tabName;
   const head = el("tr", {}, el("th", { text: "" }), ...shown.map((i) => {
     const b = el("button", { type: "button", class: "linkbtn" + (i === activeIdx ? " active" : ""), text: name(i), title: `Show ${name(i)}` });
-    b.onclick = () => { activeIdx = i; renderTabs(); renderLayout(); };
+    b.onclick = () => { followBest = false; activeIdx = i; renderTabs(); renderLayout(); };
     return el("th", { class: "num", ...(i === activeIdx ? { "aria-current": "true" } : {}) }, b);
   }));
   const rows = COMPARE_ROWS.map(([label, get, dir, fmt, show]) => {
@@ -1474,7 +1479,7 @@ function startFromShown(cleanupOnly) {
   const l = layouts[activeIdx];
   const bad = usableHere(l);
   if (bad) { setEditMsg(bad); return; }
-  setEditMsg(cleanupOnly ? `Cleaning up this layout for ${CLEANUP_SECONDS} s; the result appears as Best.` : "Searching from this layout; better layouts appear as Best.");
+  setEditMsg(cleanupOnly ? `Cleaning up this layout for ${CLEANUP_SECONDS} s; the result replaces the Best and Alt tabs (your own tabs stay).` : "Searching from this layout; its results replace the Best and Alt tabs (your own tabs stay).");
   start({ seeds: [l.state], cleanupOnly });
 }
 $("importBtn").onclick = openImport;

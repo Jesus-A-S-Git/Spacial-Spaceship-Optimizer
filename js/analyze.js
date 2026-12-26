@@ -662,7 +662,7 @@ function engineSection(a) {
   const take = [
     `On its own score the engine beats ${sc.engine_beats} of ${sc.runs} player layouts (median margin ${fmt(sc.median_diff, 0)} points, middle half ${fmt(sc.diff[0], 0)} to ${fmt(sc.diff[2], 0)}; player layouts score ${fmt(sc.player_score[1], 0)}, the engine's ${fmt(sc.engine_score[1], 0)}, medians). ` +
       (sc.engine_beats > sc.runs / 2 ? "So the search finds what its score asks for; where the layouts still differ from the players', the score asks for something else than the players build." : "So the search falls short of layouts the score already rates higher."),
-    big.length ? `Where the engine gains: ${big.map((t) => `${t.term} (${signed(t.mean, 0)} on average, ahead on ${t.engine_ahead} runs)`).join("; ")}.` : null,
+    big.length ? `Where the engine gains: ${big.map((t) => `${t.term} (${signed(t.mean, 0)} on average, ahead on ${t.engine_ahead} run${t.engine_ahead === 1 ? "" : "s"})`).join("; ")}.` : null,
     cutTerm ? `Without the cut-off term the engine would still win ${cutTerm.beats_without} of ${sc.runs} runs` +
       (sc.beats_without_crew != null ? `, and ${sc.beats_without_crew} of ${sc.runs} without any crew-path term (cut-off rooms, detours, worst trip, travel)` : "") +
       ": players leave combat rooms off the crew path and accept long detours, which the score charges heavily, but their layouts lose on other terms too." : null,

@@ -109,9 +109,16 @@ const LayoutIO = (() => {
     const problems = [], unknown = [];
     const left = [];
     const sizeOk = (p, r) => (p.w == null || p.w === r.w) && (p.h == null || p.h === r.h);
-    // 1) same name and size
-    parsed.rooms.forEach((p) => {
+    // 1) same name and size; lines that give their size first, so lines without one only take what is left
+    const sized = parsed.rooms.filter((p) => p.w != null).concat(parsed.rooms.filter((p) => p.w == null));
+    sized.forEach((p) => {
       const cands = order.filter(({ r }) => rowName(r) === norm(p.label) && sizeOk(p, r));
+      // no size given: fine while the rows still open for that name all have one size; else ask for it
+      const open = [...new Set(cands.filter(({ r, i }) => byRow.get(i).length < r.count).map(({ r }) => r.w + "x" + r.h))];
+      if (p.w == null && open.length > 1) {
+        problems.push(`"${p.name}" has no size, and the room list has it in ${open.join(" and ")}: add the size, e.g. "${p.name} (${open[0]}) -> ...".`);
+        return;
+      }
       const free = cands.find(({ r, i }) => byRow.get(i).length < r.count) || cands[0];
       if (free) byRow.get(free.i).push(p); else left.push(p);
     });
@@ -126,7 +133,7 @@ const LayoutIO = (() => {
     const counts = [];
     order.forEach(({ r, i }) => {
       const got = byRow.get(i).length;
-      if (got !== r.count) counts.push({ name: r.name || labelOf(r.cat), want: r.count, got });
+      if (got !== r.count) counts.push({ name: `${r.name || labelOf(r.cat)} (${r.w}x${r.h})`, want: r.count, got });
     });
     counts.forEach((c) => problems.push(`The room list has ${c.want} x ${c.name}, the layout ${c.got}.`));
     if (problems.length) return { ok: false, state: null, problems, unknown, counts };
