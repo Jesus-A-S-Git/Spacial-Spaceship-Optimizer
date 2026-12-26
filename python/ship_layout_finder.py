@@ -3519,6 +3519,12 @@ def final_touch(st, res, rng, deadline=None):
     end = deadline
     if deadline:
         deadline = t_start + 0.6 * (end - t_start)
+    if CONNECT_ALL and res[2]["unreach"] > 0:
+        # cut-off combat rooms: reconnect FIRST, so the swaps and slides below polish the reconnected layout
+        # (with a short clean-up budget they used to take all the time before the reconnect ran)
+        st_r, res_r = repair_connections(st, res, rng, moves=True, deadline=deadline)
+        if res_r[2]["unreach"] < res[2]["unreach"]:
+            st, res = st_r, res_r
     half = time.time() + 0.5 * (deadline - time.time()) if deadline else None
     st, res = swap_polish(st, res, half, rng=rng)
     st, res = band_polish(st, res, deadline)
@@ -3677,13 +3683,18 @@ def gap_slides(st, max_gap=3):
     return out
 
 
-def repair_connections(st, res, rng, rounds=12, moves=False, keep_worse=False):
+REPAIR_TWEAK_ROOMS = 3     # repair_connections(moves=True): every hand edit on the cut-off rooms when at most this many
+REPAIR_TIE_SCORES = 40     # ... and edits scored when several reconnect as much
+
+
+def repair_connections(st, res, rng, rounds=12, moves=False, keep_worse=False, deadline=None):
     """CONNECT_ALL: while combat rooms are cut off, add the vent or lift that reconnects the most.
-    moves=True also tries closing short floor gaps (gap_slides) and small moves of each cut-off room: slower,
-    used for the final clean-up."""
+    moves=True also tries closing short floor gaps (gap_slides) and small moves of each cut-off room, then (when
+    few rooms are cut off) every hand edit of those rooms: slower, used after each search and in the clean-up.
+    deadline: stop adding fixes after this time (what was found so far is still returned)."""
     cur, cut = st, cut_off(st)
     for _ in range(rounds):
-        if not cut:
+        if not cut or (deadline and time.time() > deadline):
             break
         cands = []
         if len(cur["vents"]) < VENT_COUNT:
@@ -3717,6 +3728,30 @@ def repair_connections(st, res, rng, rounds=12, moves=False, keep_worse=False):
                 k = cut_off(c)
                 if k is not None and k < best_cut:
                     best_c, best_cut = c, k
+        if best_c is None and moves and not (deadline and time.time() > deadline):
+            # still nothing: the hand edits a player would try on each cut-off room (a few per round): move it
+            # to a free spot, nudge it (shoving neighbours), swap it with a room of another size or with any
+            # other room of its size. A cut-off room in a dead-end corner often just trades places with a
+            # non-combat room on a connected deck. Of the edits that reconnect the most, the best-scoring wins.
+            # Only when few rooms are left cut off (a layout with many is far from connected; the edits would
+            # cost the search a lot of time for little).
+            rooms = cut_off(cur, True) or []
+            ties = []
+            for r in rooms if len(rooms) <= REPAIR_TWEAK_ROOMS else ():
+                more = room_tweaks(cur, r, rng)
+                for q in range(NR):
+                    if q != r and ROOMS[q][2:4] == ROOMS[r][2:4]:
+                        pos = list(cur["pos"])
+                        pos[r], pos[q] = pos[q], pos[r]
+                        more.append(dict(pos=pos, lifts=cur["lifts"], vents=cur["vents"]))
+                for c in more:
+                    k = cut_off(c)
+                    if k is not None and k < best_cut:
+                        best_cut, ties = k, [c]
+                    elif k is not None and ties and k == best_cut:
+                        ties.append(c)
+            if ties:
+                best_c = max(ties[:REPAIR_TIE_SCORES], key=score_only) if len(ties) > 1 else ties[0]
         if best_c is None:
             break
         cur, cut = best_c, best_cut

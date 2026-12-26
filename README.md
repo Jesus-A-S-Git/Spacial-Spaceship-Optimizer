@@ -178,8 +178,20 @@ optimizer learned:
   20% of each round (at least 4 s, at most 30 s; it was 12%, at most 20 s).
 * **Connect every combat room** (*Armor, lifts and vents*, on by default; optimizer `CONNECT_ALL`, section 14): after
   each search the optimizer adds the vent or lift, or makes the small move of a cut-off room, that reconnects the
-  most cut-off combat rooms; when none helps, it closes a short gap in a floor row by sliding rooms sideways. This
-  repeats until all are reachable (if the hull, vent count and lift count allow it).
+  most cut-off combat rooms; when none helps, it closes a short gap in a floor row by sliding rooms sideways, and
+  when that does not help either and at most 3 rooms are cut off, it tries every hand edit on those rooms (move to
+  a free spot, nudge and shove, swap with a room of another size or with any room of the same size) and keeps the
+  best-scoring edit that reconnects the most. This repeats until all are reachable (if the hull, vent count and lift
+  count allow it). A cut-off room in a dead-end corner (no space for a lift or vent there) usually just trades places
+  with a non-combat room on a connected deck: on one benchmark ship this took the score from -1557 to -214.
+  In the final clean-up the reconnect now runs *first* when the layout has cut-off rooms, so the swaps and slides
+  polish the reconnected layout; with the page's short clean-up budget they used to take all the time before the
+  reconnect ran. When the best layout still has cut-off rooms, the best connected
+  layout of the population is cleaned up second, and the best one's first clean-up gets only half of the time, so the
+  connected one always gets its turn (before, the first clean-up used the whole budget on the page). Timed benchmark
+  (16 ships x 40 s, like a page round; seeds 1 and 2): cut-off pairs 38 -> 0, 39 -> 0, 290 -> 79 and 194 -> 0 (top,
+  top+templates); mean score +34, +164, +415, +410; mean armor about the same (-1.5 to +2.0); same run time. The two
+  ships still cut off keep a cut-off layout because it scores higher than every connected one found.
 
 ## More on the Top 100 page
 
