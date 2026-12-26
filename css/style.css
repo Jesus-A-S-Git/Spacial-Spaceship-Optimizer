@@ -87,6 +87,18 @@ table.compare th .linkbtn.active { color: var(--text); text-decoration: underlin
 td.nowrap, th.nowrap { white-space: nowrap; }
 #restoredNote { margin: 6px 0; }
 
+/* your own layouts: import box, suggested edits */
+.importbox, .editsbox { background: var(--panel2); padding: 10px 12px; margin: 8px 0; box-shadow: inset 0 0 0 1px var(--border), inset 0 -2px 0 var(--shade); }
+.importbox h4 { margin-top: 2px; }
+.importbox .note { margin-top: 8px; }
+.editbar { margin-top: 2px; }
+.editlist { list-style: none; padding: 0; margin: 8px 0 2px; display: grid; gap: 6px; }
+.editlist li { display: grid; grid-template-columns: 70px 1fr auto; gap: 10px; align-items: center; padding: 6px 8px; background: var(--panel); box-shadow: inset 0 0 0 1px var(--border); }
+.editlist li:hover, .editlist li:focus-within { box-shadow: inset 3px 0 0 var(--accent), inset 0 0 0 1px var(--border-hi); }
+.editlist .gain { font: 600 var(--fs-md)/1.2 var(--font-body); color: var(--good); font-variant-numeric: tabular-nums; }
+.editlist .etext { font-size: var(--fs-sm); }
+.tabs button.minetab { font-style: italic; }
+
 /* ---- settings panel: tabbed window ---- */
 .settingshead {
   position: sticky; top: calc(-1 * var(--s4)); z-index: 2; background: var(--panel);

@@ -114,6 +114,7 @@ const clone = (o) => JSON.parse(JSON.stringify(o));
 let cfgState = loadSettings();
 let running = false;
 let layouts = [], activeIdx = 0, lastBest = null;
+let mine = [];           // the user's own layouts (imported, or with suggested edits applied), shown as extra tabs
 
 function loadSettings() {
   try {
@@ -666,6 +667,7 @@ function setIdleUi() {
   run = null;
   $("startBtn").disabled = !anyReady();
   $("stopBtn").disabled = true;
+  if ($("searchFromBtn")) $("searchFromBtn").disabled = $("cleanFromBtn").disabled = false;
   updateSteps();
 }
 function showError(msg, retry) {
@@ -707,10 +709,13 @@ function restoreResults() {
   setLayouts(found, false);
 }
 function updateResultNotes() {
-  const stale = !running && layouts.length > 0 && foundSig != null && foundSig !== setupSig();
+  const cur = layouts[activeIdx];
+  const sigOf = cur && isMine(cur) ? cur.sig : foundSig;
+  const stale = !running && layouts.length > 0 && sigOf != null && sigOf !== setupSig();
   const sn = $("staleNote");
   sn.hidden = !stale;
-  sn.textContent = stale ? "These layouts were found for a different hull or room list than the one in the settings now. Press Start search to search the current setup." : "";
+  sn.textContent = !stale ? "" : cur && isMine(cur) ? "This layout belongs to a different hull or room list than the one in the settings now. Import it again for the current setup." :
+    "These layouts were found for a different hull or room list than the one in the settings now. Press Start search to search the current setup.";
   const rn = $("restoredNote");
   rn.hidden = !(restoredAt && layouts.length && !running && !stale);
   if (!rn.hidden) rn.textContent = `Results of your last search (${new Date(restoredAt).toLocaleString()}), kept in this browser.`;
@@ -758,7 +763,7 @@ function showProgress() {
   else if (run.restarts && doneNow > 0 && doneNow < run.restarts) left = ` | about ${fmtDur((elapsed / doneNow) * (run.restarts - doneNow))} left`;
   else if (!run.timeLimit && !run.restarts) left = " | runs until you press Stop";
   const gain = run.lastGain ? ` | last improvement ${fmtDur((Date.now() - run.lastGain) / 1000)} ago` : "";
-  $("progressText").textContent = `Restart ${doneNow}${total} on ${cores}${round}` + (best != null ? ` | best score ${best.toFixed(1)}` : "") +
+  $("progressText").textContent = (run.cleanupOnly ? "Cleaning up your layout on 1 core" : `Restart ${doneNow}${total} on ${cores}${round}`) + (best != null ? ` | best score ${best.toFixed(1)}` : "") +
     ` | ${fmtDur(elapsed)} elapsed${left}${gain}`;
   if (frac != null) document.title = `(${Math.round(Math.min(1, frac) * 100)}%) ${BASE_TITLE}`;
   else document.title = `(searching) ${BASE_TITLE}`;
@@ -808,7 +813,11 @@ function startRound() {
     p.prog = null; p.finished = false;
     const search = Object.assign({}, cfg.search);
     search.seed = (Math.round(cfg.search.seed) || 1) * 1000 + r.round * 37 + i * 7919;
-    if (r.rounds) {
+    if (r.cleanupOnly) {
+      // Clean up this layout: one core, no search, every clean-up pass then kick and repolish until the time is up
+      if (i > 0) { p.finished = true; return; }
+      Object.assign(search, { time_limit: r.timeLimit, restarts: 0, stagnation: 0, polish_only: true });
+    } else if (r.rounds) {
       search.time_limit = r.timeLimit ? Math.max(1, Math.min(r.roundLen, r.timeLimit - (Date.now() - r.t0) / 1000)) : r.roundLen;
       search.restarts = 0;
       // from round 2 on, with 2+ cores, one core spends the whole round cleaning up the best layout so far
@@ -819,7 +828,7 @@ function startRound() {
       if (!search.restarts) { p.finished = true; return; }
     }
     const templates = r.round === 1 ? r.templates : [];
-    p.w.postMessage({ type: "start", cfg: Object.assign({}, cfg, { search, seed_states: seeds, templates }) });
+    p.w.postMessage({ type: "start", cfg: Object.assign({}, cfg, { search, seed_states: seeds, templates }, r.fromLayout ? { deck_starts: false } : {}) });
   });
   if (pool.every((p) => p.finished)) roundFinished();
 }
@@ -835,8 +844,13 @@ function roundFinished() {
   if (r.rounds && (!r.timeLimit || elapsed < r.timeLimit - 1)) { startRound(); return; }
   const odds = (pool.find((p) => p.odds) || {}).odds;
   setLayouts(found, false);
+  if ((r.cleanupOnly || r.fromLayout) && found.length) {      // from your layout: show the result
+    activeIdx = 0; renderTabs(); renderLayout();
+    setEditMsg(`${r.cleanupOnly ? "Clean-up" : "Search"} from your layout finished: best score ${found[0].score.toFixed(1)} (your layout stays in its own tab).`);
+  }
   $("barFill").style.width = "100%";
-  $("progressText").textContent = `${r.doneBefore} restarts on ${pool.length} core${pool.length > 1 ? "s" : ""}` + (found.length ? ` | best score ${found[0].score.toFixed(1)}` : "") + ` | took ${fmtDur(elapsed)}`;
+  $("progressText").textContent = (r.cleanupOnly ? "Clean-up of your layout on 1 core" : `${r.doneBefore} restarts on ${pool.length} core${pool.length > 1 ? "s" : ""}`) +
+    (found.length ? ` | best score ${found[0].score.toFixed(1)}` : "") + ` | took ${fmtDur(elapsed)}`;
   $("status").textContent = r.timeLimit && r.rounds ? "Finished: time limit reached" : "Finished";
   if (odds) $("oddsBox").textContent = "Learned move odds: " + Object.entries(odds).map(([k, v]) => `${k} ${(v * 100).toFixed(0)}%`).join(", ");
   updateSavedNote();
@@ -854,7 +868,9 @@ function buildConfig() {
     ...(cfgState.learn_top && Top100.analysis ? { patterns: Top100.analysis.patterns, top50_priors: Top100.analysis.priors } : {}),
   };
 }
-function start() {
+// opts (Search from this layout / Clean up this layout): {seeds: [state], cleanupOnly}
+function start(opts) {
+  opts = opts && opts.seeds ? opts : {};
   engineRestarting = false;
   const problem = preflight();
   if (problem) { showError(problem); $("status").textContent = "Cannot start yet"; return; }
@@ -868,19 +884,27 @@ function start() {
   found = resume && foundSig === sig ? found.filter((l) => l.state) : [];
   foundSig = sig;
   restoredAt = null;
-  if (!found.length) { layouts = []; activeIdx = 0; $("altTabs").hidden = true; $("scoreNote").hidden = true; $("layoutWrap").hidden = true; $("emptyMsg").hidden = false; }
+  if (!found.length) {
+    if (mine.length) setLayouts([], true);
+    else { layouts = []; activeIdx = 0; $("altTabs").hidden = true; $("scoreNote").hidden = true; $("layoutWrap").hidden = true; $("emptyMsg").hidden = false; }
+  }
   ensurePool(wantedCores());
   running = true;
   run = {
     sig, dims: [hullRows()[0].length, hullRows().length], t0: Date.now(), round: 0, doneBefore: 0, roundLen: ROUND_SECONDS,
     timeLimit: Math.max(0, +sc.time_limit || 0), restarts: Math.max(0, Math.round(+sc.restarts || 0)),
     rounds: !(+sc.restarts) && !(+sc.stagnation),            // rounds share results between cores
-    firstSeeds: resume ? loadSavedBest() : [],
-    templates: cfgState.use_top ? topTemplates().list : [],
+    firstSeeds: (opts.seeds || []).concat(resume ? loadSavedBest() : []),
+    // a search from the user's own layout starts from it alone (no top-100 or deck starts beside it)
+    templates: cfgState.use_top && !opts.seeds ? topTemplates().list : [],
+    fromLayout: !!opts.seeds, cleanupOnly: !!opts.cleanupOnly,
   };
+  if (run.cleanupOnly) Object.assign(run, { rounds: false, restarts: 0, timeLimit: CLEANUP_SECONDS });
   $("startBtn").disabled = true;
   $("stopBtn").disabled = false;
-  $("status").textContent = `Starting on ${pool.length} core${pool.length > 1 ? "s" : ""}` + (anyReady() ? "..." : " (the engine is still loading, the search begins when it is ready)...");
+  $("searchFromBtn").disabled = $("cleanFromBtn").disabled = true;
+  $("status").textContent = (run.cleanupOnly ? "Cleaning up the layout on 1 core" : `Starting on ${pool.length} core${pool.length > 1 ? "s" : ""}` + (run.fromLayout ? " from your layout" : "")) +
+    (anyReady() ? "..." : " (the engine is still loading, the search begins when it is ready)...");
   updateSteps();
   startRound();
 }
@@ -899,11 +923,26 @@ function stop(msg) {
 }
 
 // ---------------------------------------------------------------- results
+// the tabs: the found layouts (list), then the user's own (imported / edited, `mine`)
 function setLayouts(list, keepTab) {
-  if (!list || !list.length) return;
-  layouts = list;
-  if (!keepTab || activeIdx >= layouts.length) activeIdx = 0;
+  list = list || [];
+  if (!list.length && !mine.length) return;
+  const cur = layouts[activeIdx];
+  layouts = list.concat(mine);
+  if (cur && mine.includes(cur)) activeIdx = layouts.indexOf(cur);
+  else if (!keepTab || activeIdx >= list.length) activeIdx = 0;
   renderTabs(); renderLayout();
+}
+function showLayout(l) {
+  setLayouts(found, true);
+  const k = layouts.indexOf(l);
+  if (k >= 0) { activeIdx = k; renderTabs(); renderLayout(); }
+}
+const isMine = (l) => mine.includes(l);
+function tabName(i) {
+  const l = layouts[i];
+  if (isMine(l)) return l.origin + (l.edits ? ` +${l.edits} edit${l.edits > 1 ? "s" : ""}` : "");
+  return i === 0 ? "Best" : "Alt " + i;
 }
 function renderTabs() {
   const box = $("altTabs");
@@ -911,12 +950,13 @@ function renderTabs() {
   // alternatives far below the best are noise (scores can be very negative on big hulls): hide them from the tabs
   const best = layouts.length ? layouts[0].score : 0;
   const gap = Math.max(150, 0.6 * Math.abs(best));
-  const shown = layouts.map((l, i) => i).filter((i) => i === 0 || layouts[i].score >= best - gap);
+  const shown = layouts.map((l, i) => i).filter((i) => i === 0 || isMine(layouts[i]) || layouts[i].score >= best - gap);
   if (!shown.includes(activeIdx)) activeIdx = 0;
-  box.hidden = shown.length < 2;
+  box.hidden = shown.length < 2 && !mine.length;
   shown.forEach((i) => {
     const l = layouts[i];
-    const b = el("button", { class: i === activeIdx ? "active" : "", text: (i === 0 ? "Best" : "Alt " + i) + ` (${l.score.toFixed(0)})` });
+    const b = el("button", { class: (i === activeIdx ? "active" : "") + (isMine(l) ? " minetab" : ""), text: tabName(i) + ` (${l.score.toFixed(0)})`,
+      title: isMine(l) ? (l.origin === "Imported" ? "The layout you imported" : "A layout with your applied edits") + " (kept in this browser)" : "" });
     b.onclick = () => { activeIdx = i; renderTabs(); renderLayout(); };
     box.append(b);
   });
@@ -949,7 +989,7 @@ function renderCompare(shown) {
   const box = $("compareBox"), t = $("compareTable");
   box.hidden = shown.length < 2;
   if (box.hidden) { t.replaceChildren(); return; }
-  const name = (i) => (i === 0 ? "Best" : "Alt " + i);
+  const name = tabName;
   const head = el("tr", {}, el("th", { text: "" }), ...shown.map((i) => {
     const b = el("button", { type: "button", class: "linkbtn" + (i === activeIdx ? " active" : ""), text: name(i), title: `Show ${name(i)}` });
     b.onclick = () => { activeIdx = i; renderTabs(); renderLayout(); };
@@ -1080,6 +1120,7 @@ function renderLayout() {
   if (l.bonus.some(isBonus2x2)) items.push([BONUS_2X2_COLOR, "Bonus room 2x2"]);
   if (l.resource_tiles && l.resource_tiles.length) items.push(["#3a6db5", "Resource space (r)"]);
   items.forEach(([c, t]) => { const s = el("span"); s.innerHTML = `<i style="background:${c}"></i>`; s.append(t); legend.append(s); });
+  updateEditBar(l);
 
   const s = l.stats;
   const connectWanted = cfgState.connect_all;
@@ -1163,15 +1204,296 @@ function download(name, text, type) {
   document.body.append(a); a.click(); a.remove();
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
-function coordsText(l) {
-  const lines = l.rooms.map((r) => `${r.name}${r.catLabel ? " [" + r.catLabel + "]" : ""} (${r.w}x${r.h}) -> ${r.x}, ${r.y}`);
-  l.bonus.forEach((r) => lines.push(`${/\d+x\d+$/.test(r.name) ? r.name : `${r.name} (${r.w}x${r.h})`} -> ${r.x}, ${r.y}`));
-  if (l.bonus.length) { const n2 = l.bonus.filter(isBonus2x2).length; lines.push(`Bonus rooms: ${l.bonus.length - n2} 3x2, ${n2} 2x2`); }
-  l.lifts.forEach(([x, y0, y1]) => lines.push(`Lift column x=${x}: y ${y0}-${y1}`));
-  l.vents.forEach(([x, y]) => lines.push(`Vent (1x1) -> ${x}, ${y}`));
-  lines.push(`Armor (${l.armor.length}): ` + l.armor.map(([x, y]) => `(${x},${y})`).join(" "));
-  return lines.join("\n");
+// the text Copy coordinates gives (js/layoutio.js; Import a layout reads it back)
+function coordsText(l) { return LayoutIO.coordsText(l); }
+
+
+// ---------------------------------------------------------------- your own layouts: import, suggested edits
+// The layout tools run in their own worker (js/worker.js "score" / "edits" -> python/web_driver.py score_layout /
+// suggest_edits), so they work while a search runs and never freeze the page.
+const MINE_KEY = "shipOptimizerMine.v1";
+const CLEANUP_SECONDS = 60;          // Clean up this layout
+const EDIT_SECONDS = 5;              // Find better edits (Look longer: EDIT_SECONDS_LONG)
+const EDIT_SECONDS_LONG = 20;
+const MINE_MAX = 4;
+let toolW = null, toolSeq = 0;
+const toolWaiting = new Map();
+const prevOf = new WeakMap();        // edited layout -> the layout before the last applied edit (Undo)
+function toolFail(msg) { toolWaiting.forEach((p) => p.reject(new Error(msg))); toolWaiting.clear(); }
+function toolCall(type, extra) {
+  if (!toolW) {
+    toolW = new Worker("js/worker.js");
+    toolW.onmessage = (e) => {
+      const m = e.data;
+      if (m.id == null) { if (m.type === "error") { toolFail(m.message); toolW.terminate(); toolW = null; } return; }
+      const p = toolWaiting.get(m.id);
+      if (!p) return;
+      toolWaiting.delete(m.id);
+      if (m.type === "tool_error" || m.type === "error") p.reject(new Error(friendlyError(m.message))); else p.resolve(m);
+    };
+    toolW.onerror = (e) => { e.preventDefault && e.preventDefault(); toolFail("Could not load the Python engine (it is downloaded from a CDN). Check your connection and try again."); toolW = null; };
+  }
+  const id = ++toolSeq;
+  const cfg = Object.assign(buildConfig(), extra);
+  delete cfg.search;
+  return new Promise((resolve, reject) => { toolWaiting.set(id, { resolve, reject }); toolW.postMessage({ type, id, cfg }); });
 }
+const toolBusyText = () => (anyReady() || toolW ? "" : " (loading the engine first, about 10 s)");
+function saveMine() {
+  try { localStorage.setItem(MINE_KEY, JSON.stringify(mine)); } catch (e) { /* full or blocked: ignore */ }
+}
+function restoreMine() {
+  try {
+    const v = JSON.parse(localStorage.getItem(MINE_KEY) || "[]");
+    if (Array.isArray(v)) mine = v.filter((l) => l && l.grid && l.stats && l.state && typeof l.score === "number" && l.origin).slice(-MINE_MAX);
+  } catch (e) { mine = []; }
+}
+function addMine(l) {
+  mine.push(l);
+  while (mine.length > MINE_MAX) mine.splice(mine.findIndex((x) => x !== l), 1);
+  saveMine();
+  showLayout(l);
+}
+const kindOf = (cat) => catOf(cat).kind;
+const labelOf = (cat) => catOf(cat).label;
+// "Shield generator" (or an id such as "shield") -> category id
+function catFromLabel(t, isId) {
+  const n = String(t || "").trim().toLowerCase();
+  if (isId) return CAT[n] ? n : null;
+  const c = ROOM_CATEGORIES.find((c) => c.label.toLowerCase() === n || c.id === n);
+  return c ? c.id : null;
+}
+const catForName = (name) => { const g = GameRooms.count ? GameRooms.find(name) : null; return g && CAT[g.cat] ? g.cat : null; };
+
+// --- Import a layout
+let importParsed = null, importRoomUndo = null;   // the room list before "Use this layout's room list"
+function openImport() {
+  const box = $("importBox");
+  box.hidden = false;
+  $("importOut").replaceChildren();
+  box.scrollIntoView({ behavior: "smooth", block: "nearest" });
+  $("importText").focus();
+}
+function importNote(cls, lines, ...extra) {
+  const n = el("div", { class: "note" + (cls ? " " + cls : "") });
+  lines.forEach((t) => n.append(el("div", { text: t })));
+  if (extra.length) n.append(el("div", { class: "toolbar tight" }, ...extra));
+  $("importOut").replaceChildren(n);
+}
+async function runImport() {
+  const parsed = importParsed = LayoutIO.parse($("importText").value);
+  if (!parsed.rooms.length) {
+    importNote("warn", ["No rooms found in that text. Paste the text Copy coordinates gives (one room per line, e.g. \"Small Reactor #1 [Reactor] (3x2) -> 4, 7\") or a layout JSON downloaded from this page."]);
+    return;
+  }
+  const rows = hullRows();
+  const mt = LayoutIO.match(parsed, cfgState.rooms, kindOf, labelOf);
+  if (!mt.ok) {
+    const fix = LayoutIO.roomListFrom(parsed, cfgState.rooms, catFromLabel, catForName);
+    const btn = el("button", { type: "button", class: "primary small", text: "Use this layout's room list" });
+    btn.title = "Replace the room list (Rooms tab) with the rooms of the pasted layout, then import it. You can undo in the Rooms tab.";
+    btn.onclick = () => {
+      importRoomUndo = clone(cfgState.rooms);
+      cfgState.rooms = fix.rows;
+      saveSettings(); buildRooms();
+      $("roomsMsg").textContent = `Room list set from the imported layout (${fix.rows.length} room types).`;
+      runImport();
+    };
+    const notes = mt.problems.slice(0, 8);
+    if (mt.problems.length > 8) notes.push(`... and ${mt.problems.length - 8} more.`);
+    notes.unshift(`The pasted layout does not match your room list (${parsed.rooms.length} rooms pasted, ${cfgState.rooms.reduce((a, r) => a + (r.count || 0), 0)} in the list):`);
+    if (fix.missingSize.length) notes.push(`No size given for ${fix.missingSize.join(", ")}: add "(WxH)" to those lines to set the room list from the layout.`);
+    else if (fix.guessed.length) notes.push(`Type not known for ${fix.guessed.join(", ")} (set as Other combat; change it in the Rooms tab).`);
+    importNote("warn", notes, ...(fix.missingSize.length ? [] : [btn]));
+    return;
+  }
+  $("importMsg").textContent = "Scoring..." + toolBusyText();
+  $("importGo").disabled = true;
+  let r;
+  try { r = await toolCall("score", { layout: mt.state }); }
+  catch (e) { importNote("warn", [String(e.message || e)]); return; }
+  finally { $("importGo").disabled = false; $("importMsg").textContent = ""; }
+  if (!r.layout) {
+    const notes = r.problems.slice(0, 10);
+    if (r.problems.length > 10) notes.push(`... and ${r.problems.length - 10} more.`);
+    importNote("warn", [`The layout does not fit this hull (${rows[0] ? rows[0].length : 0}x${rows.length}) as it is:`, ...notes, "Check that the Hull tab has the ship this layout was made for."]);
+    return;
+  }
+  const l = Object.assign(r.layout, { origin: "Imported", edits: 0, sig: setupSig() });
+  addMine(l);
+  $("importBox").hidden = true;
+  const msg = [`Imported: score ${(l.final_score ?? l.score).toFixed(1)}.`];
+  if (parsed.armor.length) {
+    const had = new Set(parsed.armor.map(([x, y]) => x + "," + y));
+    const same = l.armor.filter(([x, y]) => had.has(x + "," + y)).length;
+    msg.push(`Armor is placed by the engine: ${l.armor.length} tiles, ${same} of them where your text has armor (${parsed.armor.length}).`);
+  } else msg.push("Armor and bonus rooms are placed by the engine.");
+  if (mt.renamed && mt.renamed.length) msg.push(`Matched by type and size: ${mt.renamed.join(", ")}.`);
+  if (parsed.skipped.length) msg.push(`${parsed.skipped.length} line${parsed.skipped.length > 1 ? "s" : ""} not understood and left out (first: line ${parsed.skipped[0].line}, "${parsed.skipped[0].text.slice(0, 60)}").`);
+  (r.problems || []).forEach((p) => msg.push(p));
+  setEditMsg(msg.join(" "));
+  if (importRoomUndo) {
+    msg.unshift("Room list set from the layout.");
+    setEditMsg(msg.join(" "));
+    const old = importRoomUndo;
+    importRoomUndo = null;
+    const ub = el("button", { type: "button", class: "linkbtn", text: "Undo the room list change" });
+    ub.onclick = () => {
+      cfgState.rooms = old; saveSettings(); buildRooms();
+      setEditMsg("Room list put back (the imported layout belongs to the other list).");
+      updateResultNotes();
+    };
+    $("editMsg").append(" ", ub);
+  }
+}
+
+// --- Suggested edits, search / clean-up from the shown layout
+let editsFor = null, editsRes = null;
+function setEditMsg(t) { $("editMsg").textContent = t || ""; }
+function layoutSigOf(l) { return isMine(l) ? l.sig : foundSig; }
+function usableHere(l) {
+  if (!l || !l.state) return "This layout has no saved state (found by an older version of the page): run a search first.";
+  if (layoutSigOf(l) !== setupSig()) return "This layout belongs to a different hull or room list than the settings now.";
+  return null;
+}
+function updateEditBar(l) {
+  const own = isMine(l);
+  $("undoEditBtn").hidden = !(own && prevOf.has(l));
+  $("closeMineBtn").hidden = !own;
+  $("searchFromBtn").disabled = $("cleanFromBtn").disabled = running;
+  if (editsFor !== l) { $("editsBox").hidden = true; $("editsBox").replaceChildren(); editsFor = null; highlight(null); }
+}
+// outline the rooms, lifts and vents an edit moves: where they are now (dashed) and where they go (solid)
+function highlight(marks) {
+  const svg = $("layoutSvg").querySelector("svg");
+  if (!svg) return;
+  const old = svg.querySelector("#hl");
+  if (old) old.remove();
+  if (!marks || !marks.length) return;
+  const NS = "http://www.w3.org/2000/svg", T = TILE;
+  const g = document.createElementNS(NS, "g");
+  g.setAttribute("id", "hl");
+  g.setAttribute("pointer-events", "none");
+  const set = (node, attrs) => { Object.entries(attrs).forEach(([k, v]) => node.setAttribute(k, v)); return node; };
+  const mk = (tag, attrs) => g.appendChild(set(document.createElementNS(NS, tag), attrs));
+  // dim everything else, then outline each moved piece where it is (dashed gold) and where it goes (solid blue), with
+  // an arrow between the two (marks come in from / to pairs)
+  mk("rect", { width: svg.viewBox.baseVal.width, height: svg.viewBox.baseVal.height, fill: "#000", "fill-opacity": ".5" });
+  const defs = mk("defs", {});
+  const mkr = set(document.createElementNS(NS, "marker"), { id: "hlArrow", viewBox: "0 0 10 10", refX: "8", refY: "5", markerWidth: "4", markerHeight: "4", orient: "auto-start-reverse" });
+  mkr.appendChild(set(document.createElementNS(NS, "path"), { d: "M0,0 L10,5 L0,10 z", fill: "#5cc8ff" }));
+  defs.appendChild(mkr);
+  marks.forEach((m, i) => {
+    const to = m.what === "to";
+    mk("rect", { x: m.x * T + 2, y: m.y * T + 2, width: m.w * T - 4, height: m.h * T - 4, fill: to ? "#5cc8ff" : "#ffd65c", "fill-opacity": to ? ".35" : ".12",
+      stroke: to ? "#5cc8ff" : "#ffd65c", "stroke-width": 4, ...(to ? {} : { "stroke-dasharray": "7 5" }) });
+    const f = marks[i - 1];
+    if (to && f && f.what === "from" && f.w === m.w && f.h === m.h && (f.x !== m.x || f.y !== m.y)) {
+      mk("line", { x1: (f.x + f.w / 2) * T, y1: (f.y + f.h / 2) * T, x2: (m.x + m.w / 2) * T, y2: (m.y + m.h / 2) * T,
+        stroke: "#5cc8ff", "stroke-width": 4, "marker-end": "url(#hlArrow)", "shape-rendering": "geometricPrecision" });
+    }
+  });
+  svg.append(g);
+}
+async function findEdits(seconds) {
+  const l = layouts[activeIdx];
+  const bad = usableHere(l);
+  if (bad) { setEditMsg(bad); return; }
+  const box = $("editsBox");
+  editsFor = l; editsRes = null;
+  box.hidden = false;
+  box.replaceChildren(el("div", { class: "muted", text: `Trying every single hand edit of this layout (about ${seconds} s)...` + toolBusyText() }));
+  $("editsBtn").disabled = true;
+  let r;
+  try { r = await toolCall("edits", { layout: l.state, edit_seconds: seconds, top: 5 }); }
+  catch (e) { if (editsFor === l) box.replaceChildren(el("div", { class: "note warn", text: String(e.message || e) })); return; }
+  finally { $("editsBtn").disabled = false; }
+  if (editsFor !== l) return;               // the user moved on to another tab meanwhile
+  editsRes = r;
+  setEditMsg($("editMsg").textContent.replace(/ Looking for the next edit\.\.\.$/, ""));
+  renderEdits(l, r);
+}
+function renderEdits(l, r) {
+  const box = $("editsBox");
+  const cover = r.complete ? `every single edit tried (${r.checked.toLocaleString()}, ${r.elapsed.toFixed(1)} s)` :
+    `${r.checked.toLocaleString()} edits tried in ${r.elapsed.toFixed(1)} s, about ${Math.round((100 * r.jobs_done) / r.jobs)}% of all (the rest are mostly swaps)`;
+  const kids = [];
+  if (!r.edits.length) {
+    kids.push(el("div", { class: "muted", text: (r.complete ? "No single edit improves this layout: " : "No better edit found so far: ") + cover + "." +
+      (r.complete ? " Try Clean up this layout: it also tries several edits in a row." : "") }));
+  } else {
+    kids.push(el("div", { class: "muted", text: `Best single edits, ${cover}. Point at one to see it on the picture.` }));
+    const ol = el("ol", { class: "editlist" });
+    r.edits.forEach((e) => {
+      const ap = el("button", { type: "button", class: "small", text: "Apply" });
+      ap.onclick = () => applyEdit(l, e);
+      const li = el("li", {}, el("span", { class: "gain", text: "+" + e.gain.toFixed(1), title: "Score gain" }), el("span", { class: "etext", text: e.text }), ap);
+      li.addEventListener("mouseenter", () => highlight(e.marks));
+      li.addEventListener("mouseleave", () => highlight(null));
+      li.addEventListener("focusin", () => highlight(e.marks));
+      li.addEventListener("focusout", () => highlight(null));
+      ol.append(li);
+    });
+    kids.push(ol);
+  }
+  if (!r.complete) {
+    const more = el("button", { type: "button", class: "small", text: `Look longer (${EDIT_SECONDS_LONG} s)` });
+    more.onclick = () => findEdits(EDIT_SECONDS_LONG);
+    kids.push(el("div", { class: "toolbar tight" }, more));
+  }
+  box.replaceChildren(...kids);
+}
+function applyEdit(from, e) {
+  const nl = Object.assign(e.layout, { origin: isMine(from) ? from.origin : "Edited", edits: (isMine(from) ? from.edits || 0 : 0) + 1, sig: layoutSigOf(from) });
+  // Undo puts back the layout before: an own layout itself, a found one as an "Edited" copy in this tab
+  prevOf.set(nl, isMine(from) ? from : Object.assign({}, from, { origin: "Edited", edits: 0, sig: layoutSigOf(from) }));
+  const k = mine.indexOf(from);
+  if (k >= 0) { mine[k] = nl; saveMine(); showLayout(nl); } else addMine(nl);
+  setEditMsg(`Applied: ${e.text} (+${e.gain.toFixed(1)}). Looking for the next edit...`);
+  findEdits(EDIT_SECONDS);
+}
+function undoEdit() {
+  const l = layouts[activeIdx], p = prevOf.get(l);
+  if (!p) return;
+  const k = mine.indexOf(l);
+  if (k < 0) return;
+  mine[k] = p;
+  saveMine(); showLayout(p);
+  setEditMsg("Last edit undone.");
+}
+function closeMine() {
+  const l = layouts[activeIdx], k = mine.indexOf(l);
+  if (k < 0) return;
+  mine.splice(k, 1); saveMine();
+  activeIdx = 0;
+  if (!found.length && !mine.length) { layouts = []; $("altTabs").hidden = true; $("scoreNote").hidden = true; $("layoutWrap").hidden = true; $("emptyMsg").hidden = false; $("compareBox").hidden = true; updateResultNotes(); return; }
+  setLayouts(found, false);
+}
+function startFromShown(cleanupOnly) {
+  if (running) return;
+  const l = layouts[activeIdx];
+  const bad = usableHere(l);
+  if (bad) { setEditMsg(bad); return; }
+  setEditMsg(cleanupOnly ? `Cleaning up this layout for ${CLEANUP_SECONDS} s; the result appears as Best.` : "Searching from this layout; better layouts appear as Best.");
+  start({ seeds: [l.state], cleanupOnly });
+}
+$("importBtn").onclick = openImport;
+$("importBtn2").onclick = openImport;
+$("importCancel").onclick = () => { $("importBox").hidden = true; };
+$("importGo").onclick = runImport;
+$("importFileBtn").onclick = () => $("importFile").click();
+$("importFile").onchange = async (e) => {
+  const f = e.target.files[0];
+  e.target.value = "";
+  if (!f) return;
+  $("importText").value = await f.text();
+  runImport();
+};
+$("editsBtn").onclick = () => findEdits(EDIT_SECONDS);
+$("searchFromBtn").onclick = () => startFromShown(false);
+$("cleanFromBtn").onclick = () => startFromShown(true);
+$("undoEditBtn").onclick = undoEdit;
+$("closeMineBtn").onclick = closeMine;
 
 
 // ---------------------------------------------------------------- current hull, steps bar
@@ -1396,7 +1718,8 @@ $("resetBtn").onclick = () => { if (confirm("Reset all settings to the defaults?
 function layoutFileName(ext) {
   const s = currentShip(), l = layouts[activeIdx];
   const base = (s ? s.name : "ship").replace(/[^\w-]+/g, "-").replace(/^-+|-+$/g, "").toLowerCase() || "ship";
-  return `${base}-layout-${activeIdx ? "alt" + activeIdx : "best"}` + (l ? `-score-${Math.round(l.score)}` : "") + "." + ext;
+  const which = l && isMine(l) ? l.origin.toLowerCase() + (l.edits ? "-" + l.edits + "-edits" : "") : activeIdx ? "alt" + activeIdx : "best";
+  return `${base}-layout-${which}` + (l ? `-score-${Math.round(l.score)}` : "") + "." + ext;
 }
 $("dlJson").onclick = () => download(layoutFileName("json"), JSON.stringify(layouts[activeIdx], null, 2), "application/json");
 $("dlSvg").onclick = () => download(layoutFileName("svg"), layoutSvg(layouts[activeIdx]), "image/svg+xml");
@@ -1482,6 +1805,8 @@ GameRooms.load().then((n) => {
   buildRooms();
   if (layouts[activeIdx]) renderLayout();          // power of the shown layout needs the game room data
 });
+restoreMine();
 restoreResults();
+if (!found.length && mine.length) setLayouts([], false);
 updateSavedNote();
 ensurePool(1);

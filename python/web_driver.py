@@ -1021,3 +1021,342 @@ def run(cfg_json, source_path, emit_fn):
     progress(force=True)
     emit(dict(type="done", reason=reason, restarts=done[0], elapsed=time.time() - t0,
               layouts=top_layouts(), odds=odds))
+
+
+# ---------------------------------------------------------------------------------------------------------------
+# Tools for one given layout (the page's "Import a layout" and "Find better edits"). They never search: they score
+# the layout the page hands in, or try every single hand edit of it, with the same engine functions the clean-up
+# uses (room_tweaks, lift_tweaks, vent_tweaks). The search above is not affected.
+
+_TOOL_MOD = [None, None]     # (setup key, module): the tools build the engine once per hull + room list + settings
+
+
+def _tool_module(cfg, source_path):
+    key = _setup_key({k: v for k, v in cfg.items() if k not in ("layout", "id", "edit_seconds", "top", "search", "seed")})
+    if _TOOL_MOD[0] != key:
+        _TOOL_MOD[0], _TOOL_MOD[1] = None, None
+        m = build_module(cfg, source_path)
+        m.tick = lambda n: None
+        _TOOL_MOD[0], _TOOL_MOD[1] = key, m
+    return _TOOL_MOD[1]
+
+
+def _room_name(m, r):
+    meta = getattr(m, "ROOM_META", None)
+    if meta:
+        md = meta[r]
+        return md["name"] + (f" #{md['n']}" if md["of"] > 1 else "")
+    return m.ROOMS[r][0]
+
+
+def _state_from(m, lay):
+    """The page's layout ({pos, lifts, vents}) as an engine state; ValueError with a plain message when malformed."""
+    try:
+        pos = [(int(p[0]), int(p[1])) for p in lay["pos"]]
+        lifts = [(int(l[0]), int(l[1]), int(l[2])) for l in lay.get("lifts", [])]
+        vents = [(int(v[0]), int(v[1])) for v in lay.get("vents", [])]
+    except (KeyError, TypeError, ValueError, IndexError):
+        raise ValueError("The layout is not readable (rooms, lifts and vents need whole-number coordinates).")
+    if len(pos) != m.NR:
+        raise ValueError(f"The layout has {len(pos)} rooms but the room list has {m.NR}.")
+    lifts = [(x, min(a, b), max(a, b)) for x, a, b in lifts]
+    return dict(pos=pos, lifts=lifts, vents=vents)
+
+
+def layout_problems(m, st):
+    """Why a layout is not legal on this hull, one plain sentence per problem ([] = legal): rooms off the hull or on
+    the wrong kind of tile, rooms on top of each other, lifts and vents on rooms, off the hull or touching."""
+    out = []
+    tiles = {}
+    res_hull = bool(getattr(m, "RES_TILES", None))
+    for r, (x, y) in enumerate(st["pos"]):
+        w, h = m.ROOMS[r][2], m.ROOMS[r][3]
+        name = f"{_room_name(m, r)} ({w}x{h}) at {x}, {y}"
+        if x < 0 or y < 0 or x + w > m.W or y + h > m.H:
+            out.append(f"{name} is outside the hull grid ({m.W} wide, {m.H} high).")
+            continue
+        if not m.rect_ok(x, y, w, h, r):
+            rt = m.rect_tiles(x, y, w, h)
+            if any(not m.ok_tile(*t) for t in rt):
+                out.append(f"{name} sticks out of the hull.")
+            elif r in getattr(m, "RES_IDX", ()):
+                out.append(f"{name} is not wholly on resource space (r tiles), and resource rooms may not use normal tiles (Advanced settings).")
+            elif res_hull:
+                out.append(f"{name} is on resource space (r tiles): only resource rooms may go there.")
+            else:
+                out.append(f"{name} does not fit there.")
+            continue
+        hit = {tiles[t] for t in m.rect_tiles(x, y, w, h) if t in tiles}
+        for q in sorted(hit):
+            out.append(f"{name} overlaps {_room_name(m, q)}.")
+        for t in m.rect_tiles(x, y, w, h):
+            tiles.setdefault(t, r)
+    lift_t = {}
+    for i, (x, y0, y1) in enumerate(st["lifts"]):
+        if y1 - y0 < 1:
+            out.append(f"The lift at x={x} is only one tile high (a lift needs at least 2).")
+        for yy in range(y0, y1 + 1):
+            t = (x, yy)
+            if not m.free_tile(x, yy):
+                out.append(f"The lift at x={x} (y {y0}-{y1}) leaves the hull or crosses resource space at y={yy}.")
+                break
+            if t in tiles:
+                out.append(f"The lift at x={x} (y {y0}-{y1}) runs through {_room_name(m, tiles[t])} at y={yy}.")
+                break
+            if t in lift_t:
+                out.append(f"Two lifts overlap at {x}, {yy}.")
+                break
+            lift_t[t] = i
+    vset = set()
+    for x, y in st["vents"]:
+        t = (x, y)
+        if not m.free_tile(x, y):
+            out.append(f"The vent at {x}, {y} is off the hull or on resource space.")
+        elif t in tiles:
+            out.append(f"The vent at {x}, {y} is on {_room_name(m, tiles[t])}.")
+        elif t in lift_t:
+            out.append(f"The vent at {x}, {y} is on a lift.")
+        elif t in vset:
+            out.append(f"Two vents at {x}, {y}.")
+        else:
+            near = [v for v in vset if max(abs(v[0] - x), abs(v[1] - y)) == 1 and not (m.VENT_GAME_LINKS and v[1] == y)]
+            if near:
+                out.append(f"The vent at {x}, {y} touches the vent at {near[0][0]}, {near[0][1]} (vents may only sit side by side).")
+        vset.add(t)
+    if not out and len(st["vents"]) > m.VENT_COUNT:
+        out.append(f"The layout has {len(st['vents'])} vents, more than the {m.VENT_COUNT} allowed (Advanced, Max vents); the search will keep at most {m.VENT_COUNT}.")
+    if not out and m.occupancy(st) is None:
+        out.append("The layout is not legal for the engine (rooms, lifts or vents overlap).")
+    return out
+
+
+def _tool_emit(emit_fn):
+    return lambda obj: emit_fn(json.dumps(obj))
+
+
+def score_layout(cfg_json, source_path, emit_fn):
+    """Score one layout handed in by the page (cfg["layout"] = {pos, lifts, vents}, rooms in the engine's room
+    order). Emits {type: "scored", id, layout, problems}: layout is the same structure the search returns (None
+    when the layout is not legal here); problems lists what does not fit."""
+    emit = _tool_emit(emit_fn)
+    cfg = json.loads(cfg_json)
+    rid = cfg.get("id")
+    try:
+        m = _tool_module(cfg, source_path)
+        st = _state_from(m, cfg.get("layout") or {})
+    except (ValueError, KeyError, TypeError) as e:
+        emit(dict(type="tool_error", id=rid, message=str(e)))
+        return
+    probs = layout_problems(m, st)
+    if probs and not (len(probs) == 1 and "more than the" in probs[0]):
+        emit(dict(type="scored", id=rid, layout=None, problems=probs))
+        return
+    res = m.finalize(st)
+    if not res:
+        emit(dict(type="scored", id=rid, layout=None, problems=probs or ["The engine could not score this layout."]))
+        return
+    emit(dict(type="scored", id=rid, layout=layout_json(m, res), problems=probs))
+
+
+def _step_text(dx, dy):
+    parts = []
+    if dx:
+        parts.append(f"{abs(dx)} {'left' if dx < 0 else 'right'}")
+    if dy:
+        parts.append(f"{abs(dy)} {'up' if dy < 0 else 'down'}")
+    return " and ".join(parts)
+
+
+def describe_edit(m, a, b):
+    """What changed from layout a to layout b, in a player's words, and the tiles involved (for highlighting):
+    (text, rooms moved, marks, main rooms). marks: [{x, y, w, h, what: "from"|"to"}]; main rooms: the room moved or
+    the two swapped (not the ones shoved aside)."""
+    moved = [r for r in range(m.NR) if tuple(a["pos"][r]) != tuple(b["pos"][r])]
+    marks = []
+    for r in moved:
+        w, h = m.ROOMS[r][2], m.ROOMS[r][3]
+        marks.append(dict(x=a["pos"][r][0], y=a["pos"][r][1], w=w, h=h, what="from"))
+        marks.append(dict(x=b["pos"][r][0], y=b["pos"][r][1], w=w, h=h, what="to"))
+    bits = []
+    swap = None
+    for i, r in enumerate(moved):
+        for q in moved[i + 1:]:
+            if m.ROOMS[r][2:4] == m.ROOMS[q][2:4] and tuple(b["pos"][r]) == tuple(a["pos"][q]) and tuple(b["pos"][q]) == tuple(a["pos"][r]):
+                swap = (r, q)
+                break
+            # rooms of different sizes swapped: each took the other's spot (floor rows lined up)
+            ra, qa, rb, qb = a["pos"][r], a["pos"][q], b["pos"][r], b["pos"][q]
+            if abs(rb[0] - qa[0]) + abs(rb[1] - qa[1]) <= 3 and abs(qb[0] - ra[0]) + abs(qb[1] - ra[1]) <= 3 and \
+                    abs(ra[0] - qa[0]) + abs(ra[1] - qa[1]) > 3:
+                swap = (r, q)
+                break
+        if swap:
+            break
+    main = list(swap) if swap else moved[:1]
+    if swap:
+        bits.append(f"Swap {_room_name(m, swap[0])} with {_room_name(m, swap[1])}")
+    elif moved:
+        r = moved[0]
+        dx, dy = b["pos"][r][0] - a["pos"][r][0], b["pos"][r][1] - a["pos"][r][1]
+        if abs(dx) + abs(dy) <= 4:
+            bits.append(f"Move {_room_name(m, r)} {_step_text(dx, dy)}")
+        else:
+            bits.append(f"Move {_room_name(m, r)} to {b['pos'][r][0]}, {b['pos'][r][1]}")
+    others = [r for r in moved if r not in main]
+    if others:
+        names = ", ".join(f"{_room_name(m, r)} {_step_text(b['pos'][r][0] - a['pos'][r][0], b['pos'][r][1] - a['pos'][r][1])}" for r in others[:3])
+        bits.append(f"(shoves {names}" + (f" and {len(others) - 3} more" if len(others) > 3 else "") + ")")
+    la, lb = [tuple(l) for l in a["lifts"]], [tuple(l) for l in b["lifts"]]
+    if la != lb:
+        gone = [l for l in la if l not in lb]
+        new = [l for l in lb if l not in la]
+        for l in gone:
+            marks.append(dict(x=l[0], y=l[1], w=1, h=l[2] - l[1] + 1, what="from"))
+        for l in new:
+            marks.append(dict(x=l[0], y=l[1], w=1, h=l[2] - l[1] + 1, what="to"))
+        lt = []
+        pairs = []
+        for g in gone:                               # the same lift changed: nearest new lift
+            if new:
+                n = min(new, key=lambda l: abs(l[0] - g[0]) + abs(l[1] - g[1]) + abs(l[2] - g[2]))
+                if abs(n[0] - g[0]) <= 2:
+                    pairs.append((g, n))
+                    new = [l for l in new if l != n]
+                    continue
+            lt.append(f"remove the lift at x={g[0]}")
+        for g, n in pairs:
+            if n[0] != g[0] and (n[1], n[2]) == (g[1], g[2]):
+                lt.append(f"move the lift at x={g[0]} {_step_text(n[0] - g[0], 0)}")
+            elif n[0] == g[0]:
+                lt.append(f"make the lift at x={g[0]} run y {n[1]}-{n[2]} (was {g[1]}-{g[2]})")
+            else:
+                lt.append(f"move the lift at x={g[0]} (y {g[1]}-{g[2]}) to x={n[0]}, y {n[1]}-{n[2]}")
+        for n in new:
+            lt.append(f"add a lift at x={n[0]}, y {n[1]}-{n[2]}")
+        txt = "; ".join(lt)
+        bits.append(("and " + txt) if bits else txt[0].upper() + txt[1:])
+    va, vb = {tuple(v) for v in a["vents"]}, {tuple(v) for v in b["vents"]}
+    if va != vb:
+        gone, new = sorted(va - vb), sorted(vb - va)
+        for v in gone:
+            marks.append(dict(x=v[0], y=v[1], w=1, h=1, what="from"))
+        for v in new:
+            marks.append(dict(x=v[0], y=v[1], w=1, h=1, what="to"))
+        if len(gone) == 1 and len(new) == 1:
+            txt = f"move the vent at {gone[0][0]}, {gone[0][1]} to {new[0][0]}, {new[0][1]}"
+        else:
+            txt = "; ".join([f"remove the vent at {v[0]}, {v[1]}" for v in gone] + [f"add a vent at {v[0]}, {v[1]}" for v in new])
+        bits.append(("and " + txt) if bits else txt[0].upper() + txt[1:])
+    return " ".join(bits) or "No change", moved, marks, main
+
+
+EDIT_SECONDS = 4.0      # default time for "Find better edits"
+_EDITS = {}             # (setup, layout) -> how far suggest_edits got (the next call for that layout goes on from there)
+
+
+def suggest_edits(cfg_json, source_path, emit_fn):
+    """The best single hand edits of one layout (cfg["layout"]): every edit the clean-up's small-edit pass tries
+    (move a room 1-3 tiles and shove what is in the way, move it to a free spot, swap it with another room, move /
+    stretch / add / remove a lift, move / add / remove a vent), each scored in full; never one that cuts off more
+    combat rooms. Stops at cfg["edit_seconds"] (default 4 s); asked again for the same layout, it goes on with the edits
+    it has not tried yet (the page's Look longer). Emits {type: "edits", id, base_score, edits: [{text,
+    gain, score_gain, rooms, marks, layout}], checked, total, complete, elapsed}: at most cfg["top"] (5) edits, best
+    first, one per room / lift / vent, each with its new layout (same structure the search returns)."""
+    emit = _tool_emit(emit_fn)
+    cfg = json.loads(cfg_json)
+    rid = cfg.get("id")
+    t0 = time.time()
+    try:
+        m = _tool_module(cfg, source_path)
+        st = _state_from(m, cfg.get("layout") or {})
+    except (ValueError, KeyError, TypeError) as e:
+        emit(dict(type="tool_error", id=rid, message=str(e)))
+        return
+    deadline = t0 + max(0.5, min(60.0, float(cfg.get("edit_seconds") or EDIT_SECONDS)))
+    want = max(1, min(20, int(cfg.get("top") or 5)))
+    base = m.finalize(st)
+    if not base:
+        emit(dict(type="tool_error", id=rid, message="This layout is not legal on the current hull: " + " ".join(layout_problems(m, st)[:3])))
+        return
+    base_final = m.finalize(st, final=True) if "final" in m.finalize.__code__.co_varnames else base
+    base_final_score = base_final[0] if base_final else base[0]
+    # Asked again for the same layout (Look longer): go on where the last call stopped.
+    ckey = (_TOOL_MOD[0], _state_key(st))
+    prog = _EDITS.get(ckey)
+    if prog is None:
+        rng = random.Random(int(cfg.get("seed") or 7))
+        # cheap edits first, so a short deadline still tries every room: moves to free spots, nudges, lifts and
+        # vents (about a sixth of the time of all edits together), then the swaps (each room with every other one;
+        # legalizing the shoves makes them the slow part), priority rooms first, then combat, then non-combat rooms
+        cheap = [("free", r) for r in range(m.NR)] + [("nudge", r) for r in range(m.NR)]
+        rng.shuffle(cheap)
+        sw = [("swap", r) for r in range(m.NR)]
+        rng.shuffle(sw)
+        sw.sort(key=lambda j: 0 if j[1] in m.PRIORITY_SET else 1 if j[1] < m.NC else 2)
+        prog = dict(rng=rng, jobs=cheap + [("lifts", None), ("vents", None)] + sw, next=0, best_by={},
+                    seen={_state_key(st)}, checked=0, total=0)
+        _EDITS[ckey] = prog
+        while len(_EDITS) > 6:
+            del _EDITS[next(iter(_EDITS))]
+    rng, jobs, best_by, seen = prog["rng"], prog["jobs"], prog["best_by"], prog["seen"]
+    checked, total = prog["checked"], prog["total"]
+    while prog["next"] < len(jobs):
+        if time.time() > deadline:
+            break
+        kind, r = jobs[prog["next"]]
+        if kind == "lifts":
+            cands = m.lift_tweaks(st, rng)
+        elif kind == "vents":
+            cands = m.vent_tweaks(st)
+        else:
+            cands = m.room_tweaks(st, r, rng, (kind,))
+        total += len(cands)
+        for cand in cands:
+            if time.time() > deadline:
+                break
+            k = _state_key(cand)
+            checked += 1
+            if k in seen:
+                continue
+            seen.add(k)
+            sc = m.score_only(cand)
+            if sc <= base[0] + 1e-6:
+                continue
+            rr = m.finalize_again(cand)
+            if not rr or rr[2]["unreach"] > base[2]["unreach"]:
+                continue
+            subj = ("room", r) if r is not None else (kind, None)
+            if subj not in best_by or rr[0] > best_by[subj][0]:
+                best_by[subj] = (rr[0], m.clone(cand), rr)
+        else:
+            prog["next"] += 1              # (a job cut off by the deadline runs again in full next time)
+    prog["checked"], prog["total"] = checked, total
+    done_jobs = prog["next"]
+    # several subjects can find the same edit (a swap of A and B from A and from B): keep it once
+    ranked, keys = [], set()
+    for sc, cand, rr in sorted(best_by.values(), key=lambda t: -t[0]):
+        k = _state_key(cand)
+        if k in keys:
+            continue
+        keys.add(k)
+        ranked.append((sc, cand, rr))
+    # one edit per room: the best edit of each room (a room swapped with five others would fill the whole list);
+    # once it is applied, the next search shows that room's other edits again
+    edits, used = [], set()
+    for sc, cand, rr in ranked:
+        if len(edits) >= want * 2 or time.time() > deadline + 2.0:
+            break
+        text, moved, marks, main = describe_edit(m, st, cand)
+        if main and used.intersection(main):
+            continue
+        lay = layout_json(m, rr)
+        gain = lay["final_score"] - base_final_score
+        if gain <= 0.05:                    # (better for the search, but not for the score shown: skip)
+            continue
+        used.update(main)
+        edits.append(dict(text=text, gain=gain, score_gain=sc - base[0], rooms=moved, main=main, marks=marks, layout=lay))
+    edits.sort(key=lambda e: (-round(e["gain"], 6), -e["score_gain"]))
+    edits = edits[:want]
+    emit(dict(type="edits", id=rid, base_score=base[0], base_final_score=base_final_score, edits=edits,
+              checked=checked, total=total, jobs=len(jobs), jobs_done=done_jobs, complete=done_jobs == len(jobs),
+              elapsed=time.time() - t0))

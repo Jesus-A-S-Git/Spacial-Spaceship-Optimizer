@@ -18,6 +18,7 @@ ship-optimizer-site/
 │   ├── categories.js            room types and colours (shared by both pages)
 │   ├── top.js                   top-100 data: hull matching, starting layouts
 │   ├── recommend.js             room recommender: rooms for a build, scaled to the hull, limited to its ship level
+│   ├── layoutio.js              layout text: Copy coordinates and its inverse (Import a layout), room-list matching
 │   ├── analyze.js               Top 100 page charts and layout gallery
 │   └── worker.js                Web Worker: loads Pyodide and runs the optimizer off the main thread
 ├── python/
@@ -34,7 +35,9 @@ ship-optimizer-site/
 │   ├── build_room_list.py       writes data/rooms.json
 │   ├── pixyship_fetch_layouts.py   fetches the top-100 ladder layouts from PixyShip
 │   ├── analyze_top.py           analyses them (patterns, priors)
-│   └── benchmark_top.py         measures how close the optimizer gets to real top ships (16 ships, 4 setups); --save / --compare check engine changes
+│   ├── benchmark_top.py         measures how close the optimizer gets to real top ships (16 ships, 4 setups); --save / --compare check engine changes
+│   ├── test_layout_tools.py     checks the layout tools (score an imported layout, suggested edits, clean-up only)
+│   └── test_layoutio.js         checks that Import a layout reads Copy coordinates (and variations) back exactly
 ├── .github/workflows/refresh-ships.yml   rebuilds all data every two weeks (ships, rooms, top 100)
 ├── .nojekyll                    tells GitHub Pages to serve files as-is
 └── README.md
@@ -56,11 +59,67 @@ The optional `--top50` and `--learn` (numpy) modes of the optimizer are command-
 area shows a short getting-started guide; afterwards it shows the layout, with *Copy coordinates* first.
 The room list can be cleared, copied as text and pasted back (for example to keep several builds).
 
+Your own layouts: *Import a layout* (beside *Copy coordinates*, or *Import it* in the getting-started guide) reads a
+layout pasted as text (your ship as it is in the game, or a result you copied earlier and changed by hand), scores it
+and shows it as its own tab (**Imported**). Under every layout, *Find better edits* lists the best single hand edits
+with their score gain; *Apply* makes the edit (tab **Edited**, or **Imported +2 edits**; *Undo last edit* goes back)
+and looks for the next one. *Search from this layout* starts a search from it; *Clean up this layout (1 min)* runs
+only the final clean-up on it. Imported and edited layouts are kept in the browser (up to four tabs; *Close this tab*
+removes one).
+
 **Top 100 page.** Five tabs: **Overview** (key numbers, top 10 vs the rest, trophies), **Builds** (build explorer,
 offense/defense builds, power), **Ships & layouts** (hulls and the layout gallery), **Room placement** (rooms per ship,
 gates, hull edge, neighbours, armor and lifts) and **Optimizer check** (benchmark). Each tab starts with one line on
 what it shows; long tabs have quick links to their sections. Links can point at a tab (`analyze.html#builds`) or a
 section (`analyze.html#secGates`).
+
+## Import a layout
+
+*Import a layout* takes the exact text *Copy coordinates* gives (`js/layoutio.js` `parse` is the inverse of
+`coordsText`; `node tools/test_layoutio.js` checks that it gives back the very same layout on real top-100 hulls),
+or the JSON of *Download layout*, or a file with either (*Load file*):
+
+```
+Small Reactor #1 [Reactor] (3x2) -> 4, 7
+Bedroom #2 [Bedroom] (3x2) -> 12, 1
+Lift column x=9: y 1-6
+Vent (1x1) -> 15, 4
+Armor (45): (3,4) (4,4) ...
+```
+
+Small variations are read too: no `[type]`, no `(WxH)` (the size then comes from the room list), `at`, `:` or `=`
+instead of `->`, `(4, 7)` or `x 4 y 7`, list bullets, lines in any order, `Lift x=9 y 1 to 6`. Rooms are matched to
+the room list by name and size (`Bedroom #2` is the second Bedroom), then a renamed room by type and size. If the
+layout and the room list do not match, the page says which rooms are unknown or how the counts differ, and offers
+*Use this layout's room list* (the room list is replaced by the layout's rooms, types from the `[type]` labels or the
+game room list; *Undo the room list change* after the import puts the old list back). The engine then checks the layout against
+the hull (`web_driver.score_layout`: rooms off the hull or on the wrong kind of tile, rooms on top of each other,
+lifts through rooms, vents on rooms or touching), names each problem, or scores it and shows it as the **Imported**
+tab with the same picture, numbers and downloads as a search result. **Armor and bonus rooms are always placed by
+the engine** (the message says how many of its armor tiles are where your text had armor). From there,
+*Search from this layout* starts a normal search (Search tab time and cores) from it alone (no top-100 or deck
+starts beside it), and *Clean up this layout* runs only the final clean-up on one core for a minute (`polish_only`:
+every clean-up pass until none gains, then kick and repolish); both show their result as **Best** next to your tab.
+
+## Suggested edits (Find better edits)
+
+*Find better edits* asks the engine for the best single hand edits of the layout shown
+(`web_driver.suggest_edits`, in its own Web Worker so the page never freezes): every edit the clean-up's small-edit
+pass tries (`room_tweaks`: move a room to a free spot, nudge it 1-3 tiles and shove what is in the way, swap it with
+another room; `lift_tweaks`: move, stretch, shorten, add or remove a lift; `vent_tweaks`: move, add or remove a vent),
+each scored in full, never one that cuts off more combat rooms. It stops after 5 seconds and lists the best five, one
+per room, best first, with the score gain and a short description ("Swap Shield Generator with Small Reactor #2",
+"Move Bridge 2 right (shoves Car Garage 3 left)", "Remove the lift at x=6"). Cheap edits (moves, nudges, lifts,
+vents) go first, so every room is tried within the first seconds; the swaps follow (priority rooms first). When it
+did not get through every edit, *Look longer (20 s)* goes on from where it stopped. Pointing at an edit (or
+tabbing to its *Apply*) dims the picture and outlines the rooms, lifts and vents it moves: dashed gold where they are,
+blue where they go, with an arrow. *Apply* switches to the edited layout (already scored) and looks for the next edit,
+so a few clicks do what a long session of hand tweaks used to; *Undo last edit* steps back. When no single edit
+helps, *Clean up this layout* still can: it also tries several edits in a row.
+
+`python3 tools/test_layout_tools.py` checks both engine entry points on real top-100 layouts: scores equal the
+engine's, problems are named, every listed edit re-scores to its gain, *Look longer* goes on, and the clean-up only
+run never ends worse than the imported layout.
 
 ## Room recommender (rooms for a build)
 
@@ -545,3 +604,6 @@ Open http://localhost:8000
   pick up where you left off (saved layouts that no longer fit your hull or room list are skipped).
 - Settings are remembered in your browser (localStorage).
 - Pyodide is loaded from the jsDelivr CDN, pinned to v0.26.4 in `js/worker.js`.
+- The worker answers three messages: `start` (a search, `web_driver.run`), `score` (one given layout,
+  `web_driver.score_layout`, answered with `scored`) and `edits` (`web_driver.suggest_edits`, answered with `edits`);
+  the two layout tools carry an `id` and run in a worker of their own, apart from the search.
