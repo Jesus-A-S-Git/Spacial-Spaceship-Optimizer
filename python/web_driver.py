@@ -719,6 +719,16 @@ def run(cfg_json, source_path, emit_fn):
         if polish_only and time_limit:
             deadline = max(deadline, t0 + time_limit)
         cands = [best] + [r for _, r in sorted(population, key=lambda p: -p[0]) if r[2]["state"] != best[2]["state"]][:2]
+        # The best layout has cut-off combat rooms: the reconnect (first step of each clean-up) often fixes it,
+        # but some cannot be reconnected by small edits (a room on a spire with no space for a lift). Then the
+        # best connected layout of the population is cleaned up second, and the best layout's first clean-up
+        # gets only half of the time, so the connected one always gets its turn (it often wins once cleaned).
+        split = False
+        if getattr(m, "CONNECT_ALL", False) and best[2].get("unreach", 0) > 0 and not polish_only:
+            conn = next((r for _, r in sorted(population, key=lambda p: -p[0]) if r[2].get("unreach", 0) == 0), None)
+            if conn is not None:
+                cands = [best, conn] + [r for r in cands[1:] if r is not conn][:1]
+                split = True
         if polish_only:
             cands = cands[:1]
         m.tick = lambda n: None                  # no time-limit stop inside the clean-up (it has its own deadline)
@@ -730,13 +740,14 @@ def run(cfg_json, source_path, emit_fn):
             for k in list(_POLISHED)[:-8]:                            # only the latest 8 setups
                 del _POLISHED[k]
         cleaned = []                             # each candidate after its first clean-up pass
-        for res0 in cands:
+        for i, res0 in enumerate(cands):
             if time.time() > deadline:
                 break
             if _state_key(res0[2]["state"]) in known:
                 continue                          # already a local optimum for every small edit
+            dl = time.time() + 0.5 * (deadline - time.time()) if split and i == 0 else deadline
             try:
-                st2, r2 = m.final_touch(m.clone(res0[2]["state"]), res0, rngf, deadline)
+                st2, r2 = m.final_touch(m.clone(res0[2]["state"]), res0, rngf, dl)
             except Exception as e:                # never lose the search result over the clean-up
                 emit(dict(type="log", msg=f"Clean-up skipped: {e}"))
                 continue
@@ -806,7 +817,8 @@ def run(cfg_json, source_path, emit_fn):
                 if res0[2].get("unreach", 0) <= 0:
                     continue
                 try:
-                    st2, r2 = m.repair_connections(m.clone(res0[2]["state"]), res0, rngf, moves=True)
+                    st2, r2 = m.repair_connections(m.clone(res0[2]["state"]), res0, rngf, moves=True,
+                                                   **({} if cleanup_s else dict(deadline=deadline2)))
                 except Exception:
                     continue
                 if r2 is not res0 and r2 and r2[0] != res0[0]:

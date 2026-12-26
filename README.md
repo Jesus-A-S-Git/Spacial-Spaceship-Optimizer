@@ -178,8 +178,22 @@ optimizer learned:
   20% of each round (at least 4 s, at most 30 s; it was 12%, at most 20 s).
 * **Connect every combat room** (*Armor, lifts and vents*, on by default; optimizer `CONNECT_ALL`, section 14): after
   each search the optimizer adds the vent or lift, or makes the small move of a cut-off room, that reconnects the
-  most cut-off combat rooms; when none helps, it closes a short gap in a floor row by sliding rooms sideways. This
-  repeats until all are reachable (if the hull, vent count and lift count allow it).
+  most cut-off combat rooms; when none helps, it closes a short gap in a floor row by sliding rooms sideways, and
+  when that does not help either and at most 3 rooms are cut off, it tries every hand edit on those rooms (move to
+  a free spot, nudge and shove, swap with a room of another size or with any room of the same size) and keeps the
+  best-scoring of the first 40 edits that reconnect the most. This repeats until all are reachable (if the hull, vent count and lift
+  count allow it). A cut-off room in a dead-end corner (no space for a lift or vent there) usually just trades places
+  with a non-combat room on a connected deck: on one benchmark ship this took the score from -1557 to -214.
+  In the final clean-up the reconnect now runs *first* when the layout has cut-off rooms, so the swaps and slides
+  polish the reconnected layout; with the page's short clean-up budget they used to take all the time before the
+  reconnect ran. When the best layout still has cut-off rooms, the best connected
+  layout of the population is cleaned up second, and the best one's first clean-up gets only half of the time, so the
+  connected one always gets its turn (before, the first clean-up used the whole budget on the page). Timed benchmark
+  (16 ships x 40 s, like a page round; seeds 1 and 2): cut-off pairs 38 -> 0, 39 -> 0, 290 -> 79 and 194 -> 0 (top,
+  top+templates); mean score +34, +164, +415, +410; mean armor about the same (-1.5 to +2.0); same run time. The two
+  ships still cut off keep a cut-off layout because it scores higher than every connected one found. Fixed-work benchmark
+  (ships 2, 6, 14, 6 restarts, seeds 1-3): unchanged on the 3 seed-2 runs, mean score 188 -> 218 over the 9 runs
+  (better on 3, worse on 3), armor 208.7 -> 207.7, no cut-off rooms either way.
 
 ## More on the Top 100 page
 
@@ -200,6 +214,13 @@ optimizer learned:
   and Interdictor Gates in 38-44% of cases. Rooms off the path usually carry more armor (49 of 60 room types): players
   seal them in. Either players accept these rooms off the crew path, or the model misses a way crew get there; the
   optimizer still connects every combat room by default.
+* **Layout structure** (Room placement tab): how top layouts are built up in decks. A typical hull column holds 4
+  rooms stacked, one every 2.6 hull rows; 94% of rooms are 2 tiles high; between one deck and the next there is a
+  single row (99% of it armor) in 47% of cases and none in 46%. 71% of armor tiles are belts between decks (a room
+  above and below), 16% sit on the hull edge, 9% between rooms side by side; 85% touch two or more rooms. Ships run 2
+  lift columns (middle half 1-3), a lift spans 55% of the hull height where it stands and serves 4 floors; 66 of 99
+  ships use Service Vents (27% link two rooms on their floor row, 40% sit on the hull edge). Hulls are full: 77% rooms,
+  19% armor, 4% lifts, almost nothing empty. The top 10 differ little from the rest (a few more lifts and vents).
 
 ## Builds (Top 100 page)
 

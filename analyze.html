@@ -124,7 +124,7 @@
     </section>
     </div>
     <div class="tabpane" data-tab="placement" hidden>
-      <p class="tabintro">Where top ships put their rooms: rooms per ship, anti-teleport gates, hull edge, neighbours, armor and lifts. The optimizer learns these patterns.</p>
+      <p class="tabintro">Where top ships put their rooms: rooms per ship, anti-teleport gates, hull edge, neighbours, armor and lifts, and how layouts are built up in decks. The optimizer learns these patterns.</p>
     <section class="panel" id="secRooms" hidden>
       <h2>Rooms per ship</h2>
       <p class="muted">Median number of rooms of each type in a top-100 ship (bar), with the middle half of ships (line).</p>
@@ -180,6 +180,27 @@
       <h2>Armor and lifts</h2>
       <div id="armorBars" class="hbars"></div>
       <div id="armorNotes" class="muted"></div>
+    </section>
+    <section class="panel" id="secStruct" hidden>
+      <h2>Layout structure</h2>
+      <p class="muted">How the top ships are built up, measured on the real layouts. A <i>deck</i> is a room's floor
+        (its bottom row) on a hull column: the decks of a column are the rooms stacked on it. An armor <i>belt</i> is an
+        armor tile with a room directly above and below, a <i>column</i> one with a room left and right. Medians over the
+        ships, with the middle half of ships (per lift for the lift rows).</p>
+      <div id="structTake" class="takeaways"></div>
+      <h3>Per ship</h3>
+      <div class="tablewrap free"><table id="structTable"></table></div>
+      <h3>Where armor goes</h3>
+      <p class="muted">All armor tiles of the top 100 together.</p>
+      <div id="structArmor" class="hbars"></div>
+      <h3>How the hull is used</h3>
+      <div id="structUse" class="hbars"></div>
+      <h3>Floors one lift serves</h3>
+      <p class="muted">Floor rows with a room beside the lift (left or right) on that row: where crew step on and off.</p>
+      <div id="structLifts" class="hbars"></div>
+      <h3>Where vents sit</h3>
+      <p class="muted">All Service Vents of the top 100 together. On the hull edge = touching the outside of the hull.</p>
+      <div id="structVents" class="hbars"></div>
     </section>
     </div>
     <div class="tabpane" data-tab="optimizer" hidden>

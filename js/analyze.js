@@ -74,6 +74,7 @@ function hbars(box, rows, max, unit, valText) {
     const single = q == null;
     const [lo, med, hi] = single ? [v, v, v] : q;
     const title = single ? `${label}: ${valText ? valText(med) : fmt(med) + (unit || "")}`
+      : valText ? `${label}: median ${valText(med)}, middle half ${valText(lo)}-${valText(hi)}`
       : `${label}: median ${fmt(med)}${unit || ""}, middle half ${fmt(lo)}-${fmt(hi)}`;
     const track = el("div", { class: "track", title },
       el("div", { class: "fill", style: `width:${w(med)}%` }),
@@ -569,6 +570,75 @@ function crewSection(a) {
   return true;
 }
 
+// ---------------------------------------------------------------- layout structure (decks, armor belts, lifts, vents)
+// [key, label, kind ("n" number / "%" share), source ("lift" per lift; left out = per ship)]
+const STRUCT_ROWS = [
+  ["decks", "Decks stacked on a hull column", "n"],
+  ["decks_max", "Most decks on one column", "n"],
+  ["rows_per_deck", "Hull rows per deck", "n"],
+  ["floor_rows", "Different floor rows in the ship", "n"],
+  ["h2", "Rooms 2 tiles high", "%"],
+  ["same_floor", "Side-by-side rooms on the same floor row", "%"],
+  ["armor_belt", "Armor in belts between decks", "%"],
+  ["armor_edge", "Armor on the hull edge", "%"],
+  ["armor_column", "Armor between rooms side by side", "%"],
+  ["armor_2plus", "Armor touching 2+ rooms", "%"],
+  ["lift_cols", "Lift columns", "n"],
+  ["lift_len", "Lift length, share of the hull height at its column (per lift)", "%", "lift"],
+  ["lift_floors", "Floors one lift serves (per lift)", "n", "lift"],
+  ["lift_gap", "Gap between lift columns, share of hull width", "%", "lift"],
+  ["lift_pos", "Lift position across the hull (0% = left end)", "%", "lift"],
+  ["vents", "Service vents", "n"],
+  ["use_empty", "Hull tiles left empty", "%"],
+];
+function structSection(a) {
+  const s = a.structure;
+  if (!s || !s.per_ship) return false;
+  const ps = s.per_ship, q = (k) => ps[k] || [0, 0, 0];
+  const share = (o, k) => (o && o[k]) || 0;
+  const t10 = s.top10 || {};
+  const diffs = Object.entries(t10).filter(([, v]) => v.top != null && v.rest != null && Math.abs(v.top - v.rest) > 0.15 * Math.max(Math.abs(v.rest), 0.05));
+  const lab = (k) => (STRUCT_ROWS.find((r) => r[0] === k) || [k, k])[1].toLowerCase();
+  const val = (k, v) => ((STRUCT_ROWS.find((r) => r[0] === k) || [])[2] === "%" ? pct(v) : fmt(v, 1));
+  const gap1 = share(s.gap, "1"), gap0 = share(s.gap, "0");
+  const take = [
+    `Decks: a typical hull column holds ${fmt(q("decks")[1], 1)} rooms stacked (middle half ${fmt(q("decks")[0], 1)}-${fmt(q("decks")[2], 1)}), one every ${fmt(q("rows_per_deck")[1], 1)} hull rows. ${pct(share(s.heights, "2"))} of rooms are 2 tiles high. Between one deck and the next there is a single row (${pct(share(s.gap_fill, "armor"))} of it armor) in ${pct(gap1)} of cases; in ${pct(gap0)} the rooms sit directly on each other.`,
+    `${pct(q("same_floor")[1])} of rooms side by side stand on the same floor row (median ship), so crew walk straight across; the rest are offset by a row or more.`,
+    `Armor: ${pct(share(s.armor, "belt"))} of armor tiles are belts between decks, ${pct(share(s.armor, "edge"))} sit on the hull edge, ${pct(share(s.armor, "column"))} between rooms side by side. ${pct(share(s.armor_touch, "2+"))} touch two or more rooms; armor touching no room is almost never used (${pct(share(s.armor_touch, "0"))}).`,
+    `Lifts: ${fmt(q("lift_cols")[1], 0)} lift columns per ship (middle half ${fmt(q("lift_cols")[0], 0)}-${fmt(q("lift_cols")[2], 0)}). A lift runs ${pct(s.lift_len[1])} of the hull height where it stands and serves ${fmt(s.lift_floors[1], 0)} floors (median); neighbouring lift columns are ${pct(s.lift_gap[1])} of the hull width apart, and ${pct(s.lift_middle)} of lift columns stand in the middle third of the hull.`,
+    `Vents: ${s.ships_with_vents} of ${s.ships} ships use them (median ${fmt(q("vents")[1], 0)} per ship). ${pct(share(s.vent_at, "between rooms"))} link two rooms on their shared floor row, ${pct(share(s.vent_at, "hull edge"))} sit on the hull edge, ${pct(s.vent_run)} touch another vent. The hull is full: median ${pct(q("use_rooms")[1])} rooms, ${pct(q("use_armor")[1])} armor, ${pct(q("use_lifts")[1])} lifts, ${pct(q("use_empty")[1])} empty.`,
+    t10 && Object.keys(t10).length ? (diffs.length
+      ? `Top 10 against ranks 11-100 (averages): ${diffs.map(([k, v]) => `${lab(k)} ${val(k, v.top)} vs ${val(k, v.rest)}`).join("; ")}. The other measures differ little: this structure is shared by the whole top 100.`
+      : "The top 10 and ranks 11-100 differ little on these measures: this structure is shared by the whole top 100.") : null,
+  ].filter(Boolean);
+  $("structTake").replaceChildren(el("ul", {}, ...take.map((x) => el("li", { text: x }))));
+  const showTop = Object.keys(t10).length > 0;
+  const t = $("structTable");
+  t.replaceChildren(el("tr", {}, el("th", { text: "Measure" }), el("th", { class: "num", text: "Median" }), el("th", { class: "num", text: "Middle half" }),
+    ...(showTop ? [el("th", { class: "num", text: "Top 10 (avg)" }), el("th", { class: "num", text: "Ranks 11-100 (avg)" })] : [])));
+  STRUCT_ROWS.forEach(([k, label, kind, src]) => {
+    const v = src === "lift" ? s[k] : ps[k];
+    if (!v) return;
+    const f = (x) => (kind === "%" ? pct(x) : fmt(x, 1));
+    const c = t10[k];
+    t.append(el("tr", {}, el("td", { text: label }), el("td", { class: "num", text: f(v[1]) }), el("td", { class: "num", text: `${f(v[0])}-${f(v[2])}` }),
+      ...(showTop ? [el("td", { class: "num", text: c ? f(c.top) : "" }), el("td", { class: "num", text: c ? f(c.rest) : "" })] : [])));
+  });
+  const ARMOR = { belt: "Belt between decks", edge: "Hull edge", column: "Column between rooms", other: "Elsewhere" };
+  const ar = Object.entries(ARMOR).map(([k, label]) => ({ label, v: share(s.armor, k) }));
+  hbars($("structArmor"), ar, 1, "", pct);
+  const USE = { rooms: "Rooms", armor: "Armor", lifts: "Lifts", vents: "Service vents", empty: "Empty" };
+  const ur = Object.entries(USE).filter(([k]) => ps["use_" + k]).map(([k, label]) => ({ label, q: ps["use_" + k] }));
+  hbars($("structUse"), ur, 1, "", pct);
+  const lc = s.lift_floor_counts || {}, nl = Object.values(lc).reduce((x, y) => x + y, 0) || 1;
+  const lr = Object.entries(lc).map(([k, n]) => ({ label: (k === "6" ? "6 or more" : k) + (k === "1" ? " floor" : " floors"), v: n / nl }));
+  hbars($("structLifts"), lr, Math.max(0.01, ...lr.map((r) => r.v)), "", pct);
+  const VENT = { "between rooms": "Linking two rooms", "hull edge": "On the hull edge", "in a belt": "In a belt between decks", "next to a lift": "Next to a lift", other: "Elsewhere" };
+  const vr = Object.entries(VENT).filter(([k]) => k in (s.vent_at || {})).map(([k, label]) => ({ label, v: s.vent_at[k] }));
+  hbars($("structVents"), vr, Math.max(0.01, ...vr.map((r) => r.v)), "", pct);
+  return true;
+}
+
 // ---------------------------------------------------------------- start
 Promise.all([Top100.load(), Hulls.load(false).catch(() => null)]).then(() => {
   const a = Top100.analysis, lays = Top100.layouts;
@@ -592,6 +662,7 @@ Promise.all([Top100.load(), Hulls.load(false).catch(() => null)]).then(() => {
   if (gatesSection(a)) show("secGates");
   if (crewSection(a)) show("secCrew");
   armor(a); show("secArmor");
+  if (structSection(a)) show("secStruct");
   benchmark(a); show("secCalib");
   setupTabs();
 }).catch((e) => {
