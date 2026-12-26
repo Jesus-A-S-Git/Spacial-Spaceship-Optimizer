@@ -392,8 +392,142 @@ def deck_state(m, rng, period, offset, nlifts):
     return None
 
 
-def deck_states(m, rng, want=4, tries=18):
+def belt_deck_state(m, rng, nbelts, nlifts):
+    """A starting layout built like top ships, with every deck reachable: the hull's rows are cut into 2-high decks
+    with `nbelts` single armor rows ("belts") between the middle decks (top ships leave one row between two decks
+    about half the time and none the other half, and almost all of that row is armor), lift columns are chosen
+    where they reach the most decks, and the rooms of each deck are packed side by side starting at a lift, so
+    crew walk along the deck floor from the lift to every room (a gap in a floor row would cut the rooms beyond
+    it off). Combat rooms go on the middle decks (armor in a belt then touches a combat room above and below),
+    non-combat rooms on the outer ones. None when the rooms do not all fit."""
+    H, W = m.H, m.W
+    rows = [y for y in range(H) if any(m.free_tile(x, y) for x in range(W))]
+    if not rows:
+        return None
+    top, bot = rows[0], rows[-1]
+    n = bot - top + 1
+    ndeck = (n - nbelts) // 2
+    if ndeck < 2 or nbelts > ndeck - 1 or nbelts < 0:
+        return None
+    spare = n - nbelts - 2 * ndeck
+    gaps = set(sorted(range(ndeck - 1), key=lambda i: abs(i - (ndeck - 2) / 2) + rng.random() * 0.6)[:nbelts])
+    y = top + (spare if rng.random() < 0.5 else 0)
+    floors, belts = [], set()
+    for i in range(ndeck):
+        floors.append(y + 1)
+        if i in gaps:
+            belts.add(y + 2)
+        y += 2 + (1 if i in gaps else 0)
+    mid = (top + bot) / 2
+    pos = [None] * m.NR
+    occ = set()
+
+    def put(r, x, yy):
+        pos[r] = (x, yy)
+        occ.update((xx, y2) for y2 in range(yy, yy + m.ROOMS[r][3]) for xx in range(x, x + m.ROOMS[r][2]))
+    if getattr(m, "RES_TILES", None) and hasattr(m, "on_resource"):
+        for r in sorted(m.RES_IDX, key=lambda r: -m.ROOMS[r][2] * m.ROOMS[r][3]):
+            w, h = m.ROOMS[r][2], m.ROOMS[r][3]
+            spots = [(_res_tiles(m, x, y, w, h), -y, -x) for y in range(H - h + 1) for x in range(W - w + 1)
+                     if m.rect_ok(x, y, w, h, r) and not any((xx, yy) in occ for yy in range(y, y + h) for xx in range(x, x + w))]
+            spots = [c for c in spots if c[0] > 0]
+            if spots:
+                c = max(spots)
+                put(r, -c[2], -c[1])
+    # lift columns: near evenly spaced targets, where one straight run of free tiles reaches the most decks
+    free = lambda x, yy: m.free_tile(x, yy) and (x, yy) not in occ
+    xs = [x for x in range(W) if any(m.free_tile(x, yy) for yy in range(H))]
+    lifts = []
+    for k in range(nlifts):
+        target = xs[0] + (k + 1) * (xs[-1] - xs[0]) / (nlifts + 1) + rng.uniform(-3, 3)
+        top_c = None
+        for x in xs:
+            if any(abs(x - lx) <= 2 for lx, _, _ in lifts):
+                continue
+            y0 = None
+            for yy in range(top, bot + 2):
+                if yy <= bot and free(x, yy):
+                    y0 = yy if y0 is None else y0
+                    continue
+                if y0 is not None:
+                    served = [f for f in floors if y0 <= f < yy and (free(x - 1, f) or free(x + 1, f))]
+                    if len(served) >= 2:
+                        key = (len(served), -abs(x - target))
+                        if top_c is None or key > top_c[0]:
+                            top_c = (key, (x, served[0] - 1 if served[0] - 1 >= y0 else served[0], served[-1]))
+                y0 = None
+        if top_c is None:
+            continue
+        x, a, b = top_c[1]
+        lifts.append((x, a, b))
+        occ.update((x, yy) for yy in range(a, b + 1))
+    if len(lifts) < max(1, m.MIN_LIFTS):
+        return None
+    lcols = {(x, yy) for x, a, b in lifts for yy in range(a, b + 1)}
+    # rooms one by one, each beside the walkway (a lift, or the floor of a room already on that deck) on a deck
+    # floor, so every deck floor is one walkway from a lift; tall rooms first (a 3-high room on a deck takes the
+    # belt row above it), then combat rooms nearest the middle decks, non-combat rooms on the outer ones
+    pri = {r: 0 if r in m.PRIORITY_SET else (1 if r < m.NC else 2) for r in range(m.NR)}
+    walkway = set(lcols)
+    fset = set(floors)
+    todo = [r for r in range(m.NR) if pos[r] is None]
+    todo.sort(key=lambda r: (m.ROOMS[r][3] == 2, pri[r], -m.ROOMS[r][2] * m.ROOMS[r][3] + rng.random() * 1.5))
+    for r in todo:
+        w, h = m.ROOMS[r][2], m.ROOMS[r][3]
+        best = None
+        for f in range(top + h - 1, bot + 1):
+            yy = f - h + 1
+            on_deck = f in fset
+            for x in range(W - w + 1):
+                beside = (x - 1, f) in walkway or (x + w, f) in walkway
+                if best is not None and best[0] < (0 if beside else 1, 0 if on_deck else 1):
+                    continue
+                if not m.rect_ok(x, yy, w, h, r) or any((xx, y2) in occ for y2 in range(yy, yy + h) for xx in range(x, x + w)):
+                    continue
+                # beside the walkway first (stays connected), then on a deck floor (keeps the belts free)
+                # combat rooms where a belt runs above and below them (priority rooms first), non-combat rooms
+                # where none does
+                nb_ = (yy - 1 in belts) + (f + 1 in belts)
+                key = (0 if beside else 1, 0 if on_deck else 1,
+                       (-nb_ if pri[r] < 2 else nb_) * 4 + abs(f - mid) * (1 if pri[r] < 2 else -1) + rng.random() * 0.8)
+                if best is None or key < best[0]:
+                    best = (key, x, yy)
+        if best is not None:
+            put(r, best[1], best[2])
+            walkway.update((xx, best[2] + h - 1) for xx in range(best[1], best[1] + w))
+    if any(p is None for p in pos):
+        return None                  # the rooms do not all fit this deck structure (fewer belts may)
+    st = m.trim_lifts(dict(pos=pos, lifts=lifts[: m.MAX_LIFTS], vents=[]))
+    return st if st and m.occupancy(st) is not None else None
+
+
+def belt_deck_states(m, rng, want=4, tries=16):
+    """Deck-structured starts (belt_deck_state) with a number of belts that suits the armor count: about as many
+    belt rows as the armor fills, one more or one less."""
+    rows = [y for y in range(m.H) if any(m.free_tile(x, y) for x in range(m.W))]
+    if not rows:
+        return []
+    n = rows[-1] - rows[0] + 1
+    width = len(m.ALL_TILES) / max(1, n)
+    nb0 = max(1, int(round(m.ARMOR_COUNT / max(1.0, 0.8 * width))))
     out = []
+    nbs = [v for v in (nb0, nb0 - 1, nb0 + 1, nb0 - 2, nb0 + 2, nb0 - 3) if v >= 1]   # (no belt at all: armor only on the edges)
+    for i in range(tries):
+        if len(out) >= want:
+            break
+        nb = nbs[(i // 2) % len(nbs)] if not out else nbs[i % 3]
+        nl = max(m.MIN_LIFTS, min(m.MAX_LIFTS, 2 if i % 3 != 2 else 1))
+        try:
+            st = belt_deck_state(m, rng, nb, nl)
+        except Exception:
+            st = None
+        if st:
+            out.append(st)
+    return out
+
+
+def deck_states(m, rng, want=4, tries=18):
+    out = belt_deck_states(m, rng, want)
     for i in range(tries):
         if len(out) >= want:
             break

@@ -125,6 +125,24 @@ optimizer learned:
   on the middle decks, non-combat rooms outside, lifts reserved first. On 16 top-100 hulls this gave every combat
   room a connection and raised armor value from 146 to 169 from scratch; together with top-player layouts on the
   same hull it reaches 191 against the real ships' 182.
+  Those starts had most combat rooms cut off (10 to 35 of about 42 on 8 benchmark hulls, scores -7000 to -23000),
+  because rooms were packed from the left edge and the rest went anywhere, so a gap or a stray room broke the deck floor
+  between the lift and the rooms beyond it. The search starts now come first from **belt decks**
+  (`web_driver.belt_deck_state`): the hull's rows are cut into 2-high decks with about as many single armor rows
+  ("belts") between the middle decks as the armor count fills (top ships: one row between two decks 47% of the time,
+  none 46%; 71% of their armor in such belts); lift columns go where one straight lift reaches the most decks; every
+  room is put beside the walkway (a lift or the floor of a room already on that deck), tall rooms first, combat rooms
+  where a belt runs above and below them, non-combat rooms where none does. These starts have no room cut off by
+  construction; a structure the rooms do not all fit is dropped (the old starts fill up the four). The search also has
+  a **deck move** (`apply_op` move 11, "deck"): slide a deck, or the stretch of it between two lifts, one row up or down
+  (`shift_band`), opening or closing a belt, sometimes taking the lifts along. Timed benchmark (16 ships x 40 s,
+  seeds 1-3, 48 runs per config; the limit counted in CPU seconds of each process, `time.time` replaced by
+  `time.process_time`, because another job shared the machine): `top` mean score -811 -> -626 (better on 25, worse on
+  23), mean armor value 177.5 -> 186.3 (median 177 -> 192), cut-off pairs 190 -> 41; `top+templates` -545 -> -525
+  (better on 22, worse on 26; +299, -37 and -203 by seed), armor 183.3 -> 189.2, cut-off pairs 115 -> 38 (one ship
+  in one run each way). Without the deck move (belt decks only, seed 1) the gain was +57 / +177 instead of +221 / +299.
+  Fixed-work benchmark (8 ships, 6 restarts, seeds 1-3): mean score -230 -> +37 (better on 15 of 24), armor value
+  190.2 -> 197.1, no combat room cut off either way.
 * **Top-player style** (*Scoring weights > Style*, the default): armor-first weights. `tools/benchmark_top.py`
   gives the optimizer the same hull, rooms and armor count as real top-100 ships and compares its best layout
   with theirs; the original weights value crew reaching every room so much that layouts end up with about

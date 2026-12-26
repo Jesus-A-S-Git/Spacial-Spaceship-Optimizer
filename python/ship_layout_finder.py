@@ -1636,8 +1636,8 @@ def vent_gap_spots(s):
 
 
 OP_NAMES = ["nudge", "snap", "relocate", "swap", "slide", "reorder",
-            "lift_move", "lift_snap", "lift_fit", "lift_addrem", "vent"]
-OP_WEIGHTS = [0.13, 0.19, 0.05, 0.10, 0.10, 0.08, 0.08, 0.05, 0.08, 0.06, 0.08]   # starting odds, then adapted
+            "lift_move", "lift_snap", "lift_fit", "lift_addrem", "vent", "deck"]
+OP_WEIGHTS = [0.13, 0.19, 0.05, 0.10, 0.10, 0.08, 0.08, 0.05, 0.08, 0.06, 0.08, 0.06]   # starting odds, then adapted
 NOPS = len(OP_NAMES)
 ROOM_OPS = (0, 1, 2, 3, 4, 5)            # moves that only touch rooms (used in the combat-only phase)
 ROOM_ALL = list(range(NR))
@@ -1786,6 +1786,24 @@ def apply_op(st, rng, op, combat_only=False, node=None):
             s["lifts"].append(cand)
         else:
             s["lifts"].pop(rng.randrange(n))
+    elif op == 11:                    # slide a deck one row: open or close an armor belt between two decks
+        r = nr if nr is not None else rng.choice(pool)
+        x, y = pos[r]
+        d = rng.choice((1, -1))
+        at = y if d > 0 else y + ROOMS[r][3] - 1
+        lo = hi = None
+        if rng.random() < 0.5:        # only the stretch between the lifts on either side of the room
+            cols = sorted({lx for lx, _, _ in s["lifts"]})
+            lo = max([c + 1 for c in cols if c < x], default=0)
+            hi = min([c - 1 for c in cols if c > x], default=W - 1)
+        cand = shift_band(s, 1, at, d, lo, hi)
+        if cand["pos"] == pos:
+            return st
+        s = dict(pos=list(cand["pos"]), lifts=list(s["lifts"]), vents=list(s["vents"]))
+        if rng.random() < 0.5:        # take the lifts along into the moved deck
+            ext = stretch_lifts(s, d)
+            if ext is not None:
+                s = dict(pos=s["pos"], lifts=list(ext["lifts"]), vents=s["vents"])
     else:                             # vents: add / move / remove
         if VENT_COUNT <= 0:
             return st
@@ -2584,7 +2602,7 @@ GNN_F = 20                       # features per node
 GNN_D = 48                       # hidden width
 GNN_L = 3                        # message-passing layers
 NN = NR + MAX_LIFTS              # node slots: every room, then every possible lift
-NEEDS_NODE = [True] * 9 + [False, False]          # moves 0-8 act on one room/lift; add/remove lift, vent do not
+NEEDS_NODE = [True] * 9 + [False, False, False]          # moves 0-8 act on one room/lift; add/remove lift, vent do not
 REWARD_SCALE = 20.0              # a 20-point score change = reward 1.0
 NOOP_REWARD = -0.05              # wasted proposal (no legal change)
 BAD_REWARD = -0.3                # proposal that produced an illegal layout
