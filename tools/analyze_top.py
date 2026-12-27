@@ -968,6 +968,261 @@ def legal_vents(m, state, vents):
     return keep
 
 
+# ------------------------------------------------------------------ engine vs top 100 (where the optimizer's layouts differ)
+# score terms of the optimizer's finalize(): (label, [(weight, info key or callable, sign)]); "other" = whatever is left
+SCORE_TERMS = [
+    ("armor value", [("W_ARMOR", "arm_sum", 1)]),
+    ("rooms without armor", [("W_UNARMORED", "unarmored_rooms", -1), ("W_PRIORITY_UNARMORED", "unarmored_priority", -1)]),
+    ("armor outside the room's range", [("W_ARMOR_UNDER", "range_under", -1), ("W_ARMOR_OVER", "range_over", -1)]),
+    ("armor touching no combat room", [("W_FLOAT", "floating", -1)]),
+    ("cut-off combat room pairs", [("W_DISC", "unreach", -1)]),
+    ("combat-room travel", [("W_TRAVEL", "avg", -1)]),
+    ("worst trip (reach)", [("W_REACH", "reach_avg", -1), ("W_REACH_MAX", "reach_max", -1)]),
+    ("detours", [("W_DETOUR", "detour_avg", -1), ("W_DETOUR_MAX", "detour_max", -1)]),
+    ("corridor tiles", [("W_GAP", "corridor", -1)]),
+    ("lift count", [("W_LIFT_COUNT", lambda i, s: len(s["lifts"]), -1)]),
+    ("lift placement", [("W_LIFT", "lift_pen", -1), ("W_LTOUCH", "lift_touch_bad", -1), ("W_LIFT_BALANCE", "lift_balance_pen", -1)]),
+    ("useless vents", [("W_VENT", "vent_pen", -1)]),
+    ("empty tiles and runs", [("W_EMPTY", "empty_unused", -1), ("W_POCKET", "pockets", -1), ("W_RUN", "long_extra", -1), ("W_ISO", "iso", -1)]),
+    ("corners", [("W_CORNER", lambda i, s: 0.5 * (i["cmax"] + i["cavg"]), -1)]),
+    ("priority spread", [("W_SPREAD", "spread", 1)]),
+    ("centre", [("W_CENTER", "center_dist", -1)]),
+    ("resource rooms off r tiles", [("W_RES_OFF", "res_off", -1)]),
+    ("learned room patterns", [("W_PATTERN", "pattern", 1), ("W_BOOST", "boosted", 1), ("W_GATE", "gate", 1)]),
+    ("top-50 habits (shell, grouped rooms, lift density)", [
+        ("W_SHELL", lambda i, s: i["shell"] if i["unreach"] == 0 else 0.0, 1),
+        ("W_NC_CLUSTER", lambda i, s: i["nc_alone"] if i["unreach"] == 0 else 0.0, -1),
+        ("W_LIFT_DENSITY", lambda i, s: i["lift_density_pen"] if i["unreach"] == 0 else 0.0, -1)]),
+]
+
+
+def score_terms(m, state):
+    """The optimizer's score of a layout, split into the terms of finalize() (final=False, as the search sees it).
+    Returns (score, {term: points}, info); 'other' holds whatever the split does not cover (should stay ~0)."""
+    res = m.finalize(state)
+    if not res:
+        return None
+    score, _, info = res
+    terms = {}
+    for label, parts in SCORE_TERMS:
+        v = 0.0
+        for w, key, sign in parts:
+            f = key(info, state) if callable(key) else info.get(key, 0.0) or 0.0
+            v += sign * float(getattr(m, w, 0.0)) * f
+        terms[label] = v
+    terms["other"] = score - sum(terms.values())
+    return score, terms, info
+
+
+def layout_from_state(ship, rooms, state, armor):
+    """An optimizer layout as a compact top layout (same fields as data/top_layouts.json), so every analysis that
+    takes a Ship (and the page's drawShip) works on it unchanged. `rooms` = the rooms in the optimizer's order."""
+    L = ship.lay
+    out = [[int(x), int(y), q["w"], q["h"], q["type"], q["short"], q["name"]] for q, (x, y) in zip(rooms, state["pos"])]
+    out += [[int(x), int(y), 1, 1, "Armor", "", "Armor"] for x, y in sorted(armor)]
+    out += [[int(x), int(y), 1, 1, "Lift", "", "Lift"] for x, a, b in state["lifts"] for y in range(a, b + 1)]
+    out += [[int(x), int(y), 1, 1, "Corridor", "", "Service Vent"] for x, y in state["vents"]]
+    return {k: L.get(k) for k in ("rank", "name", "trophies", "alliance", "ship_id", "ship_name", "ship_level")} | {"rooms": out}
+
+
+def layout_measures(s, patterns):
+    """Per-layout measures of one ship, taken from the page's own analyses run on this ship alone:
+    layout_structure (decks, armor belts, lifts, vents, hull use), crew_access (rooms off the crew path, travel),
+    analyse (hull edge, armor per room kind), gate_analysis (gates). {measure: value}, None where not defined."""
+    out = {}
+    st = layout_structure([s])
+    if st:
+        for k, v in st["per_ship"].items():
+            out[k] = v[1] if v else None
+        for k in ("0", "1", "2+"):
+            out["gap_" + k] = st["gap"].get(k, 0.0) if st["gap"] else None
+        out["gap_fill_armor"] = st["gap_fill"].get("armor", 0.0) if st["gap_fill"] else None
+        for k in ("lift_len", "lift_floors", "lift_gap"):
+            out[k] = st[k][1] if st.get(k) and st["lifts"] and (k != "lift_gap" or out.get("lift_cols", 0) >= 2) else None
+        out["lift_middle"] = st["lift_middle"] if st["lifts"] else None
+        nv = st["vent_total"]
+        for k in ("between rooms", "hull edge", "in a belt", "next to a lift"):
+            out["vent_" + k] = st["vent_at"].get(k, 0.0) if nv else None
+    ca = crew_access([s], patterns, min_rooms=1)
+    if ca:
+        out["cut"] = ca["median_cut"]
+        tot = sum(v["rooms"] for v in ca["by_cat"].values())
+        out["cut_share"] = ca["median_cut"] / tot if tot else None
+        out["travel"], out["worst_trip"], out["detour"] = ca["travel"], ca["worst_trip"], ca["detour"]
+        out["_cut"] = next(iter(ca["per_ship"].values()), [])    # rooms off the path (x, y), for the page
+    an = analyse([s])
+    by_kind = defaultdict(list)
+    for c, q in an["armor_touch"].items():
+        by_kind[CAT_KIND.get(c, "combat")].append(q[1])
+    for k in ("priority", "combat"):
+        out["armor_touch_" + k] = statistics.mean(by_kind[k]) if by_kind[k] else None
+    edge = defaultdict(lambda: [0, 0])                    # edge share per kind (outline tiles on the hull edge)
+    for r in s.rooms:
+        ring = ring_of(r["x"], r["y"], r["w"], r["h"])
+        e = edge[r["kind"]]
+        e[0] += sum(1 for t in ring if t not in s.inside)
+        e[1] += len(ring)
+    for k in KIND_ORDER:
+        out["edge_" + k] = edge[k][0] / edge[k][1] if edge[k][1] else None
+    # neighbours: rooms touching a room of the same kind / a reactor next to a combat room
+    occ = s.occupancy()
+    same = tot = 0
+    for i, r in enumerate(s.rooms):
+        nb = {occ[t] for t in ring_of(r["x"], r["y"], r["w"], r["h"]) if t in occ and occ[t] != i}
+        tot += 1
+        same += any(s.rooms[o]["kind"] == r["kind"] for o in nb)
+    out["nb_same_kind"] = same / tot if tot else None
+    g = gate_analysis([s])
+    for k in ("interdictor", "security"):
+        t = g["types"].get(k)
+        out[f"gate_{k}_armor"] = t["armor"] if t else None
+        out[f"gate_{k}_lift"] = t["lift"] if t else None
+    return out
+
+
+# (key, label, kind "n"/"%", group) of the measures the Engine vs top 100 section compares
+EVT_MEASURES = [
+    ("decks", "Decks stacked on a hull column", "n", "decks"), ("decks_max", "Most decks on one column", "n", "decks"),
+    ("rows_per_deck", "Hull rows per deck", "n", "decks"), ("floor_rows", "Different floor rows", "n", "decks"),
+    ("same_floor", "Side-by-side rooms on the same floor row", "%", "decks"),
+    ("gap_0", "Deck on deck, no row between", "%", "decks"), ("gap_1", "One row between decks", "%", "decks"),
+    ("gap_2+", "Two or more rows between decks", "%", "decks"), ("gap_fill_armor", "Single row between decks that is armor", "%", "decks"),
+    ("armor_belt", "Armor in belts between decks", "%", "armor"), ("armor_edge", "Armor on the hull edge", "%", "armor"),
+    ("armor_column", "Armor between rooms side by side", "%", "armor"), ("armor_other", "Armor elsewhere", "%", "armor"),
+    ("armor_2plus", "Armor touching 2+ rooms", "%", "armor"),
+    ("armor_touch_priority", "Armor tiles on a reactor or shield room (median per type)", "n", "armor"),
+    ("armor_touch_combat", "Armor tiles on another combat room (median per type)", "n", "armor"),
+    ("lift_cols", "Lift columns", "n", "lifts"), ("lift_segs", "Lift pieces", "n", "lifts"),
+    ("lift_len", "Lift length, share of the hull height", "%", "lifts"), ("lift_floors", "Floors one lift serves", "n", "lifts"),
+    ("lift_gap", "Gap between lift columns, share of hull width", "%", "lifts"), ("lift_middle", "Lift columns in the middle third", "%", "lifts"),
+    ("vents", "Service vents", "n", "vents"), ("vent_between rooms", "Vents linking two rooms", "%", "vents"),
+    ("vent_hull edge", "Vents on the hull edge", "%", "vents"), ("vent_in a belt", "Vents in a belt between decks", "%", "vents"),
+    ("vent_next to a lift", "Vents next to a lift", "%", "vents"),
+    ("edge_priority", "Reactor / shield outline on the hull edge", "%", "edge"), ("edge_combat", "Combat room outline on the hull edge", "%", "edge"),
+    ("edge_noncombat", "Non-combat room outline on the hull edge", "%", "edge"), ("edge_resource", "Resource room outline on the hull edge", "%", "edge"),
+    ("nb_same_kind", "Rooms touching a room of the same kind", "%", "neighbours"),
+    ("cut", "Combat rooms off the crew path", "n", "crew"), ("cut_share", "Share of combat rooms off the crew path", "%", "crew"),
+    ("travel", "Average combat-room trip", "n", "crew"), ("worst_trip", "Worst trip from a room (average)", "n", "crew"),
+    ("detour", "Average detour", "n", "crew"),
+    ("gate_interdictor_armor", "Interdictor Gate outline that is armor", "%", "gates"), ("gate_interdictor_lift", "Interdictor Gate beside a lift", "%", "gates"),
+    ("gate_security_armor", "Security Gate outline that is armor", "%", "gates"), ("gate_security_lift", "Security Gate beside a lift", "%", "gates"),
+    ("use_armor", "Hull tiles: armor", "%", "hull"), ("use_lifts", "Hull tiles: lifts", "%", "hull"),
+    ("use_vents", "Hull tiles: vents", "%", "hull"), ("use_empty", "Hull tiles left empty", "%", "hull"),
+]
+
+
+def engine_vs_top(rows, layouts, ships_by_id, an, site, style, log=print):
+    """Engine vs top 100: for benchmark runs (tools/benchmark_top.py rows: rank, seed, state of the engine's best
+    layout, same hull, rooms, armor and vent count as the player), compare the engine's layouts with the players'
+    on every per-layout measure of this analysis (layout_measures), per room type (hull edge, armor, off the
+    crew path) and room pairs, and score the players' own layouts with the engine's score (`site` settings plus
+    `style` weights, the settings the search ran with): which layouts the engine beats on its own score and by
+    which terms. Returns the 'engine_vs_top' data key, or None."""
+    by_rank = {l["rank"]: l for l in layouts}
+    patterns = an["patterns"]
+    src = os.path.join(ROOT, "python", "ship_layout_finder.py")
+    recs, players, engines = [], [], []
+    for row in sorted(rows, key=lambda r: (r["rank"], r.get("seed", 1))):
+        l = by_rank.get(row["rank"])
+        if not l or l["ship_id"] not in ships_by_id or not row.get("state"):
+            continue
+        hull = ships_by_id[l["ship_id"]]["hull"]
+        ship = Ship(l, hull)
+        settings = dict(site, ARMOR_COUNT=len(ship.armor), VENT_COUNT=len(ship.vents))
+        cfg, rooms = ship_cfg(ship, patterns, settings=dict(settings, **style))
+        cfg["top50_priors"] = an.get("priors")
+        m = web_driver.build_module(cfg, src)
+        real = dict(pos=[(r["x"], r["y"]) for r in rooms], lifts=list(ship.lifts), vents=[])
+        real["vents"] = legal_vents(m, real, ship.vents)
+        st = row["state"]
+        eng = dict(pos=[tuple(p) for p in st["pos"]], lifts=[tuple(x) for x in st["lifts"]], vents=[tuple(v) for v in st["vents"]])
+        rp, ep = score_terms(m, real), score_terms(m, eng)
+        if not rp or not ep:
+            log(f"  engine vs top: #{row['rank']} skipped (layout not legal in the model)")
+            continue
+        elay = layout_from_state(ship, rooms, eng, ep[2]["armor"])
+        es = Ship(elay, hull)
+        players.append(ship)
+        engines.append(es)
+        mp, me = layout_measures(ship, patterns), layout_measures(es, patterns)
+        cut = [mp.pop("_cut", None), me.pop("_cut", None)]
+        recs.append(dict(rank=row["rank"], seed=row.get("seed", 1), ship=l["ship_name"], player=l.get("name"), ship_id=l["ship_id"],
+                         player_score=round(rp[0], 1), engine_score=round(ep[0], 1),
+                         terms={k: round(ep[1][k] - rp[1][k], 1) for k in rp[1]},
+                         player_terms={k: round(v, 1) for k, v in rp[1].items()},
+                         engine_terms={k: round(v, 1) for k, v in ep[1].items()},
+                         cut=cut, player_armor=len(ship.armor), engine_armor_placed=len(es.armor),
+                         player_armor_value=rp[2]["arm_sum"], engine_armor_value=ep[2]["arm_sum"],
+                         measures=dict(player=mp, engine=me), layout=elay))
+        log(f"  engine vs top: #{row['rank']:>3} {l['ship_name'][:26]:26} player {rp[0]:>9.1f} engine {ep[0]:>9.1f}")
+    if not recs:
+        return None
+    r3 = lambda v: [round(x, 3) for x in q3(v)]
+    measures = []
+    for key, label, kind, group in EVT_MEASURES:
+        pairs = [(r["measures"]["player"].get(key), r["measures"]["engine"].get(key)) for r in recs]
+        pairs = [(p, e) for p, e in pairs if p is not None and e is not None]
+        if len(pairs) < 3:
+            continue
+        P, E = [p for p, _ in pairs], [e for _, e in pairs]
+        sd = statistics.pstdev(P + E)
+        floor = 0.03 if kind == "%" else 0.3            # differences below this are noise, whatever the spread
+        d = statistics.mean(E) - statistics.mean(P)
+        size = d / max(sd, floor)
+        measures.append(dict(key=key, label=label, kind=kind, group=group, ships=len(pairs), player=r3(P), engine=r3(E),
+                             player_mean=round(statistics.mean(P), 3), engine_mean=round(statistics.mean(E), 3),
+                             higher=sum(1 for p, e in pairs if e > p + 1e-9), lower=sum(1 for p, e in pairs if e < p - 1e-9),
+                             size=round(size, 2)))
+    measures.sort(key=lambda x: -abs(x["size"]))
+    # per room type, all layouts pooled: hull edge, armor on the outline, off the crew path; room pairs
+    ap, ae = analyse(players), analyse(engines)
+    cp, ce = crew_access(players, patterns, min_rooms=4), crew_access(engines, patterns, min_rooms=4)
+    cats = []
+    for c in sorted(set(ap["edge_share"]) | set(ae["edge_share"])):
+        rooms_n = sum(1 for s in {s.lay["rank"]: s for s in players}.values() for r in s.rooms if r["cat"] == c)   # each ship once
+        if rooms_n < 4:
+            continue
+        cats.append(dict(cat=c, kind=CAT_KIND.get(c), rooms=rooms_n,
+                         edge=[ap["edge_share"].get(c), ae["edge_share"].get(c)],
+                         armor=[ap["armor_touch"].get(c, [None] * 3)[1], ae["armor_touch"].get(c, [None] * 3)[1]],
+                         cut=[(cp["by_cat"].get(c) or {}).get("share") if cp else None, (ce["by_cat"].get(c) or {}).get("share") if ce else None]))
+    def pair_share(a):
+        tot = sum(p["observed"] for p in a["adjacency"]) or 1
+        return {p["a"] + "|" + p["b"]: p["observed"] / tot for p in a["adjacency"]}
+    pp, pe = pair_share(ap), pair_share(ae)
+    pairs = sorted(({"pair": k, "player": round(pp.get(k, 0.0), 4), "engine": round(pe.get(k, 0.0), 4)}
+                    for k in set(pp) | set(pe)), key=lambda x: -abs(x["engine"] - x["player"]))[:14]
+    # score: the players' layouts under the engine's own score
+    diffs = [r["engine_score"] - r["player_score"] for r in recs]
+    term_names = [t for t, _ in SCORE_TERMS] + ["other"]
+    terms = []
+    for t in term_names:
+        v = [r["terms"][t] for r in recs]
+        if max(abs(x) for x in v) < 0.5:
+            continue
+        terms.append(dict(term=t, mean=round(statistics.mean(v), 1), median=round(statistics.median(v), 1),
+                          engine_ahead=sum(1 for x in v if x > 0.5), player_ahead=sum(1 for x in v if x < -0.5),
+                          # runs the engine would still win on its own score without this term
+                          beats_without=sum(1 for r in recs if r["engine_score"] - r["player_score"] - r["terms"][t] > 0),
+                          player=round(statistics.mean(r["player_terms"][t] for r in recs), 1),
+                          engine=round(statistics.mean(r["engine_terms"][t] for r in recs), 1)))
+    terms.sort(key=lambda x: -abs(x["mean"]))
+    beats = sum(1 for d in diffs if d > 0)
+    crew_terms = ("cut-off combat room pairs", "detours", "worst trip (reach)", "combat-room travel")
+    beats_no_crew = sum(1 for r in recs if r["engine_score"] - r["player_score"] - sum(r["terms"][t] for t in crew_terms) > 0)
+    head = [x["key"] for x in measures[:10]]          # the biggest differences, per ship for the page
+    ships = [{k: v for k, v in r.items() if k != "measures"} | {"m": {k: [r["measures"]["player"].get(k), r["measures"]["engine"].get(k)] for k in head}}
+             for r in recs if r["seed"] == min(x["seed"] for x in recs if x["rank"] == r["rank"])]   # one run per ship (size)
+    return dict(updated=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), runs=len(recs), ships_n=len({r["rank"] for r in recs}),
+                style=style, measures=measures, cats=cats, pairs=pairs,
+                score=dict(engine_beats=beats, runs=len(recs), beats_without_crew=beats_no_crew, crew_terms=crew_terms, mean_diff=round(statistics.mean(diffs), 1),
+                           median_diff=round(statistics.median(diffs), 1), diff=r3(diffs),
+                           wins_by=r3([d for d in diffs if d > 0]), losses_by=r3([-d for d in diffs if d <= 0]),
+                           player_score=r3([r["player_score"] for r in recs]), engine_score=r3([r["engine_score"] for r in recs]),
+                           terms=terms),
+                ships=ships)
+
+
 def features(m, state):
     res = m.finalize(state)
     if not res:
@@ -1084,6 +1339,31 @@ def calibrate(ships, patterns, max_ships, perturb, rounds=2, iters=400, polish=1
     }
 
 
+def patch_engine_vs_top(bench_path, out_dir, ships_path):
+    """Add 'engine_vs_top' to out_dir/top_analysis.json from a saved benchmark (rows with the engine's layouts)."""
+    import benchmark_top as B                     # (imports this module; only needed here)
+    with open(bench_path, encoding="utf-8") as f:
+        bench = json.load(f)
+    conf = next((c for c in bench["configs"] if c["name"] == "top"), None) or bench["configs"][0]
+    out = os.path.join(out_dir, "top_analysis.json")
+    with open(out, encoding="utf-8") as f:
+        doc = json.load(f)
+    with open(os.path.join(out_dir, "top_layouts.json"), encoding="utf-8") as f:
+        layouts = json.load(f)["layouts"]
+    with open(ships_path, encoding="utf-8") as f:
+        ships_by_id = {s.get("id"): s for s in json.load(f)["ships"]}
+    m0 = web_driver.build_module(dict(hull=["x" * 12] * 12, rooms=[], settings={"ARMOR_COUNT": 4}), os.path.join(ROOT, "python", "ship_layout_finder.py"))
+    style = dict(m0.TOP_STYLE) if conf.get("style", "top") == "top" else {}
+    res = engine_vs_top(conf["rows"], layouts, ships_by_id, doc, B.SITE, style)
+    if res:
+        res.update(config=conf["name"], seconds=bench.get("seconds"), restarts=bench.get("restarts"), seed=bench.get("seed"))
+        doc["engine_vs_top"] = res
+        with open(out, "w", encoding="utf-8") as f:
+            json.dump(doc, f, ensure_ascii=False, separators=(",", ":"))
+        print(f"engine_vs_top: {res['runs']} runs added to {out}")
+    return res
+
+
 # ------------------------------------------------------------------ main
 def main():
     ap = argparse.ArgumentParser()
@@ -1095,7 +1375,11 @@ def main():
     ap.add_argument("--rounds", type=int, default=2, help="optimise-then-refit rounds")
     ap.add_argument("--iters", type=int, default=400, help="search steps per ship and round")
     ap.add_argument("--perturb", default="1,2,4,8,16,32,1,3,6,12", help="scramble strengths (random moves) for the comparisons")
+    ap.add_argument("--engine-vs-top", metavar="BENCH_JSON", help="only add the Engine vs top 100 comparison to "
+                    "top_analysis.json, from a tools/benchmark_top.py --save file (its 'top' config), and stop")
     a = ap.parse_args()
+    if a.engine_vs_top:
+        return patch_engine_vs_top(a.engine_vs_top, a.out_dir, a.ships)
     src = a.raw or os.path.join(a.out_dir, "top_layouts.json")
     with open(src, encoding="utf-8") as f:
         data = json.load(f)
@@ -1137,12 +1421,13 @@ def main():
         result["calibration"] = calibrate(ships, result["patterns"], a.calibrate, perturb, rounds=a.rounds,
                                           iters=a.iters, polish=max(20, a.iters // 4))
     out = os.path.join(a.out_dir, "top_analysis.json")
-    # keep the benchmark (tools/benchmark_top.py --into) of the same top-100 data when only re-analysing
+    # keep the benchmark and engine vs top 100 (tools/benchmark_top.py --into) of the same top-100 data when only re-analysing
     try:
         with open(out, encoding="utf-8") as f:
             prev = json.load(f)
-        if "benchmark" in prev and prev.get("updated") == updated:
-            result["benchmark"] = prev["benchmark"]
+        for k in ("benchmark", "engine_vs_top"):
+            if k in prev and prev.get("updated") == updated:
+                result[k] = prev[k]
     except (OSError, ValueError):
         pass
     with open(out, "w", encoding="utf-8") as f:

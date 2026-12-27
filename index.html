@@ -48,6 +48,23 @@
             <span>Pick a time and press <i>Start search</i>. The best layout appears here and improves while it runs; copy the coordinates to build it in the game.</span></li>
         </ol>
         <p class="muted">Want ideas first? The <a href="analyze.html">Top 100 analysis</a> shows what the best players build and can open their hulls and builds here.</p>
+        <p class="muted">Already have a layout? <button type="button" id="importBtn2" class="linkbtn">Import it</button> to score it, find better hand edits or search from it.</p>
+      </div>
+
+      <div id="importBox" class="importbox" hidden>
+        <h4>Import a layout</h4>
+        <p class="muted">Paste the text <i>Copy coordinates</i> gives (one room per line, e.g. <code>Small Reactor #1 [Reactor] (3x2) -&gt; 4, 7</code>,
+          lifts as <code>Lift column x=5: y 2-7</code>, vents as <code>Vent (1x1) -&gt; 9, 3</code>), or a layout JSON downloaded from this page.
+          It is checked against the hull and room list in the settings. Armor and bonus rooms are placed by the engine.</p>
+        <textarea id="importText" rows="9" spellcheck="false" aria-label="Layout to import" placeholder="Shield Generator [Shield generator] (3x2) -> 12, 5&#10;Bedroom #1 [Bedroom] (3x2) -> 2, 1&#10;Lift column x=9: y 1-6&#10;Vent (1x1) -> 15, 4"></textarea>
+        <div class="toolbar tight">
+          <button type="button" id="importGo" class="primary small">Check and score</button>
+          <button type="button" id="importFileBtn" class="small" title="A .txt saved with Download coordinates or a .json saved with Download layout">Load file</button>
+          <input type="file" id="importFile" accept=".txt,.json,text/plain,application/json" hidden>
+          <button type="button" id="importCancel" class="small">Close</button>
+          <span id="importMsg" class="muted" role="status"></span>
+        </div>
+        <div id="importOut"></div>
       </div>
 
       <div id="staleNote" class="note warn" hidden></div>
@@ -68,8 +85,18 @@
           <button id="dlTxt">Download coordinates (TXT)</button>
           <button id="dlSvg">Download picture (SVG)</button>
           <button id="dlJson">Download layout (JSON)</button>
+          <button type="button" id="importBtn" title="Paste a layout (e.g. your ship as it is in the game) to score it and improve it">Import a layout</button>
           <span id="copyMsg" class="muted" role="status"></span>
         </div>
+        <div class="toolbar tight editbar">
+          <button type="button" id="editsBtn" class="primary small" title="Try every single hand edit of this layout (move, nudge, swap a room; move a lift or vent) and list the best ones">Find better edits</button>
+          <button type="button" id="searchFromBtn" class="small" title="Start a search (Search tab settings) from this layout alone instead of from scratch; its results replace the Best and Alt tabs">Search from this layout</button>
+          <button type="button" id="cleanFromBtn" class="small" title="No new search: only the final clean-up (every small edit, several in a row, then kick and repolish) on this layout, for one minute; the result replaces the Best and Alt tabs">Clean up this layout (1 min)</button>
+          <button type="button" id="undoEditBtn" class="small" hidden>Undo last edit</button>
+          <button type="button" id="closeMineBtn" class="small" hidden title="Remove this imported / edited layout">Close this tab</button>
+          <span id="editMsg" class="muted" role="status"></span>
+        </div>
+        <div id="editsBox" class="editsbox" hidden></div>
         <h3>Score <span id="scoreVal"></span></h3>
         <div id="layoutWarn" class="note warn" hidden></div>
         <div id="stats" class="stats"></div>
@@ -239,6 +266,7 @@
   <script src="js/gamerooms.js"></script>
   <script src="js/top.js"></script>
   <script src="js/recommend.js"></script>
+  <script src="js/layoutio.js"></script>
   <script src="js/app.js"></script>
 </body>
 </html>

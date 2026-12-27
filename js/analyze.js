@@ -639,6 +639,113 @@ function structSection(a) {
   return true;
 }
 
+// ---------------------------------------------------------------- engine vs top 100 (tools/analyze_top.py engine_vs_top)
+const EVT_GROUPS = { decks: "Decks", armor: "Armor", lifts: "Lifts", vents: "Vents", edge: "Hull edge", neighbours: "Neighbours", crew: "Crew path", gates: "Gates", hull: "Hull use" };
+function engineSection(a) {
+  const e = a.engine_vs_top;
+  if (!e || !e.measures || !e.ships) return false;
+  const sc = e.score, n = e.runs;
+  const val = (kind, v) => (kind === "%" ? pct(v) : fmt(v, 1));
+  const q = (kind, v) => (v ? `${val(kind, v[1])} (${val(kind, v[0])}-${val(kind, v[2])})` : "-");
+  const work = e.restarts ? `${e.restarts} restarts` : `${Math.round(e.seconds || 0)} s of search`;
+  const seeds = Array.isArray(e.seed) ? `seeds ${e.seed.join(", ")}` : `seed ${e.seed}`;
+  $("evtText").replaceChildren(el("p", { text: `${e.ships_n} top-100 ships (even ranks, as in the benchmark above), ${n} runs: the engine got each ship's hull, ` +
+    `rooms, armor count and vent count, the top-player style and ${work} per run (${seeds}; data from ${(e.updated || "").slice(0, 10)}). ` +
+    "Its best layout is compared with the player's on every per-layout measure of this page, and the player's layout is scored with the engine's own score " +
+    "(the engine places the armor on both; on the players' layouts it lands on their own armor tiles almost everywhere, since their hulls are full)." }));
+  const terms = sc.terms || [];
+  const big = terms.filter((t) => t.mean > 0).slice(0, 3);
+  const pl = terms.filter((t) => t.mean < 0).slice(0, 2);
+  const cutTerm = terms.find((t) => t.term.startsWith("cut-off"));
+  const meas = e.measures.filter((m) => Math.abs(m.size) >= 0.5);
+  const dir = (m) => `${m.label.toLowerCase()} ${val(m.kind, m.player[1])} vs ${val(m.kind, m.engine[1])}`;
+  const take = [
+    `On its own score the engine beats ${sc.engine_beats} of ${sc.runs} player layouts (median margin ${fmt(sc.median_diff, 0)} points, middle half ${fmt(sc.diff[0], 0)} to ${fmt(sc.diff[2], 0)}; player layouts score ${fmt(sc.player_score[1], 0)}, the engine's ${fmt(sc.engine_score[1], 0)}, medians). ` +
+      (sc.engine_beats > sc.runs / 2 ? "So the search finds what its score asks for; where the layouts still differ from the players', the score asks for something else than the players build." : "So the search falls short of layouts the score already rates higher."),
+    big.length ? `Where the engine gains: ${big.map((t) => `${t.term} (${signed(t.mean, 0)} on average, ahead on ${t.engine_ahead} run${t.engine_ahead === 1 ? "" : "s"})`).join("; ")}.` : null,
+    cutTerm ? `Without the cut-off term the engine would still win ${cutTerm.beats_without} of ${sc.runs} runs` +
+      (sc.beats_without_crew != null ? `, and ${sc.beats_without_crew} of ${sc.runs} without any crew-path term (cut-off rooms, detours, worst trip, travel)` : "") +
+      ": players leave combat rooms off the crew path and accept long detours, which the score charges heavily, but their layouts lose on other terms too." : null,
+    pl.length ? `Where the players' layouts score better: ${pl.map((t) => `${t.term} (${signed(-t.mean, 0)} for the players on average)`).join("; ")}.` : null,
+    meas.length ? `Biggest layout differences (player vs engine, medians): ${meas.slice(0, 6).map(dir).join("; ")}.` : null,
+  ].filter(Boolean);
+  $("evtTake").replaceChildren(el("ul", {}, ...take.map((t) => el("li", { text: t }))));
+  // score terms
+  const tt = $("evtTerms");
+  tt.replaceChildren(el("tr", {}, el("th", { text: "Score term" }), el("th", { class: "num", text: "Players (avg)" }), el("th", { class: "num", text: "Engine (avg)" }),
+    el("th", { class: "num", text: "Engine minus player" }), el("th", { class: "num", text: "Engine ahead / behind" }), el("th", { class: "num", text: "Engine still ahead without it" })));
+  terms.forEach((t) => tt.append(el("tr", {}, el("td", { text: t.term }), el("td", { class: "num", text: fmt(t.player, 0) }), el("td", { class: "num", text: fmt(t.engine, 0) }),
+    el("td", { class: "num " + (t.mean > 0 ? "pos" : t.mean < 0 ? "neg" : ""), text: signed(t.mean, 0) }), el("td", { class: "num", text: `${t.engine_ahead} / ${t.player_ahead}` }),
+    el("td", { class: "num", text: `${t.beats_without} of ${sc.runs}` }))));
+  tt.append(el("tr", {}, el("td", {}, el("b", { text: "Total score" })), el("td", { class: "num", text: fmt(sc.player_score[1], 0) + " (median)" }),
+    el("td", { class: "num", text: fmt(sc.engine_score[1], 0) + " (median)" }), el("td", { class: "num", text: signed(sc.mean_diff, 0) }),
+    el("td", { class: "num", text: `${sc.engine_beats} / ${sc.runs - sc.engine_beats}` }), el("td")));
+  // measures
+  const gsel = $("evtGroup");
+  const groups = [...new Set(e.measures.map((m) => m.group))];
+  gsel.replaceChildren(el("option", { value: "", text: "All measures" }), ...groups.map((g) => el("option", { value: g, text: EVT_GROUPS[g] || g })));
+  const renderMeasures = () => {
+    const t = $("evtMeasures");
+    t.replaceChildren(el("tr", {}, el("th", { text: "Measure" }), el("th", { class: "num", text: "Players" }), el("th", { class: "num", text: "Engine" }),
+      el("th", { text: "Difference" }), el("th", { class: "num", text: "Engine higher / lower" })));
+    e.measures.filter((m) => !gsel.value || m.group === gsel.value).forEach((m) => {
+      const w = Math.min(50, (Math.abs(m.size) / 2) * 50);
+      const bar = el("div", { class: "dbars", style: "display:block" }, el("div", { class: "track", title: `${signed(m.size, 2)} (spread units)` },
+        el("div", { class: "zero" }), el("div", { class: "fill " + (m.size >= 0 ? "pos" : "neg"), style: `width:${w}%` })));
+      t.append(el("tr", {}, el("td", { text: m.label, title: EVT_GROUPS[m.group] || m.group }), el("td", { class: "num", text: q(m.kind, m.player) }),
+        el("td", { class: "num", text: q(m.kind, m.engine) }), el("td", { style: "min-width:120px" }, bar),
+        el("td", { class: "num", text: `${m.higher} / ${m.lower} of ${m.ships}` })));
+    });
+  };
+  gsel.onchange = renderMeasures;
+  renderMeasures();
+  // per room type, room pairs
+  const ct = $("evtCats");
+  ct.replaceChildren(el("tr", {}, el("th", { text: "Room type" }), el("th", { class: "num", text: "Rooms" }), el("th", { class: "num", text: "Hull edge" }),
+    el("th", { class: "num", text: "Armor" }), el("th", { class: "num", text: "Off path" })));
+  const pv = (v, f) => `${v[0] == null ? "-" : f(v[0])} / ${v[1] == null ? "-" : f(v[1])}`;
+  (e.cats || []).slice().sort((x, y) => Math.abs(y.edge[1] - y.edge[0]) - Math.abs(x.edge[1] - x.edge[0])).forEach((c) =>
+    ct.append(el("tr", {}, el("td", {}, swatch(catOf(c.cat).color), document.createTextNode(" " + catOf(c.cat).label)), el("td", { class: "num", text: String(c.rooms) }),
+      el("td", { class: "num", text: pv(c.edge, pct) }), el("td", { class: "num", text: pv(c.armor, (x) => fmt(x, 0)) }), el("td", { class: "num", text: pv(c.cut, pct) }))));
+  const pt = $("evtPairs");
+  pt.replaceChildren(el("tr", {}, el("th", { text: "Pair" }), el("th", { class: "num", text: "Players" }), el("th", { class: "num", text: "Engine" })));
+  const pf = (v) => (v * 100).toFixed(1) + "%";
+  (e.pairs || []).forEach((p) => {
+    const [x, y] = p.pair.split("|");
+    pt.append(el("tr", {}, el("td", { text: `${catOf(x).label} + ${catOf(y).label}` }), el("td", { class: "num", text: pf(p.player) }), el("td", { class: "num", text: pf(p.engine) })));
+  });
+  // per ship
+  const sel = $("evtPick");
+  sel.replaceChildren(...e.ships.map((s, i) => el("option", { value: String(i),
+    text: `#${s.rank}${s.seed !== 1 ? " (seed " + s.seed + ")" : ""} ${s.ship}: engine ${signed(s.engine_score - s.player_score, 0)} on its score` })));
+  const lab = Object.fromEntries(e.measures.map((m) => [m.key, m]));
+  const renderShip = () => {
+    const s = e.ships[+sel.value];
+    if (!s) return;
+    const pl = (Top100.layouts || []).find((l) => l.rank === s.rank);
+    const marks = (c) => ($("evtCut").checked && c && c.length ? new Set(c.map(([x, y]) => `${x},${y}`)) : null);
+    $("evtPlayerSvg").innerHTML = pl ? drawShip(pl, marks(s.cut && s.cut[0])).svg : "";
+    $("evtEngineSvg").innerHTML = drawShip(s.layout, marks(s.cut && s.cut[1])).svg;
+    $("evtPlayerHead").textContent = `Player #${s.rank} ${s.player || ""}: score ${fmt(s.player_score, 0)}`;
+    $("evtEngineHead").textContent = `Engine: score ${fmt(s.engine_score, 0)}`;
+    const td = Object.entries(s.terms).filter(([, v]) => Math.abs(v) >= 1).sort((x, y) => Math.abs(y[1]) - Math.abs(x[1])).slice(0, 5);
+    $("evtShipInfo").textContent = `${s.ship}. Armor value (engine's measure) ${fmt(s.player_armor_value, 0)} player, ${fmt(s.engine_armor_value, 0)} engine; ` +
+      `combat rooms off the crew path ${s.cut ? (s.cut[0] || []).length : "-"} / ${s.cut ? (s.cut[1] || []).length : "-"}. ` +
+      `Biggest score terms, engine minus player: ${td.map(([k, v]) => `${k} ${signed(v, 0)}`).join(", ")}.`;
+    const t = $("evtShipTable");
+    t.replaceChildren(el("tr", {}, el("th", { text: "Measure (biggest differences overall)" }), el("th", { class: "num", text: "Player" }), el("th", { class: "num", text: "Engine" })));
+    Object.entries(s.m || {}).forEach(([k, [p, g]]) => {
+      const m = lab[k];
+      if (!m) return;
+      t.append(el("tr", {}, el("td", { text: m.label }), el("td", { class: "num", text: p == null ? "-" : val(m.kind, p) }), el("td", { class: "num", text: g == null ? "-" : val(m.kind, g) })));
+    });
+  };
+  sel.onchange = renderShip;
+  $("evtCut").onchange = renderShip;
+  renderShip();
+  return true;
+}
+
 // ---------------------------------------------------------------- start
 Promise.all([Top100.load(), Hulls.load(false).catch(() => null)]).then(() => {
   const a = Top100.analysis, lays = Top100.layouts;
@@ -664,6 +771,7 @@ Promise.all([Top100.load(), Hulls.load(false).catch(() => null)]).then(() => {
   armor(a); show("secArmor");
   if (structSection(a)) show("secStruct");
   benchmark(a); show("secCalib");
+  if (engineSection(a)) show("secEngine"); else document.querySelector('a[href="#secEngine"]')?.remove();
   setupTabs();
 }).catch((e) => {
   console.error(e);

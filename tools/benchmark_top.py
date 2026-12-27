@@ -289,8 +289,7 @@ def main():
         if rows:
             sm = summary(rows)
             sm.update(name=name, style=style, templates=tpl in ("templates", "similar"))
-            if a.save or a.compare:
-                sm["rows"] = rows
+            sm["rows"] = rows           # per run, with the engine's layout (--save keeps them; --into uses the top config's)
             results.append(sm)
             print(f"  -> armor {sm['optimizer']['armor_sum']:.0f} vs real {sm['real']['armor_sum']:.0f}, "
                   f"at least real on {sm['armor_at_least_real']}/{sm['ships']} | unreachable {sm['optimizer']['unreach']:.0f} "
@@ -302,9 +301,22 @@ def main():
                            restarts=a.restarts, rounds=a.rounds, seed=a.seed, src=SRC, configs=results), f, indent=1)
         print(f"saved {a.save}")
     if a.into and results:
-        results = [{k: v for k, v in c.items() if k != "rows"} for c in results]
         with open(a.into, encoding="utf-8") as f:
             doc = json.load(f)
+        top = next((c for c in results if c["name"] == "top"), None)
+        # Engine vs top 100: the top-style layouts against the players' (tools/analyze_top.py). It rebuilds the
+        # model from the plain top style, so it is only made for a run with those settings; otherwise the old
+        # comparison would sit beside a benchmark it no longer matches, so it is dropped.
+        tweaked = a.set or any(os.environ.get(k) for k in ("BENCH_VENTS", "BENCH_DROP", "BENCH_BONUS"))
+        evt = None
+        if top and not tweaked:
+            evt = A.engine_vs_top(top["rows"], data["layouts"], ships_by_id, an, SITE, styles["top"])
+        if evt:
+            evt.update(config="top", seconds=a.seconds, restarts=a.restarts, seed=a.seed)
+            doc["engine_vs_top"] = evt
+        elif doc.pop("engine_vs_top", None) is not None:
+            print("Engine vs top 100 left out (no plain top config in this run); the old comparison was removed")
+        results = [{k: v for k, v in c.items() if k != "rows"} for c in results]
         doc["benchmark"] = dict(updated=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), seconds=a.seconds, configs=results)
         with open(a.into, "w", encoding="utf-8") as f:
             json.dump(doc, f, ensure_ascii=False, separators=(",", ":"))

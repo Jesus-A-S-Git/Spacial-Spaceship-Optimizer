@@ -24,23 +24,30 @@ function getPython() {
   return pyPromise;
 }
 
-self.onmessage = async (e) => {
-  const msg = e.data;
+// One call at a time: the request goes through Python globals, so a second message that arrives while the first
+// is still waiting for Python to load must not overwrite them before the first call has read them.
+let queue = Promise.resolve();
+self.onmessage = (e) => { queue = queue.then(() => handle(e.data)); };
+
+async function handle(msg) {
   try {
     const py = await getPython();
-    if (msg.type !== "start") return;
-    py.globals.set("CFG_JSON", JSON.stringify(msg.cfg));
+    // start = a search (web_driver.run); score / edits = the layout tools (score one given layout, or find its
+    // best single hand edits; web_driver.score_layout / suggest_edits), answered with "scored" / "edits"
+    const entry = { start: "run", score: "score_layout", edits: "suggest_edits" }[msg.type];
+    if (!entry) return;
+    py.globals.set("CFG_JSON", JSON.stringify(msg.type === "start" ? msg.cfg : Object.assign({}, msg.cfg, { id: msg.id })));
     py.globals.set("EMIT", (s) => postMessage(JSON.parse(s)));
     await py.runPythonAsync(`
 import sys
 sys.path.insert(0, "/home/pyodide")
 import web_driver
-web_driver.run(CFG_JSON, "/home/pyodide/ship_layout_finder.py", EMIT)
+web_driver.${entry}(CFG_JSON, "/home/pyodide/ship_layout_finder.py", EMIT)
 `);
   } catch (err) {
-    postMessage({ type: "error", message: String((err && err.message) || err) });
+    postMessage({ type: msg.type === "start" ? "error" : "tool_error", id: msg.id, message: String((err && err.message) || err) });
   }
-};
+}
 
 // Start loading Python immediately so it is ready when the user presses Start.
 getPython().catch((err) => postMessage({ type: "error", message: String((err && err.message) || err) }));
