@@ -400,20 +400,21 @@ optimizer learned:
   type, room pairs, gates), biggest differences first, each ship's two layouts side by side, and the players' layouts
   scored with the engine's own score, split into its terms (the engine places armor on the players' layouts too: on the
   median ship all of it lands on the player's own armor tiles, at least 90% on every ship). `benchmark_top.py --into` refreshes it from its `top` config;
-  `analyze_top.py --engine-vs-top saved.json` adds it from a `--save` file. First results (16 ships x 40 s, seeds 1-3,
-  48 runs): the engine beats 45 of 48 player layouts on its own score (median +2826); the 3 it loses are all ship #24
-  (by 82-1074). Most of the margin is crew-path terms the players ignore (cut-off pairs +4227 on average, detours +484),
-  but without any crew-path term it still wins 33 of 48 (rooms without armor +313, armor outside its range +126). So the
-  search finds what the score asks for, and the differences below come from the score: the engine uses 1 lift column
-  (players 2) that runs 89% of the hull height (players 64%), almost no vents (median 0, players 4; none on the hull
-  edge, players 33%), rarely puts a Security Gate beside a lift (median 0%, players: every one), puts 28% of its armor on the hull
-  edge (players 13%) and 57% in belts between decks (players 78%; armor touching 2+ rooms 76% against 89%), gives
-  reactors and shields more armor (5 tiles against 4) and other combat rooms less (2.5 against 3.4), and keeps reactors
-  and shields off the hull edge (6% of their outline against 13%).
+  `analyze_top.py --engine-vs-top saved.json` adds it from a `--save` file. Results (16 ships x 40 s, seeds 1-3,
+  48 runs, with armor beside non-combat rooms and the page's gate weights): the engine beats 45 of 48 player layouts on
+  its own score (median +2993; it loses the other 3 by 272-652, ship #24 among them). Most of the margin is crew-path
+  terms the players ignore (cut-off pairs +4206 on average, detours +477), but without any crew-path term it still wins
+  34 of 48 (rooms without armor +328, armor outside its range +112). So the search finds what the score asks for, and
+  the differences below come from the score: the engine uses 1 lift column (players 2) that runs 80% of the hull height
+  (players 64%), almost no vents (median 0, players 4; none on the hull edge, players 33%), puts a Security Gate beside
+  a lift less often (median 67%, players: every one), puts 28% of its armor on the hull edge (players 13%) and 56% in
+  belts between decks (players 78%; armor touching 2+ rooms 74% against 89%), gives reactors and shields more armor (5
+  tiles against 4) and other combat rooms less (2.5 against 3.4), and keeps reactors and shields off the hull edge (6%
+  of their outline against 13%).
   *What causes these differences* (same benchmark, 16 ships x 40 s, seeds 1-4):
   *Security Gate beside a lift*: the benchmark ran without the page's `W_GATE` (and `W_BOOST`), so the gate habits
   were not scored at all. With the page's values (now in `benchmark_top.py` `SITE`) 61% of the engine's Security Gates
-  stand beside a lift (median 67%; players 86%, median 100%); the figures above are from before that fix.
+  stand beside a lift (median 67%; players 86%, median 100%); before that fix the comparison showed 0%.
   *Armor on the hull edge*: armor was kept off tiles touching a non-combat room (see *Armor beside non-combat rooms*
   above). The other cause is the priority weight: a reactor or shield earns 3 points per armor tile up to 6 tiles, so
   one tile on a reactor's outer side beats a belt tile between two weapons (2 points); 8.5% of the engine's armor is
