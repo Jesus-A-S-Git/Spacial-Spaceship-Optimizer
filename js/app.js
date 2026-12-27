@@ -43,6 +43,7 @@ const DEFAULTS = {
   style_v2: true,
   style_v3: true,
   style_v4: true,
+  style_v5: true,
   priority_range: [3, 6],
   combat_range: [2, 6],
   settings: {
@@ -54,6 +55,7 @@ const DEFAULTS = {
     W_LIFT: 35, W_LTOUCH: 25, W_LIFT_BALANCE: 50, W_LIFT_COUNT: 18,
     W_GAP: 2.5, W_EMPTY: 6, W_POCKET: 0, W_RUN: 6, W_ISO: 25, W_BONUS_3X2: 10, W_BONUS_2X2: 5,
     W_SPREAD: 1.5, SPREAD_CAP: 24, W_VENT: 15, W_CENTER: 3, W_BOOST: 20, W_PATTERN: 3, W_SHELL: 3, W_NC_CLUSTER: 15, W_LIFT_DENSITY: 20, W_GATE: 10,
+    ARMOR_BESIDE_NONCOMBAT: 1,
   },
   search: { iters: 1200, polish: 300, restarts: 0, time_limit: 300, seed: 1, stagnation: 0, population: 24, cores: 0 },
   plan: { primary: "missile", secondary: "hangar", level: "auto", special: false },
@@ -63,8 +65,8 @@ const DEFAULTS = {
 // to the top-100 ladder ships (tools/benchmark_top.py; the optimizer's STYLE = "top" / --style top).
 // "original" = the optimizer's own weights, which value crew reaching every room much more.
 const STYLES = {
-  top: { W_ARMOR: 5, W_DISC: 20, W_TRAVEL: 0.75, W_CORNER: 0.4, W_GAP: 2.5, MIN_LIFTS: 1, MAX_LIFTS: 4, W_LIFT_COUNT: 18 },
-  original: { W_ARMOR: 1, W_DISC: 500, W_TRAVEL: 5, W_CORNER: 4, W_GAP: 12, MIN_LIFTS: 2, MAX_LIFTS: 6, W_LIFT_COUNT: 8 },
+  top: { W_ARMOR: 5, W_DISC: 20, W_TRAVEL: 0.75, W_CORNER: 0.4, W_GAP: 2.5, MIN_LIFTS: 1, MAX_LIFTS: 4, W_LIFT_COUNT: 18, ARMOR_BESIDE_NONCOMBAT: 1 },
+  original: { W_ARMOR: 1, W_DISC: 500, W_TRAVEL: 5, W_CORNER: 4, W_GAP: 12, MIN_LIFTS: 2, MAX_LIFTS: 6, W_LIFT_COUNT: 8, ARMOR_BESIDE_NONCOMBAT: 0 },
 };
 
 const STRUCTURE_FIELDS = [
@@ -124,24 +126,33 @@ function loadSettings() {
     if (raw) {
       const s = JSON.parse(raw), d = clone(DEFAULTS);
       if (!Array.isArray(s.rooms) && (s.priority_rooms || s.combat_rooms || s.noncombat_rooms || s.resource_rooms)) s.rooms = migrateRooms(s);
+      // the top-player style before armor could sit beside non-combat rooms (for the one-time steps below)
+      const { ARMOR_BESIDE_NONCOMBAT: _abn, ...topV4 } = STYLES.top;
       // one-time: untouched old default weights -> the new top-player style default
       if (!s.style_v2) {
         const set = s.settings || {};
-        if (Object.entries(STYLES.original).every(([k, v]) => set[k] === undefined || +set[k] === v)) s.settings = Object.assign({}, set, STYLES.top);
+        if (Object.entries(STYLES.original).every(([k, v]) => k === "ARMOR_BESIDE_NONCOMBAT" || set[k] === undefined || +set[k] === v)) s.settings = Object.assign({}, set, STYLES.top);
         s.style_v2 = true;
       }
       // one-time: the first top-player style (connectivity 15) -> current one (30, measured with game-like vents)
       if (!s.style_v3) {
         const set = s.settings || {};
-        if (Object.entries(STYLES.top).every(([k, v]) => +set[k] === (k === "W_DISC" ? 15 : v))) s.settings = Object.assign({}, set, { W_DISC: STYLES.top.W_DISC });
+        if (Object.entries(topV4).every(([k, v]) => +set[k] === (k === "W_DISC" ? 15 : v))) s.settings = Object.assign({}, set, { W_DISC: STYLES.top.W_DISC });
         s.style_v3 = true;
       }
       // one-time: previous top-player style (armor 4, connectivity 30) -> current (armor 5, connectivity 20)
       if (!s.style_v4) {
         const set = s.settings || {};
-        const prev = Object.assign({}, STYLES.top, { W_ARMOR: 4, W_DISC: 30 });
+        const prev = Object.assign({}, topV4, { W_ARMOR: 4, W_DISC: 30 });
         if (Object.entries(prev).every(([k, v]) => +set[k] === v)) s.settings = Object.assign({}, set, { W_ARMOR: STYLES.top.W_ARMOR, W_DISC: STYLES.top.W_DISC });
         s.style_v4 = true;
+      }
+      // one-time: armor beside non-combat rooms (top-player style only; other weights keep the old armor rule)
+      if (!s.style_v5) {
+        const set = s.settings || {};
+        if (set.ARMOR_BESIDE_NONCOMBAT === undefined)
+          s.settings = Object.assign({}, set, { ARMOR_BESIDE_NONCOMBAT: Object.entries(topV4).every(([k, v]) => +set[k] === v) ? 1 : 0 });
+        s.style_v5 = true;
       }
       return Object.assign(d, s, { settings: Object.assign(d.settings, s.settings || {}), search: Object.assign(d.search, s.search || {}),
         plan: Object.assign(d.plan, s.plan || {}) });

@@ -781,6 +781,7 @@ def crew_access(ships, patterns, min_rooms=8):
         try:
             cfg, rooms = ship_cfg(s, patterns)
             cfg["settings"]["W_DETOUR"] = 1e-6                 # (only so the walk keeps the reach numbers)
+            cfg["settings"]["ARMOR_BESIDE_NONCOMBAT"] = 1      # armor where players put it, also beside non-combat rooms
             m = web_driver.build_module(cfg, os.path.join(ROOT, "python", "ship_layout_finder.py"))
             st = dict(pos=[(r["x"], r["y"]) for r in rooms], lifts=list(s.lifts), vents=[])
             st["vents"] = legal_vents(m, st, s.vents)
