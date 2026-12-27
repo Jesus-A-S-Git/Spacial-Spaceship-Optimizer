@@ -7,6 +7,9 @@
 Writes:
   data/top_layouts.json   compact copy of every top layout (room positions, sizes, types), used by the
                           website's Top 100 page and to seed searches on the same hull
+  data/top_engine.json    Engine vs top 100 (engine_vs_top: tools/benchmark_top.py --into, or --engine-vs-top),
+                          loaded by the Top 100 page only when its Optimizer check tab is opened
+  data/top_ships.json     every top ship's per-layout measures, for the page's "Your ship" comparison
   data/top_analysis.json  statistics for the Top 100 page, plus what the optimizer learns:
     * patterns     which room types top ships put side by side / on the hull edge (TAG_ADJ, TAG_EDGE)
     * priors       the optimizer's --top50 numbers (edge use per kind, armor per room, lift spacing)
@@ -1153,6 +1156,7 @@ def engine_vs_top(rows, layouts, ships_by_id, an, site, style, log=print):
                          engine_terms={k: round(v, 1) for k, v in ep[1].items()},
                          cut=cut, player_armor=len(ship.armor), engine_armor_placed=len(es.armor),
                          player_armor_value=rp[2]["arm_sum"], engine_armor_value=ep[2]["arm_sum"],
+                         armor_on_own=armor_on_own(rp[2]["armor"], ship),
                          measures=dict(player=mp, engine=me), layout=elay))
         log(f"  engine vs top: #{row['rank']:>3} {l['ship_name'][:26]:26} player {rp[0]:>9.1f} engine {ep[0]:>9.1f}")
     if not recs:
@@ -1214,7 +1218,8 @@ def engine_vs_top(rows, layouts, ships_by_id, an, site, style, log=print):
     ships = [{k: v for k, v in r.items() if k != "measures"} | {"m": {k: [r["measures"]["player"].get(k), r["measures"]["engine"].get(k)] for k in head}}
              for r in recs if r["seed"] == min(x["seed"] for x in recs if x["rank"] == r["rank"])]   # one run per ship (size)
     return dict(updated=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), runs=len(recs), ships_n=len({r["rank"] for r in recs}),
-                style=style, measures=measures, cats=cats, pairs=pairs,
+                style=style, measures=measures, cats=cats, pairs=pairs, ranks=sorted({r["rank"] for r in recs}),
+                armor_on_own=[round(x, 3) for x in q3([r["armor_on_own"] for r in recs if r["armor_on_own"] is not None])],
                 score=dict(engine_beats=beats, runs=len(recs), beats_without_crew=beats_no_crew, crew_terms=crew_terms, mean_diff=round(statistics.mean(diffs), 1),
                            median_diff=round(statistics.median(diffs), 1), diff=r3(diffs),
                            wins_by=r3([d for d in diffs if d > 0]), losses_by=r3([-d for d in diffs if d <= 0]),
@@ -1357,11 +1362,87 @@ def patch_engine_vs_top(bench_path, out_dir, ships_path):
     res = engine_vs_top(conf["rows"], layouts, ships_by_id, doc, B.SITE, style)
     if res:
         res.update(config=conf["name"], seconds=bench.get("seconds"), restarts=bench.get("restarts"), seed=bench.get("seed"))
-        doc["engine_vs_top"] = res
-        with open(out, "w", encoding="utf-8") as f:
-            json.dump(doc, f, ensure_ascii=False, separators=(",", ":"))
-        print(f"engine_vs_top: {res['runs']} runs added to {out}")
+        save_engine_vs_top(out, res, doc)
+        print(f"engine_vs_top: {res['runs']} runs written to {engine_path(out)}")
     return res
+
+
+# ------------------------------------------------------------------ Top 100 page files (loaded per tab)
+def engine_path(analysis_path):
+    """data/top_engine.json beside data/top_analysis.json."""
+    return os.path.join(os.path.dirname(os.path.abspath(analysis_path)), "top_engine.json")
+
+
+def save_engine_vs_top(analysis_path, evt, doc=None):
+    """Write the Engine vs top 100 comparison to top_engine.json (the page loads it only on its Optimizer check tab;
+    the optimizer and Ship vs ship pages never need it) and take it out of top_analysis.json. evt=None removes it.
+    `doc`: top_analysis.json already loaded (it is written back without the key); else read from analysis_path."""
+    if doc is None:
+        with open(analysis_path, encoding="utf-8") as f:
+            doc = json.load(f)
+    had = doc.pop("engine_vs_top", None) is not None
+    path = engine_path(analysis_path)
+    if evt:
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump({"data_updated": doc.get("updated"), "engine_vs_top": evt}, f, ensure_ascii=False, separators=(",", ":"))
+    elif os.path.exists(path):
+        os.remove(path)
+    with open(analysis_path, "w", encoding="utf-8") as f:
+        json.dump(doc, f, ensure_ascii=False, separators=(",", ":"))
+    return had
+
+
+def drop_stale_engine(analysis_path, updated):
+    """Remove top_engine.json when it was made from other top-100 data than `updated`."""
+    path = engine_path(analysis_path)
+    try:
+        with open(path, encoding="utf-8") as f:
+            if json.load(f).get("data_updated") == updated:
+                return False
+    except (OSError, ValueError):
+        return False
+    os.remove(path)
+    return True
+
+
+def armor_on_own(placed, ship):
+    """Share of the armor the engine places on a player's layout that lands on the player's own armor tiles."""
+    own = set(ship.armor)
+    placed = {tuple(t) for t in placed or ()}
+    return round(len(placed & own) / len(placed), 3) if placed else None
+
+
+# extra per-ship measures of the "Your ship" comparison (key, label, kind, group); the rest are EVT_MEASURES
+SHIP_EXTRA = [
+    ("n_rooms", "Rooms", "n", "counts"), ("n_armor", "Armor tiles", "n", "counts"), ("n_hull", "Hull tiles", "n", "counts"),
+    ("use_rooms", "Hull tiles: rooms", "%", "hull"),
+]
+
+
+def ship_measures(ships, patterns, log=print):
+    """Every top ship's per-layout measures (layout_measures: the Engine vs top 100 measures, crew path included)
+    plus room / armor / hull counts, for the page's "Your ship" comparison. Returns the data/top_ships.json doc:
+    {"measures": [[key, label, kind, group]...], "ships": {rank: [value per measure]}}; js/analyze.js measures a
+    pasted layout the same way (all but the crew-path group) and is checked against these numbers."""
+    rows = SHIP_EXTRA + EVT_MEASURES
+    out = {}
+    for s in sorted(ships, key=lambda s: s.lay["rank"]):
+        try:
+            m = layout_measures(s, patterns)
+        except Exception as e:                     # (a layout the model does not take: the geometry still counts)
+            log(f"  ship measures: #{s.lay['rank']} crew path skipped ({e})")
+            m = {}
+        m.pop("_cut", None)
+        m.update(n_rooms=len(s.rooms), n_armor=len(s.armor), n_hull=len(s.inside))
+        out[str(s.lay["rank"])] = [None if m.get(k) is None else round(float(m[k]), 4) for k, *_ in rows]
+    return {"measures": [list(r) for r in rows], "ships": out}
+
+
+def write_ship_measures(out_dir, ships, patterns, updated):
+    doc = dict(updated=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), data_updated=updated, **ship_measures(ships, patterns))
+    with open(os.path.join(out_dir, "top_ships.json"), "w", encoding="utf-8") as f:
+        json.dump(doc, f, ensure_ascii=False, separators=(",", ":"))
+    return doc
 
 
 # ------------------------------------------------------------------ main
@@ -1430,8 +1511,13 @@ def main():
                 result[k] = prev[k]
     except (OSError, ValueError):
         pass
+    evt = result.pop("engine_vs_top", None)                 # (an older file still had it inside)
     with open(out, "w", encoding="utf-8") as f:
         json.dump(result, f, ensure_ascii=False, separators=(",", ":"))
+    if evt:
+        save_engine_vs_top(out, evt)
+    drop_stale_engine(out, updated)
+    write_ship_measures(a.out_dir, ships, result["patterns"], updated)
     print(f"Wrote top_layouts.json and top_analysis.json in {a.out_dir}")
 
 

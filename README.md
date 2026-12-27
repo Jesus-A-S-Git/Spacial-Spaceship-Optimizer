@@ -20,6 +20,7 @@ ship-optimizer-site/
 │   ├── recommend.js             room recommender: rooms for a build, scaled to the hull, limited to its ship level
 │   ├── layoutio.js              layout text: Copy coordinates and its inverse (Import a layout), room-list matching
 │   ├── analyze.js               Top 100 page charts and layout gallery
+│   ├── shipmeasures.js          per-layout measures of one ship (Top 100 page, Compare your ship)
 │   └── worker.js                Web Worker: loads Pyodide and runs the optimizer off the main thread
 ├── python/
 │   ├── ship_layout_finder.py    YOUR optimizer, unmodified
@@ -28,7 +29,9 @@ ship-optimizer-site/
 │   ├── ships.json               every ship hull, built by tools/build_ship_list.py
 │   ├── rooms.json               every room design (size, type), built by tools/build_room_list.py
 │   ├── top_layouts.json         top-100 ladder layouts (compact), built by tools/analyze_top.py
-│   └── top_analysis.json        top-100 statistics, learned patterns and calibrated weights
+│   ├── top_analysis.json        top-100 statistics, learned patterns and calibrated weights
+│   ├── top_ships.json           every top ship's per-layout measures (Compare your ship tab, loaded on open)
+│   └── top_engine.json          Engine vs top 100 (Optimizer check tab, loaded on open)
 ├── tools/
 │   ├── grab_hull.py             command-line hull grabber
 │   ├── build_ship_list.py       writes data/ships.json (reuses grab_hull.py)
@@ -37,7 +40,8 @@ ship-optimizer-site/
 │   ├── analyze_top.py           analyses them (patterns, priors)
 │   ├── benchmark_top.py         measures how close the optimizer gets to real top ships (16 ships, 4 setups); --save / --compare check engine changes
 │   ├── test_layout_tools.py     checks the layout tools (score an imported layout, suggested edits, clean-up only)
-│   └── test_layoutio.js         checks that Import a layout reads Copy coordinates (and variations) back exactly
+│   ├── test_layoutio.js         checks that Import a layout reads Copy coordinates (and variations) back exactly
+│   └── test_shipmeasures.js     checks js/shipmeasures.js against the Python measures on every top layout
 ├── .github/workflows/refresh-ships.yml   rebuilds all data every two weeks (ships, rooms, top 100)
 ├── .nojekyll                    tells GitHub Pages to serve files as-is
 └── README.md
@@ -313,6 +317,21 @@ optimizer learned:
 
 ## More on the Top 100 page
 
+* **Compare your ship** (tab): paste your layout (the optimizer's *Copy coordinates* text, or the JSON of *Download
+  layout*) and see where it differs from the top 100, or start from any top-100 layout (also *Compare with the top
+  100* under the layout gallery). The hull is guessed from where the rooms sit (the hull the layout fits and fills
+  most; type another name to change it). Every per-layout measure of the page (decks, rows between decks, armor
+  belts / hull edge / columns, armor per room, lifts, vents, hull edge per room kind, neighbours, gates, hull use) is
+  taken on your layout by `js/shipmeasures.js` and compared with every top ship (median, middle half, where yours
+  stands) and with the top players on the same hull; the measures furthest outside the top ships' middle half come
+  first, some with a line on what top ships do instead. Crew-path measures (rooms off the path, trips, detours) need
+  the optimizer's walking model, so they are only shown for top-100 layouts; import your layout in the optimizer for
+  those. The top ships' numbers are `data/top_ships.json` (`analyze_top.py` `ship_measures`, the same
+  `layout_measures` as Engine vs top 100); `node tools/test_shipmeasures.js` checks that the JavaScript gives the
+  Python numbers on all 99 top layouts (4356 values, none different).
+* **Loading**: the Optimizer check tab's Engine vs top 100 data (`data/top_engine.json`, about 140 KB) and the
+  top ships' measures (`data/top_ships.json`, 30 KB) load only when their tab is opened; `data/top_analysis.json`
+  (which the optimizer and Ship vs ship pages load too) is half the size it was.
 * **What the top 10 do differently**: rooms, armor, lifts, vents and hull use per rank band (top 10, 11-25, 26-50,
   51-100), the main weapon in each band, and the rooms the top 10 run more (and less) often than the rest.
 * **Build explorer**: for each build, rooms of each type per 100 hull tiles and the rooms its ships prefer, with
@@ -337,11 +356,12 @@ optimizer learned:
   lift columns (middle half 1-3), a lift spans 55% of the hull height where it stands and serves 4 floors; 66 of 99
   ships use Service Vents (27% link two rooms on their floor row, 40% sit on the hull edge). Hulls are full: 77% rooms,
   19% armor, 4% lifts, almost nothing empty. The top 10 differ little from the rest (a few more lifts and vents).
-* **Engine vs top 100** (Optimizer check tab, `engine_vs_top` in `data/top_analysis.json`, `tools/analyze_top.py
-  engine_vs_top`): the engine's top-style layouts on the benchmark ships (same hull, rooms, armor and vent count) against
+* **Engine vs top 100** (Optimizer check tab, `data/top_engine.json`, written by `tools/analyze_top.py
+  save_engine_vs_top`; `analyze_top.py` drops it when the top-100 data it was made from is replaced): the engine's top-style layouts on the benchmark ships (same hull, rooms, armor and vent count) against
   the players' layouts on every per-layout measure of the page (layout structure, crew path, hull edge, armor per room
   type, room pairs, gates), biggest differences first, each ship's two layouts side by side, and the players' layouts
-  scored with the engine's own score, split into its terms. `benchmark_top.py --into` refreshes it from its `top` config;
+  scored with the engine's own score, split into its terms (the engine places armor on the players' layouts too: on the
+  median ship all of it lands on the player's own armor tiles, at least 90% on every ship). `benchmark_top.py --into` refreshes it from its `top` config;
   `analyze_top.py --engine-vs-top saved.json` adds it from a `--save` file. First results (16 ships x 40 s, seeds 1-3,
   48 runs): the engine beats 45 of 48 player layouts on its own score (median +2826); the 3 it loses are all ship #24
   (by 82-1074). Most of the margin is crew-path terms the players ignore (cut-off pairs +4227 on average, detours +484),

@@ -17,6 +17,16 @@ const fmt = (v, d = 1) => {
   return /^-0(\.0*)?$/.test(t) ? t.slice(1) : t;
 };
 const signed = (v, d) => (+v > 0 && fmt(v, d) !== "0" ? "+" : "") + fmt(v, d);
+const plural = (n, word, many) => `${n} ${n === 1 ? word : many || word + "s"}`;
+// [2, 4, ..., 32] -> "ranks 2 to 32, every second rank"; short lists in full
+function describeRanks(r) {
+  if (!r || !r.length) return "";
+  if (r.length === 1) return "rank " + r[0];
+  const step = r[1] - r[0];
+  if (r.length >= 4 && r.every((x, i) => !i || x - r[i - 1] === step))
+    return `ranks ${r[0]} to ${r[r.length - 1]}` + (step === 1 ? "" : step === 2 ? ", every second rank" : `, every ${step} ranks`);
+  return r.length <= 8 ? "ranks " + r.join(", ") : `ranks ${r.slice(0, 6).join(", ")} ... ${r[r.length - 1]}`;
+}
 const pct = (v) => (v == null || !isFinite(+v) ? "-" : Math.round(v * 100) + "%");
 const show = (id) => { $(id).hidden = false; };
 // readable text colour (near-black or white) on a #rrggbb background
@@ -179,7 +189,7 @@ function benchmark(a) {
   if (!b || !b.configs || !b.configs.length) { $("benchText").textContent = "No benchmark in this data yet (it runs with the GitHub Action every two weeks)."; return; }
   const n = b.configs[0].ships;
   $("benchText").replaceChildren(
-    el("p", { text: `${n} top-100 ships (even ranks): the optimizer got the same hull, the same rooms and the same armor count as the real ` +
+    el("p", { text: `${plural(n, "top-100 ship")}${b.configs[0].ranks ? ` (${describeRanks(b.configs[0].ranks)})` : ""}: the optimizer got the same hull, the same rooms and the same armor count as the real ` +
       `player, ${Math.round(b.seconds)} seconds of search on one core and the website's settings, and its best layout was measured ` +
       `the same way as the real ship. Medians over the ships; data from ${(b.updated || "").slice(0, 10)}.` }),
     el("p", { text: "Top players pack their hulls with armor and connect rooms with few lifts plus Service Vents (vents move crew " +
@@ -377,7 +387,8 @@ function powerSection(a) {
     [fmt(P.use), "power all systems need at full power (average)"],
     [pct(P.ratio[1]), `made / needed (median; middle half ${pct(P.ratio[0])}-${pct(P.ratio[2])})`],
     ...(uses.length ? [[`${Math.min(...uses)}-${Math.max(...uses)}`, "power needed, lowest to highest ship"]] : []),
-    ...(same >= makes.length / 2 ? [[`${same} of ${makes.length}`, `ships make exactly ${fmt(modeMake)} power`]] : []),
+    ...(same === makes.length && same ? [["All " + same, `ships make exactly ${fmt(modeMake)} power`]]
+      : same >= makes.length / 2 ? [[`${same} of ${makes.length}`, `ships make exactly ${fmt(modeMake)} power`]] : []),
   ].map(([v, t]) => el("div", { class: "tile" }, el("b", { text: String(v) }), el("span", { text: t }))));
   const name = (k) => {
     const [p, q] = k.split("+");
@@ -407,6 +418,7 @@ function powerSection(a) {
 
 // ---------------------------------------------------------------- gates
 const GATE_NB = { interdictor: "Interdictor Gate", security: "Security Gate", repulsor: "Teleport Repulsor", edge: "Hull edge", armor: "Armor", lift: "Lift", vent: "Vent", empty: "Empty" };
+const PAIR_PHRASE = { "different decks": "on different decks", "same deck, apart": "on the same deck, apart", "side by side (one 2x2 block)": "side by side (one 2x2 block)", stacked: "stacked" };
 const nbLabel = (k) => GATE_NB[k] || (CAT[k] ? CAT[k].label : k);
 function gatesSection(a) {
   const g = a.gates;
@@ -424,7 +436,7 @@ function gatesSection(a) {
     const p = g.interdictor_pairs, n = p.reduce((x, [, c]) => x + c, 0), top = p[0];
     const twos = ti.per_ship.length && ti.per_ship[0][0] === 2;
     take.push(`${twos ? "Interdictor Gates come in twos" : "Interdictor Gates per ship"} (${ti.per_ship.map(([k, c]) => `${c} ships with ${k}`).join(", ")}); ` +
-      (top && n ? `${pct(top[1] / n)} of ships with two put them ${top[0]}. ` : "") +
+      (top && n ? `${pct(top[1] / n)} of ships with two put them ${PAIR_PHRASE[top[0]] || top[0]}. ` : "") +
       `${pct(ti.same)} touch the other one and ${pct(ti.security)} touch a Security Gate.`);
     const less = ti.armor < B.armor && (!sg || sg.armor < B.armor);
     take.push(`${ti.sealed < 0.1 ? "Gates are not sealed in armor: " : ""}${pct(ti.sealed)} of Interdictor Gates are closed off by armor and hull edge. ` +
@@ -474,13 +486,14 @@ function gatesSection(a) {
 }
 
 // ---------------------------------------------------------------- gallery
-function drawShip(l, marks) {
+// l = a compact top layout (data/top_layouts.json); opt.p / opt.rows = an already parsed layout and its hull rows
+function drawShip(l, marks, opt) {
   // raised-block edges for a room (pixel look): light top/left, dark bottom/right
   const bevel = (x, y, w, h) => `<rect x="${x}" y="${y}" width="${w}" height="2" fill="#fff" fill-opacity=".28"/><rect x="${x}" y="${y}" width="2" height="${h}" fill="#fff" fill-opacity=".15"/>` +
     `<rect x="${x}" y="${y + h - 2}" width="${w}" height="2" fill="#000" fill-opacity=".35"/><rect x="${x + w - 2}" y="${y}" width="2" height="${h}" fill="#000" fill-opacity=".25"/>`;
-  const ship = Hulls.byId(l.ship_id);
-  const p = Top100.parse(l);
-  const rows = ship ? ship.rows : null;
+  const ship = l && Hulls.byId(l.ship_id);
+  const p = (opt && opt.p) || Top100.parse(l);
+  const rows = (opt && opt.rows) || (ship ? ship.rows : null);
   let W = rows ? rows[0].length : 0, H = rows ? rows.length : 0;
   p.rooms.forEach(([x, y, w, h]) => { W = Math.max(W, x + w); H = Math.max(H, y + h); });
   // crop to the used area
@@ -489,7 +502,10 @@ function drawShip(l, marks) {
   if (rows) rows.forEach((r, y) => [...r].forEach((c, x) => { if (c !== ".") grow(x, y); }));
   p.rooms.forEach(([x, y, w, h]) => { grow(x, y); grow(x + w - 1, y + h - 1); });
   const T = 16, w = (x1 - x0) * T, h = (y1 - y0) * T;
-  const out = [`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${w} ${h}" width="${w}" height="${h}" font-family="'IBM Plex Sans',system-ui,sans-serif" shape-rendering="crispEdges">`,
+  const nl = new Set(p.lifts.map((s) => s[0])).size;
+  const alt = `${(opt && opt.title) || `${l.ship_name} layout of #${l.rank} ${l.name || ""}`.trim()}: ${plural(p.rooms.length, "room")}, ${plural(p.armor.length, "armor tile")}, ` +
+    `${plural(nl, "lift column")}, ${plural(p.vents.length, "vent")}` + (marks && marks.size ? `, ${marks.size} marked off the crew path` : "") + ". Hover a room for its name.";
+  const out = [`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${w} ${h}" width="${w}" height="${h}" role="img" aria-label="${esc(alt)}" font-family="'IBM Plex Sans',system-ui,sans-serif" shape-rendering="crispEdges">`,
     `<rect width="${w}" height="${h}" fill="#060912"/>`];
   if (rows) rows.forEach((r, y) => [...r].forEach((c, x) => {
     if (c !== ".") out.push(`<rect x="${(x - x0) * T}" y="${(y - y0) * T}" width="${T}" height="${T}" fill="#2a3560" stroke="#10172b"/>`);
@@ -525,12 +541,13 @@ function gallery(lays) {
     $("galSvg").innerHTML = svg;
     const cnt = {};
     p.rooms.forEach((r) => { cnt[r[4]] = (cnt[r[4]] || 0) + 1; });
-    $("galInfo").textContent = `${l.ship_name}${l.ship_level != null ? ", level " + l.ship_level : ""}${l.alliance ? " - " + l.alliance : ""}: ${p.rooms.length} rooms, ` +
-      `${p.armor.length} armor tiles, ${new Set(p.lifts.map((s) => s[0])).size} lift columns, ${p.vents.length} vents` +
-      (cut ? `, ${cut.length} combat room${cut.length === 1 ? "" : "s"} off the crew path.` : ".");
+    $("galInfo").textContent = `${l.ship_name}${l.ship_level != null ? ", level " + l.ship_level : ""}${l.alliance ? " - " + l.alliance : ""}: ${plural(p.rooms.length, "room")}, ` +
+      `${plural(p.armor.length, "armor tile")}, ${plural(new Set(p.lifts.map((s) => s[0])).size, "lift column")}, ${plural(p.vents.length, "vent")}` +
+      (cut ? `, ${plural(cut.length, "combat room")} off the crew path.` : ".");
     $("galLegend").replaceChildren(...ROOM_CATEGORIES.filter((c) => cnt[c.id]).map((c) => el("span", {}, swatch(c.color), document.createTextNode(`${c.label} (${cnt[c.id]})`))),
       el("span", {}, swatch("#e6b93c"), document.createTextNode("Armor")), el("span", {}, swatch("#38c6d9"), document.createTextNode("Lift")), el("span", {}, swatch("#f5f5f5"), document.createTextNode("Vent")));
     $("galOpen").href = optimizerLink(l.ship_id);
+    $("galCompare").onclick = () => loadTab("mine").then(() => { $("myExample").value = String(l.rank); $("myExample").dispatchEvent(new Event("change")); });
     const bs = Top100.analysis && Top100.analysis.builds && Top100.analysis.builds.ships.find((s) => s.rank === l.rank);
     $("galBuild").replaceChildren();
     if (bs) {
@@ -555,7 +572,7 @@ function crewSection(a) {
     `${c.ships_with_cut} of ${c.ships} ships leave at least one combat room off the crew path (median ${fmt(c.median_cut, 0)} rooms per ship, average ${fmt(c.mean_cut, 1)}).`,
     top.length ? `Most often off the path: ${top.join(", ")}.` : null,
     cuts.length ? `Rooms off the path carry more armor on their outline than the same room type on the path for ${more} of ${cuts.length} room types${more > cuts.length / 2 ? ": players often seal them in" : ""}.` : null,
-    c.travel != null ? `Real layouts by the optimizer's measures: average combat-room trip ${fmt(c.travel, 1)}, worst trip from a room ${fmt(c.worst_trip, 0)}, average detour ${fmt(c.detour, 1)} (trips that exist; lower is better).` : null,
+    c.travel != null ? `Real layouts by the optimizer's measures: average combat-room trip ${fmt(c.travel, 1)}, worst trip from a room ${fmt(c.worst_trip, 0)}, average detour ${fmt(c.detour, 1)} (in the optimizer's walking cost: one per tile walked, more for lifts and vents; trips that exist; lower is better).` : null,
   ].filter(Boolean);
   $("crewTake").replaceChildren(el("ul", {}, ...take.map((t) => el("li", { text: t }))));
   const t = $("crewTable");
@@ -649,23 +666,29 @@ function engineSection(a) {
   const q = (kind, v) => (v ? `${val(kind, v[1])} (${val(kind, v[0])}-${val(kind, v[2])})` : "-");
   const work = e.restarts ? `${e.restarts} restarts` : `${Math.round(e.seconds || 0)} s of search`;
   const seeds = Array.isArray(e.seed) ? `seeds ${e.seed.join(", ")}` : `seed ${e.seed}`;
-  $("evtText").replaceChildren(el("p", { text: `${e.ships_n} top-100 ships (even ranks, as in the benchmark above), ${n} runs: the engine got each ship's hull, ` +
+  const ranks = e.ranks || [...new Set(e.ships.map((s) => s.rank))].sort((x, y) => x - y);
+  const bRanks = a.benchmark && a.benchmark.configs && a.benchmark.configs[0] && a.benchmark.configs[0].ranks;
+  const sameShips = bRanks && bRanks.join() === ranks.join();
+  const own = e.armor_on_own;
+  $("evtText").replaceChildren(el("p", { text: `${plural(e.ships_n, "top-100 ship")} (${describeRanks(ranks)}${sameShips ? ", the ships of the benchmark above" : ""}), ${plural(n, "run")}: the engine got each ship's hull, ` +
     `rooms, armor count and vent count, the top-player style and ${work} per run (${seeds}; data from ${(e.updated || "").slice(0, 10)}). ` +
     "Its best layout is compared with the player's on every per-layout measure of this page, and the player's layout is scored with the engine's own score " +
-    "(the engine places the armor on both; on the players' layouts it lands on their own armor tiles almost everywhere, since their hulls are full)." }));
+    "(the engine places the armor on both" + (own ? `; on the players' layouts ${pct(own[1])} of the armor it places lands on the player's own armor tiles on the median ship, ` +
+      `${pct(own[0])} on the lowest quarter` : "") + ")." }));
   const terms = sc.terms || [];
   const big = terms.filter((t) => t.mean > 0).slice(0, 3);
   const pl = terms.filter((t) => t.mean < 0).slice(0, 2);
   const cutTerm = terms.find((t) => t.term.startsWith("cut-off"));
   const meas = e.measures.filter((m) => Math.abs(m.size) >= 0.5);
-  const dir = (m) => `${m.label.toLowerCase()} ${val(m.kind, m.player[1])} vs ${val(m.kind, m.engine[1])}`;
+  const dir = (m) => `${m.label}: ${val(m.kind, m.player[1])} vs ${val(m.kind, m.engine[1])}`;
   const take = [
     `On its own score the engine beats ${sc.engine_beats} of ${sc.runs} player layouts (median margin ${fmt(sc.median_diff, 0)} points, middle half ${fmt(sc.diff[0], 0)} to ${fmt(sc.diff[2], 0)}; player layouts score ${fmt(sc.player_score[1], 0)}, the engine's ${fmt(sc.engine_score[1], 0)}, medians). ` +
-      (sc.engine_beats > sc.runs / 2 ? "So the search finds what its score asks for; where the layouts still differ from the players', the score asks for something else than the players build." : "So the search falls short of layouts the score already rates higher."),
+      (sc.engine_beats > sc.runs / 2 ? "So the search finds what its score asks for; where the layouts still differ from the players', the score asks for something other than what the players build." : "So the search falls short of layouts the score already rates higher."),
     big.length ? `Where the engine gains: ${big.map((t) => `${t.term} (${signed(t.mean, 0)} on average, ahead on ${t.engine_ahead} run${t.engine_ahead === 1 ? "" : "s"})`).join("; ")}.` : null,
     cutTerm ? `Without the cut-off term the engine would still win ${cutTerm.beats_without} of ${sc.runs} runs` +
       (sc.beats_without_crew != null ? `, and ${sc.beats_without_crew} of ${sc.runs} without any crew-path term (cut-off rooms, detours, worst trip, travel)` : "") +
-      ": players leave combat rooms off the crew path and accept long detours, which the score charges heavily, but their layouts lose on other terms too." : null,
+      ": players leave combat rooms off the crew path and accept long detours, which the score charges heavily" +
+      ((sc.beats_without_crew != null ? sc.beats_without_crew : cutTerm.beats_without) > sc.runs / 2 ? ", but their layouts lose on other terms too." : "; that is most of the engine's lead.") : null,
     pl.length ? `Where the players' layouts score better: ${pl.map((t) => `${t.term} (${signed(-t.mean, 0)} for the players on average)`).join("; ")}.` : null,
     meas.length ? `Biggest layout differences (player vs engine, medians): ${meas.slice(0, 6).map(dir).join("; ")}.` : null,
   ].filter(Boolean);
@@ -730,20 +753,277 @@ function engineSection(a) {
     $("evtEngineHead").textContent = `Engine: score ${fmt(s.engine_score, 0)}`;
     const td = Object.entries(s.terms).filter(([, v]) => Math.abs(v) >= 1).sort((x, y) => Math.abs(y[1]) - Math.abs(x[1])).slice(0, 5);
     $("evtShipInfo").textContent = `${s.ship}. Armor value (engine's measure) ${fmt(s.player_armor_value, 0)} player, ${fmt(s.engine_armor_value, 0)} engine; ` +
-      `combat rooms off the crew path ${s.cut ? (s.cut[0] || []).length : "-"} / ${s.cut ? (s.cut[1] || []).length : "-"}. ` +
+      (s.cut ? `combat rooms off the crew path ${(s.cut[0] || []).length} player, ${(s.cut[1] || []).length} engine` : "") +
+    (s.armor_on_own != null ? `; ${pct(s.armor_on_own)} of the armor the engine places on the player's layout is on the player's own armor tiles. ` : ". ") +
       `Biggest score terms, engine minus player: ${td.map(([k, v]) => `${k} ${signed(v, 0)}`).join(", ")}.`;
     const t = $("evtShipTable");
     t.replaceChildren(el("tr", {}, el("th", { text: "Measure (biggest differences overall)" }), el("th", { class: "num", text: "Player" }), el("th", { class: "num", text: "Engine" })));
+    // "-": not defined on that layout (no vents, no second lift column, no gate of that kind)
+    const none = (k) => (/^vent_/.test(k) ? "no vents" : k === "lift_gap" ? "one lift column" : /^gate_/.test(k) ? "no gate" : "-");
     Object.entries(s.m || {}).forEach(([k, [p, g]]) => {
       const m = lab[k];
       if (!m) return;
-      t.append(el("tr", {}, el("td", { text: m.label }), el("td", { class: "num", text: p == null ? "-" : val(m.kind, p) }), el("td", { class: "num", text: g == null ? "-" : val(m.kind, g) })));
+      t.append(el("tr", {}, el("td", { text: m.label }), el("td", { class: "num", text: p == null ? none(k) : val(m.kind, p) }), el("td", { class: "num", text: g == null ? none(k) : val(m.kind, g) })));
     });
   };
   sel.onchange = renderShip;
   $("evtCut").onchange = renderShip;
   renderShip();
   return true;
+}
+
+// ---------------------------------------------------------------- your ship against the top 100 (data/top_ships.json, js/shipmeasures.js)
+// Pasted layout (LayoutIO.parse: Copy coordinates text or Download layout JSON) + hull -> ShipMeasures.measure, the same
+// measures tools/analyze_top.py ship_measures took on every top ship (tools/test_shipmeasures.js checks they agree).
+const MINE_GROUPS = { counts: "Rooms and armor", ...EVT_GROUPS };
+// what top ships do, for a measure where your layout is outside their middle half ("hi" = yours is higher)
+const MINE_HINTS = {
+  armor_belt: { lo: "Top ships put most armor in single rows between 2-high decks, where each tile touches the room above and the room below." },
+  armor_edge: { hi: "Armor on the hull edge touches only one room; top ships keep most of it for the rows between decks." },
+  armor_2plus: { lo: "In top ships most armor tiles touch two rooms or more (between decks, or between rooms side by side)." },
+  armor_other: { hi: "Armor that is not between two rooms and not on the hull edge protects at most one room." },
+  use_empty: { hi: "Top hulls are full: an empty tile could hold armor." },
+  gap_0: { hi: "Top ships often leave one armor row between decks: those rows are where their armor goes." },
+  "gap_2+": { hi: "Top ships almost never leave two rows or more between one deck and the next." },
+  h2: { lo: "Almost every room in a top ship is 2 tiles high, so decks line up and armor rows run straight." },
+  same_floor: { lo: "Top ships keep rooms side by side on the same floor row, so crew walk straight across." },
+  vents: { lo: "Most top ships link a few rooms with Service Vents, which move crew sideways." },
+  gate_security_lift: { lo: "Top ships put Security Gates beside a lift." },
+  edge_priority: { hi: "Top ships keep reactors and shield generators off the hull edge." },
+  lift_cols: { hi: "Top ships run fewer lift columns: each one takes a column of tiles from rooms and armor.", lo: "Top ships run more lift columns, so crew reach every deck." },
+  n_armor: { lo: "Top ships carry more armor: check the armor count your ship level allows." },
+};
+let mineState = null;
+function mineSection(a, lays, doc) {
+  if (!doc || !doc.ships || !doc.measures) return false;
+  const M = doc.measures.map(([key, label, kind, group]) => ({ key, label, kind, group }));
+  const tops = Object.entries(doc.ships).map(([rank, v]) => ({ rank: +rank, v }));
+  const ships = Hulls.search ? Hulls.search("") : [];
+  const ex = $("myExample");
+  ex.replaceChildren(el("option", { value: "", text: "Choose a top-100 ship..." }), ...lays.slice().sort((x, y) => x.rank - y.rank)
+    .map((l) => el("option", { value: String(l.rank), text: `#${l.rank} ${l.name} - ${l.ship_name}` })));
+  $("myHullList").replaceChildren(...ships.map((s) => el("option", { value: s.name })));
+  const gsel = $("myGroup");
+  const groups = [...new Set(M.map((m) => m.group))];
+  gsel.replaceChildren(el("option", { value: "*out", text: "Where you differ (outside the middle half)" }), el("option", { value: "", text: "All measures" }),
+    ...groups.map((g) => el("option", { value: g, text: MINE_GROUPS[g] || g })));
+  mineState = { M, tops, lays, a, rank: null, rows: null };
+  ex.onchange = () => {
+    const l = lays.find((x) => String(x.rank) === ex.value);
+    if (!l) return;
+    $("myText").value = LayoutIO.coordsText(topAsLayout(l));
+    const h = Hulls.byId(l.ship_id);
+    $("myHull").value = h ? h.name : "";
+    mineState.rank = l.rank;
+    compareMine(true);
+  };
+  $("myText").addEventListener("input", () => { mineState.rank = null; ex.value = ""; });
+  $("myHull").addEventListener("change", () => { if ($("myText").value.trim()) compareMine(false); });
+  $("myGo").onclick = () => compareMine(false);
+  gsel.onchange = () => mineState.rows && renderMineTable();
+  return true;
+}
+// a top layout in the shape LayoutIO.coordsText takes (so an example reads like the optimizer's Copy coordinates)
+function topAsLayout(l) {
+  const p = Top100.parse(l);
+  return { rooms: p.rooms.map(([x, y, w, h, cat, , name]) => ({ name, catLabel: catOf(cat).label, w, h, x, y })), bonus: [],
+    lifts: p.lifts, vents: p.vents, armor: p.armor };
+}
+const normName = (t) => String(t || "").trim().toLowerCase().replace(/\s+/g, " ");
+function catFromLabel(t) {
+  const n = normName(t);
+  if (!n) return null;
+  const c = ROOM_CATEGORIES.find((c) => normName(c.label) === n || c.id === n);
+  return c ? c.id : null;
+}
+// hulls the layout fits in (every tile on a hull tile), the fullest first; top-100 hulls win a tie
+function guessHulls(L) {
+  const tiles = [];
+  L.rooms.forEach((r) => { for (let y = r.y; y < r.y + r.h; y++) for (let x = r.x; x < r.x + r.w; x++) tiles.push([x, y]); });
+  L.armor.forEach((t) => tiles.push(t)); L.vents.forEach((t) => tiles.push(t));
+  L.lifts.forEach(([x, a, b]) => { for (let y = a; y <= b; y++) tiles.push([x, y]); });
+  const used = new Set(tiles.map(([x, y]) => x + "," + y)).size;
+  const topCount = new Map((Top100.analysis.hulls || []).map((h) => [h.ship_id, h.count]));
+  const fits = [];
+  (Hulls.search ? Hulls.search("") : []).forEach((s) => {
+    if (!s.rows || !s.tiles) return;
+    if (tiles.every(([x, y]) => y >= 0 && y < s.rows.length && x >= 0 && x < s.rows[y].length && s.rows[y][x] !== ".")) fits.push({ s, fill: used / s.tiles, top: topCount.get(s.id) || 0 });
+  });
+  return fits.sort((x, y) => y.fill - x.fill || y.top - x.top);
+}
+async function compareMine(fromExample) {
+  const st = mineState, msg = $("myMsg");
+  const note = (cls, lines) => msg.replaceChildren(...(lines.length ? [el("div", { class: "note " + cls }, ...lines.map((t) => el("div", { text: t })))] : []));
+  const text = $("myText").value;
+  if (!text.trim()) { note("warn", ["Paste a layout first (the optimizer's Copy coordinates text), or choose a top-100 ship above."]); $("myOut").hidden = true; return; }
+  const P = LayoutIO.parse(text);
+  const warn = [];
+  // room types: the [type] label of Copy coordinates, else the game's room list by name
+  if (P.rooms.some((r) => !catFromLabel(r.cat || r.catLabel) || r.w == null) && typeof GameRooms !== "undefined") await GameRooms.load();
+  const rooms = [], guessed = [];
+  P.rooms.forEach((r) => {
+    const g = typeof GameRooms !== "undefined" ? GameRooms.find(r.label) : null;
+    let cat = catFromLabel(r.cat) || catFromLabel(r.catLabel) || (g && g.cat);
+    if (!cat) { cat = "combat"; guessed.push(r.name); }
+    const w = r.w != null ? r.w : g && g.w, h = r.h != null ? r.h : g && g.h;
+    if (!w || !h) { warn.push(`"${r.name}" has no size and is not a game room: left out (add its size, e.g. "${r.name} (3x2) -> ...").`); return; }
+    rooms.push({ x: r.x, y: r.y, w, h, cat, name: r.label || r.name, short: (g && g.short) || "" });
+  });
+  P.bonus.forEach((b) => rooms.push({ x: b.x, y: b.y, w: b.w, h: b.h, cat: "noncombat", name: "Bonus room", short: "BON" }));
+  if (guessed.length) warn.push(`Room type not known, counted as Other combat: ${guessed.slice(0, 6).join(", ")}${guessed.length > 6 ? ", ..." : ""}. Add the type in brackets, e.g. "Name [Laser] (2x2) -> 4, 7".`);
+  if (P.skipped.length) warn.push(`${plural(P.skipped.length, "line")} not read: ${P.skipped.slice(0, 3).map((s) => `line ${s.line} "${s.text.slice(0, 40)}"`).join(", ")}${P.skipped.length > 3 ? ", ..." : ""}.`);
+  if (!rooms.length) { note("bad", ["No rooms found in the text. It should look like the optimizer's Copy coordinates: one room per line, \"Name [Type] (3x2) -> x, y\"."]); $("myOut").hidden = true; return; }
+  if (!P.armor.length) warn.push("No armor line found (\"Armor (N): (x,y) (x,y) ...\"): armor measures are left out.");
+  const L = { rooms, armor: P.armor, lifts: P.lifts, vents: P.vents };
+  // hull: typed name, else the best guess
+  const ships = Hulls.search ? Hulls.search("") : [];
+  let hull = ships.find((s) => normName(s.name) === normName($("myHull").value));
+  const fits = guessHulls(L);
+  if (!hull && $("myHull").value.trim()) warn.push(`No hull named "${$("myHull").value.trim()}" in the ship list: guessed one from the layout instead.`);
+  let guessNote = "";
+  if (!hull) {
+    if (!fits.length) { note("bad", warn.concat(["No hull in the ship list fits every tile of this layout: type its hull's name."])); $("myOut").hidden = true; return; }
+    hull = fits[0].s;
+    $("myHull").value = hull.name;
+    guessNote = ` Hull guessed from the layout (it fills ${pct(fits[0].fill)} of it${fits.length > 1 ? `; next best ${fits.slice(1, 3).map((f) => `${f.s.name} ${pct(f.fill)}`).join(", ")}` : ""}).`;
+    if (fits[0].fill < 0.7) warn.push(`The layout fills only ${pct(fits[0].fill)} of the hull guessed for it (${hull.name}): type your hull's name if it is another one.`);
+    st.guess = { text, id: hull.id, note: guessNote };
+  } else if (st.guess && st.guess.text === text && st.guess.id === hull.id) guessNote = st.guess.note;   // (compared again unchanged)
+  const out = [];
+  const inHull = (x, y) => y >= 0 && y < hull.rows.length && x >= 0 && x < hull.rows[y].length && hull.rows[y][x] !== ".";
+  rooms.forEach((r) => { for (let y = r.y; y < r.y + r.h; y++) for (let x = r.x; x < r.x + r.w; x++) if (!inHull(x, y)) out.push(r.name); });
+  if (out.length) warn.push(`Not on the ${hull.name} hull: ${[...new Set(out)].slice(0, 5).join(", ")}. Is it the right hull?`);
+  note("warn", fromExample ? [] : warn);
+  const mine = ShipMeasures.measure(L, hull.rows);
+  // crew path: only known for a top layout (the optimizer's walking model runs in Python)
+  const rk = st.rank;
+  if (rk != null && st.tops.find((t) => t.rank === rk)) {
+    const v = st.tops.find((t) => t.rank === rk).v;
+    st.M.forEach((m, i) => { if (m.group === "crew") mine[m.key] = v[i]; });
+  }
+  const sameRanks = new Set(st.lays.filter((l) => l.ship_id === hull.id && l.rank !== rk).map((l) => l.rank));
+  st.rows = st.M.map((m, i) => {
+    const all = st.tops.map((t) => t.v[i]).filter((x) => x != null);
+    const same = st.tops.filter((t) => sameRanks.has(t.rank)).map((t) => t.v[i]).filter((x) => x != null);
+    const v = mine[m.key];
+    if (v == null || all.length < 5) return { m, v, all, same, skip: true };
+    const q = ShipMeasures.q3(all);
+    const below = all.filter((x) => x < v - 1e-9).length, above = all.filter((x) => x > v + 1e-9).length;
+    const sd = Math.sqrt(all.reduce((s, x) => s + (x - q[1]) ** 2, 0) / all.length);
+    const floor = m.kind === "%" ? 0.03 : 0.3;
+    // the hull's size is not a layout choice: shown, never flagged
+    const out = m.key === "n_hull" ? "" : v < q[0] - 1e-9 ? "lo" : v > q[2] + 1e-9 ? "hi" : "";
+    const size = out ? (out === "lo" ? v - q[0] : v - q[2]) / Math.max(sd, floor) : 0;
+    return { m, v, all, same, q, below, above, out, size };
+  });
+  const l = st.lays.find((x) => x.rank === rk);
+  const p = { rooms: rooms.map((r) => [r.x, r.y, r.w, r.h, r.cat, r.short || r.name.split(/\s+/).map((w) => w[0]).join("").slice(0, 3).toUpperCase(), r.name]),
+    armor: P.armor, lifts: P.lifts, vents: P.vents };
+  const title = l ? `${hull.name} layout of #${l.rank} ${l.name}` : `Your ${hull.name} layout`;
+  $("mySvg").innerHTML = drawShip(null, null, { p, rows: hull.rows, title }).svg;
+  const cnt = {};
+  rooms.forEach((r) => { cnt[r.cat] = (cnt[r.cat] || 0) + 1; });
+  $("myLegend").replaceChildren(...ROOM_CATEGORIES.filter((c) => cnt[c.id]).map((c) => el("span", {}, swatch(c.color), document.createTextNode(`${c.label} (${cnt[c.id]})`))),
+    el("span", {}, swatch("#e6b93c"), document.createTextNode("Armor")), el("span", {}, swatch("#38c6d9"), document.createTextNode("Lift")), el("span", {}, swatch("#f5f5f5"), document.createTextNode("Vent")));
+  const nl = new Set(P.lifts.map((s) => s[0])).size;
+  $("myInfo").textContent = `${title}: ${plural(rooms.length, "room")}, ${plural(P.armor.length, "armor tile")}, ${plural(nl, "lift column")}, ${plural(P.vents.length, "vent")} on ${hull.tiles} hull tiles.` + guessNote +
+    (rk == null ? " Crew-path measures need the optimizer's walking model: import the layout in the optimizer to see rooms off the crew path." : "");
+  // takeaways: the measures furthest outside the top ships' middle half
+  const offRows = st.rows.filter((r) => !r.skip && r.out).sort((x, y) => Math.abs(y.size) - Math.abs(x.size));
+  const n = st.tops.length;
+  const take = offRows.slice(0, 6).map((r) => {
+    const f = (x) => (r.m.kind === "%" ? pct(x) : fmt(x, 1));
+    const h = (MINE_HINTS[r.m.key] || {})[r.out];
+    return `${r.m.label}: yours ${f(r.v)}, top ships ${f(r.q[1])} (middle half ${f(r.q[0])}-${f(r.q[2])}); ` +
+      (r.out === "hi" ? `higher than ${r.below} of ${n}` : `lower than ${r.above} of ${n}`) + " top ships." + (h ? " " + h : "");
+  });
+  const ok = st.rows.filter((r) => !r.skip).length - offRows.length;
+  const sameL = st.lays.filter((x) => sameRanks.has(x.rank)).sort((x, y) => x.rank - y.rank);
+  const box = $("myTake");
+  box.replaceChildren(el("p", { text: offRows.length ? `Where your layout differs most from the top 100 (${ok} of ${ok + offRows.length} measures are within their middle half):`
+    : `Every measure is within the middle half of the top ships (${ok} measures).` }), el("ul", {}, ...take.map((t) => el("li", { text: t }))));
+  const sb = $("mySame");
+  sb.replaceChildren();
+  if (sameL.length) {
+    sb.append(el("h3", { text: `Top players on the ${hull.name}` }),
+      el("p", { class: "muted", text: `${plural(sameL.length, "top-100 player")} ${sameL.length === 1 ? "flies" : "fly"} this hull: the "Same hull" column is ${sameL.length === 1 ? "that ship" : "their median"}. Look at ${sameL.length === 1 ? "the" : "their"} layout${sameL.length === 1 ? "" : "s"}:` }),
+      el("div", { class: "inpage" }, ...sameL.slice(0, 12).map((x) => {
+        const b = el("a", { href: "#secGallery", text: `#${x.rank} ${x.name}` });
+        b.onclick = () => { $("galPick").value = String(x.rank); $("galPick").dispatchEvent(new Event("change")); };
+        return b;
+      })),
+      el("p", {}, el("a", { class: "btnlink small", href: optimizerLink(hull.id), text: "Open this hull in the optimizer" }),
+        document.createTextNode(" "), el("span", { class: "muted", text: "(its search starts from these players' layouts)" })));
+  } else {
+    sb.append(el("p", { class: "muted", text: rk != null ? `No other top-100 player flies the ${hull.name}, so there is no same-hull column.`
+      : `No top-100 player flies the ${hull.name}, so there is no same-hull column. The optimizer borrows layouts from top hulls of a similar shape for it.` }));
+  }
+  $("myOut").hidden = false;
+  if (!offRows.length && $("myGroup").value === "*out") $("myGroup").value = "";
+  renderMineTable();
+}
+function renderMineTable() {
+  const st = mineState, g = $("myGroup").value, n = st.tops.length;
+  const t = $("myTable");
+  t.replaceChildren(el("tr", {}, el("th", { text: "Measure" }), el("th", { class: "num", text: "Yours" }), el("th", { class: "num", text: "Top 100" }),
+    el("th", { class: "num", text: "Same hull" }), el("th", { text: "Where you stand" })));
+  const rows = st.rows.filter((r) => (g === "*out" ? !r.skip && r.out : !g || r.m.group === g));
+  const order = rows.filter((r) => !r.skip && r.out).sort((x, y) => Math.abs(y.size) - Math.abs(x.size))
+    .concat(rows.filter((r) => !r.skip && !r.out), rows.filter((r) => r.skip));
+  order.forEach((r) => {
+    const f = (x) => (x == null ? "-" : r.m.kind === "%" ? pct(x) : fmt(x, 1));
+    if (r.skip) {
+      t.append(el("tr", { class: "muted" }, el("td", { text: r.m.label }), el("td", { class: "num", text: r.v == null ? (r.m.group === "crew" ? "optimizer" : "-") : f(r.v) }),
+        el("td", { class: "num", text: r.all.length ? f(ShipMeasures.q3(r.all)[1]) : "-" }), el("td", { class: "num", text: r.same.length ? f(ShipMeasures.q3(r.same)[1]) : "-" }), el("td")));
+      return;
+    }
+    const lo = Math.min(...r.all, r.v), hi = Math.max(...r.all, r.v), span = hi - lo || 1;
+    const X = (x) => ((x - lo) / span) * 100;
+    const where = r.out === "hi" ? `higher than ${r.below} of ${n} top ships` : r.out === "lo" ? `lower than ${r.above} of ${n} top ships` : "within their middle half";
+    const bar = el("div", { class: "pos-track", role: "img", "aria-label": `Yours ${f(r.v)}: ${where}`, title: `Yours ${f(r.v)}: ${where}. Top ships ${f(Math.min(...r.all))} to ${f(Math.max(...r.all))}, middle half ${f(r.q[0])}-${f(r.q[2])}` },
+      el("div", { class: "pos-band", style: `left:${X(r.q[0])}%;width:${Math.max(1, X(r.q[2]) - X(r.q[0]))}%` }),
+      el("div", { class: "pos-dot" + (r.out ? " out" : ""), style: `left:${X(r.v)}%` }));
+    t.append(el("tr", { class: r.out ? "outrow" : "" }, el("td", { text: r.m.label, title: MINE_GROUPS[r.m.group] || r.m.group }), el("td", { class: "num" + (r.out ? " hi" : ""), text: f(r.v) }),
+      el("td", { class: "num", text: `${f(r.q[1])} (${f(r.q[0])}-${f(r.q[2])})` }),
+      el("td", { class: "num", text: r.same.length ? `${f(ShipMeasures.q3(r.same)[1])} (${r.same.length})` : "-" }),
+      el("td", { class: "standcell" }, bar, el("span", { class: "muted standtxt", text: where }))));
+  });
+}
+
+// ---------------------------------------------------------------- data loaded per tab
+// data/top_engine.json (Engine vs top 100, ~140 KB) and data/top_ships.json (every top ship's measures) are only
+// fetched when the tab that shows them is opened; the optimizer and Ship vs ship pages never load them.
+const lazyJson = {};
+const loadJson = (f) => lazyJson[f] || (lazyJson[f] = fetch(f).then((r) => (r.ok ? r.json() : null)).catch(() => null));
+const loaded = {};
+const tabLoaders = {
+  async optimizer(a) {
+    if (!a.engine_vs_top) {                       // (older data had it inside top_analysis.json)
+      $("evtText").textContent = "Loading the engine comparison...";
+      const d = await loadJson("data/top_engine.json");
+      if (d && d.engine_vs_top) a.engine_vs_top = d.engine_vs_top;
+    }
+    if (!engineSection(a)) {
+      $("secEngine").hidden = true;
+      document.querySelector('a[href="#secEngine"]')?.remove();
+    }
+    return true;
+  },
+  async mine(a) {
+    $("myMsg").replaceChildren(el("div", { class: "muted", text: "Loading the top ships' measures..." }));
+    const d = await loadJson("data/top_ships.json");
+    $("myMsg").replaceChildren();
+    if (!mineSection(a, Top100.layouts, d)) {
+      $("myMsg").replaceChildren(el("div", { class: "note warn", text: "The top ships' measures (data/top_ships.json) are not in this copy of the site yet: run tools/analyze_top.py." }));
+      $("myGo").disabled = true;
+    }
+    return true;
+  },
+};
+function loadTab(name) {
+  if (!tabLoaders[name]) return null;
+  if (loaded[name]) return loaded[name];
+  return (loaded[name] = tabLoaders[name](Top100.analysis).catch((e) => { console.error(e); }));
 }
 
 // ---------------------------------------------------------------- start
@@ -771,7 +1051,7 @@ Promise.all([Top100.load(), Hulls.load(false).catch(() => null)]).then(() => {
   armor(a); show("secArmor");
   if (structSection(a)) show("secStruct");
   benchmark(a); show("secCalib");
-  if (engineSection(a)) show("secEngine"); else document.querySelector('a[href="#secEngine"]')?.remove();
+  show("secEngine"); show("secMine");            // filled when their tab is first opened (tabLoaders)
   setupTabs();
 }).catch((e) => {
   console.error(e);
@@ -806,6 +1086,9 @@ function setupTabs() {
     });
     if (sec && !sec.classList.contains("tabpane") && scroll) sec.scrollIntoView({ block: "start" });
     else if (scroll) window.scrollTo(0, 0);
+    // a tab whose data loads on first open: scroll again once it is drawn (the section grew)
+    const wait = loadTab(name);
+    if (wait && sec && !sec.classList.contains("tabpane") && scroll) wait.then(() => sec.scrollIntoView({ block: "start" }));
   };
   document.querySelectorAll("#pageTabs a").forEach((x) => { x.href = "#" + x.dataset.tab; });
   // tab ids for the panes so #builds works

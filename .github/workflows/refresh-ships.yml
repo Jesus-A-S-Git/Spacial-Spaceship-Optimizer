@@ -35,7 +35,8 @@ jobs:
         run: |
           python3 tools/pixyship_fetch_layouts.py --top 100 --out build/top --delay 1
       - name: Analyse top-100 layouts and benchmark the optimizer
-        # writes data/top_layouts.json (compact) and data/top_analysis.json (stats, patterns, builds, power, gates)
+        # writes data/top_layouts.json (compact), data/top_analysis.json (stats, patterns, builds, power, gates),
+        # data/top_ships.json (every top ship's measures) and, with the benchmark, data/top_engine.json (Engine vs top 100)
         if: ${{ !inputs.game_data_only }}
         continue-on-error: true
         run: |
