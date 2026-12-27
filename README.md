@@ -234,6 +234,24 @@ optimizer learned:
   with theirs; the original weights value crew reaching every room so much that layouts end up with about
   25% less armor value than top ships. The top-player style closes most of that gap (results on the Top 100
   page, re-measured every two weeks; armor 5, connectivity 20). Command line: `--style top` or `STYLE = "top"` (optimizer section 12).
+  **Armor beside non-combat rooms** (`ARMOR_BESIDE_NONCOMBAT`, part of `TOP_STYLE`): armor may also sit on tiles that
+  touch a non-combat room, as long as it touches a combat room (only combat rooms count for armor value), and such
+  armor no longer costs the non-combat-room penalty `W_ISO` (a lift beside a bedroom still does). In the game armor
+  protects every room it touches, so a belt between a weapon deck and a bedroom deck protects the weapons as well as
+  any other belt; 15% of top players' armor touches a non-combat room too. Before, armor was kept off every such tile,
+  so the engine moved it to the hull edge, and the players' own layouts paid about 150 points of `W_ISO` per ship
+  under the engine's score. Timed benchmark (16 ships x 40 s, seeds 1-4, 64 runs, time limit in CPU seconds, base and
+  new side by side for seeds 3-4), each layout scored by the model it was searched with: mean score -448 -> -182
+  (better on 45 of 64; +60 without the dropped `W_ISO`), armor value 185.4 -> 187.3, cut-off pairs 161 -> 81 (3 runs
+  -> 1, the same 81 on both), travel 27.7 -> 27.7, detour 14.2 -> 12.5, combat rooms with no armor at all 0.97 ->
+  1.14 per run. Toward the players (means; players in brackets): armor in belts 53% -> 56% (75%), on the hull edge
+  27% -> 26% (15%), touching 2+ rooms 73% -> 76% (86%), elsewhere 13% -> 12% (4%); deck on deck 56% -> 55% (45%),
+  one row between decks 37% -> 38% (51%); lift length 73% -> 69% of the hull height (52%), floors per lift 6.3 ->
+  5.9 (3.3). Re-scored with the old score the new layouts lose 345 points on average (worse on 41 of 64), almost all
+  from the old armor rule itself: it cannot put armor beside a non-combat room, so it moves those tiles elsewhere,
+  which leaves rooms without armor (-133) and blocks tiles crew walked through (-152 in cut-off pairs); with the old
+  weights and the new armor rule the new layouts gain 267 (better on 40 of 64). The page sends its own weights
+  (`STYLES.top` in `js/app.js`), so it gets this only once `ARMOR_BESIDE_NONCOMBAT: 1` is added there.
 * **Walking** (*Armor, lifts and vents*): game-like walking, on by default. Crew walk through every room
   (optimizer `WALK_NONCOMBAT`), and Service Vents follow the game (optimizer `VENT_GAME_LINKS`, section 13, from the
   Pixel Starships wiki): vents move crew sideways only, connect to a room only where they touch its bottom row, and
@@ -392,6 +410,26 @@ optimizer learned:
   edge (players 13%) and 57% in belts between decks (players 78%; armor touching 2+ rooms 76% against 89%), gives
   reactors and shields more armor (5 tiles against 4) and other combat rooms less (2.5 against 3.4), and keeps reactors
   and shields off the hull edge (6% of their outline against 13%).
+  *What causes these differences* (same benchmark, 16 ships x 40 s, seeds 1-4):
+  *Security Gate beside a lift*: the benchmark ran without the page's `W_GATE` (and `W_BOOST`), so the gate habits
+  were not scored at all. With the page's values (now in `benchmark_top.py` `SITE`) 61% of the engine's Security Gates
+  stand beside a lift (median 67%; players 86%, median 100%); the figures above are from before that fix.
+  *Armor on the hull edge*: armor was kept off tiles touching a non-combat room (see *Armor beside non-combat rooms*
+  above). The other cause is the priority weight: a reactor or shield earns 3 points per armor tile up to 6 tiles, so
+  one tile on a reactor's outer side beats a belt tile between two weapons (2 points); 8.5% of the engine's armor is
+  hull-edge armor on a reactor or shield (players 2%), which is also why reactors and shields get 5 tiles and other
+  combat rooms 2.5 (players 4 and 3.4). Counting only the first 4 tiles of a reactor or shield 3 times
+  (`PRIORITY_FULL_ARMOR` = 4, off by default) moved reactor armor 4.6 -> 4.2 tiles but not to belts or other combat
+  rooms (belts 54% -> 53%, other combat rooms 2.5 -> 2.5) and lost 6 points of armor value; together with the armor
+  rule above (seeds 3-4): reactors 4.6 -> 4.1 tiles, other combat rooms 2.4 -> 2.5, belts 52% -> 53%, armor value
+  -3.6. Not used: the tiles a reactor gives up mostly go to other single rooms, not to belts.
+  *One tall lift*: not the score. With a lift costing 6 instead of 18 (`W_LIFT_COUNT`), no penalty for uneven lift
+  traffic (`W_LIFT_BALANCE` 50 -> 0; in the game crew do not queue for a lift, and players' second lifts carry a
+  quarter of the trips or less) or travel weighted 2.5 instead of 0.75, the engine still ends with one lift column
+  (mean 1.3-1.4 columns each). The starts have two lifts in two of three cases; the search removes one (that frees a
+  column and saves the lift cost) but cannot add one back in a full hull without moving many rooms at once.
+  *Vents*: a vent only scores by shortening crew paths, and with the low travel weight a vent tile rarely earns its
+  place; the hull-edge vents players use have no effect in the walking model, so nothing was changed for them.
 
 ## Builds (Top 100 page)
 

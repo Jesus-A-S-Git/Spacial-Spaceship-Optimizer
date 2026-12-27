@@ -20,7 +20,7 @@ import types
 MARKER = "# --------------------------------------------------------------- END CONFIG -"
 
 INT_KEYS = {"ARMOR_COUNT", "MAX_EMPTY_RUN", "LIFT_COST", "VENT_COUNT", "VENT_LINK_COST",
-            "MIN_LIFTS", "MAX_LIFTS", "START_LIFTS"}
+            "MIN_LIFTS", "MAX_LIFTS", "START_LIFTS", "PRIORITY_FULL_ARMOR", "ARMOR_BESIDE_NONCOMBAT"}
 FLOAT_KEYS = {"PRIORITY_WEIGHT", "W_ARMOR", "W_UNARMORED", "W_PRIORITY_UNARMORED", "W_FLOAT",
               "W_TRAVEL", "W_CORNER", "W_DISC", "CORNER_UNREACHABLE", "W_LIFT", "W_LTOUCH",
               "W_LIFT_BALANCE", "W_LIFT_COUNT", "W_GAP", "W_EMPTY", "W_RUN", "W_ISO", "W_SPREAD",

@@ -36,7 +36,7 @@ ROUNDS = 1                       # --rounds (time mode only)
 SRC = os.environ.get("BENCH_SRC") or os.path.join(ROOT, "python", "ship_layout_finder.py")
 # the website's defaults (js/app.js DEFAULTS.settings), armor count taken from the real ship
 SITE = dict(MIN_LIFTS=2, MAX_LIFTS=6, START_LIFTS=2, VENT_COUNT=8, VENT_LINK_COST=1, LIFT_COST=2, MAX_EMPTY_RUN=3,
-            W_PATTERN=3, W_SHELL=3, W_NC_CLUSTER=15, W_LIFT_DENSITY=20)
+            W_PATTERN=3, W_SHELL=3, W_NC_CLUSTER=15, W_LIFT_DENSITY=20, W_BOOST=20, W_GATE=10)
 
 
 def shape(m, state):
