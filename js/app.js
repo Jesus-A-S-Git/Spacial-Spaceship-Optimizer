@@ -88,7 +88,8 @@ const WEIGHT_GROUPS = [
     ["W_LIFT_BALANCE", "Unbalanced lift traffic"], ["W_LIFT_COUNT", "Cost per lift"]]],
   ["Space and zoning", [
     ["W_GAP", "Corridor tile"], ["W_EMPTY", "Unused interior tile"], ["W_POCKET", "Separate empty gap"], ["W_RUN", "Long empty run"],
-    ["W_ISO", "Non-combat room touching armor/lift"],
+    ["W_ISO", "Non-combat room touching a lift (or armor, when armor may not sit beside non-combat rooms)"],
+    ["ARMOR_BESIDE_NONCOMBAT", "Armor may sit beside non-combat rooms if it also touches a combat room (1 = yes, 0 = no)"],
     ["W_BONUS_3X2", "3x2 bonus room (reward per room)"], ["W_BONUS_2X2", "2x2 bonus room (reward per room, keep below 3x2)"]]],
   ["Priority spacing and vents", [
     ["W_SPREAD", "Priority room spacing reward"], ["SPREAD_CAP", "Spacing reward cap"], ["W_VENT", "Unlinked vent"]]],

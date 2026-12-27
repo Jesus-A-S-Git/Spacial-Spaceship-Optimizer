@@ -1479,8 +1479,8 @@ def main():
     ap.add_argument("--perturb", default="1,2,4,8,16,32,1,3,6,12", help="scramble strengths (random moves) for the comparisons")
     ap.add_argument("--page-data", action="store_true", help="only write top_page.json (the optimizer page's part of "
                     "top_analysis.json) and stop")
-    ap.add_argument("--engine-vs-top", metavar="BENCH_JSON", help="only add the Engine vs top 100 comparison to "
-                    "top_analysis.json, from a tools/benchmark_top.py --save file (its 'top' config), and stop")
+    ap.add_argument("--engine-vs-top", metavar="BENCH_JSON", help="only write the Engine vs top 100 comparison to "
+                    "data/top_engine.json, from a tools/benchmark_top.py --save file (its 'top' config), and stop")
     a = ap.parse_args()
     if a.page_data:
         return print("Wrote", write_page_data(a.out_dir))

@@ -83,7 +83,8 @@ for the sample hull. The optimizer page loads `data/top_page.json` (patterns, pr
 benchmark's armor totals), not the whole `top_analysis.json`; it falls back to that file when `top_page.json` is
 missing.
 
-**Top 100 page.** Five tabs: **Overview** (key numbers, top 10 vs the rest, trophies), **Builds** (build explorer,
+**Top 100 page.** Six tabs: **Overview** (key numbers, top 10 vs the rest, trophies), **Compare your ship** (paste
+your layout or pick a top one and see where it differs from the top 100), **Builds** (build explorer,
 offense/defense builds, power), **Ships & layouts** (hulls and the layout gallery), **Room placement** (rooms per ship,
 gates, hull edge, neighbours, armor and lifts) and **Optimizer check** (benchmark). Each tab starts with one line on
 what it shows; long tabs have quick links to their sections. Links can point at a tab (`analyze.html#builds`) or a
@@ -250,8 +251,9 @@ optimizer learned:
   5.9 (3.3). Re-scored with the old score the new layouts lose 345 points on average (worse on 41 of 64), almost all
   from the old armor rule itself: it cannot put armor beside a non-combat room, so it moves those tiles elsewhere,
   which leaves rooms without armor (-133) and blocks tiles crew walked through (-152 in cut-off pairs); with the old
-  weights and the new armor rule the new layouts gain 267 (better on 40 of 64). The page sends its own weights
-  (`STYLES.top` in `js/app.js`), so it gets this only once `ARMOR_BESIDE_NONCOMBAT: 1` is added there.
+  weights and the new armor rule the new layouts gain 267 (better on 40 of 64). The page's top-player style
+  (`STYLES.top` in `js/app.js`) sends `ARMOR_BESIDE_NONCOMBAT: 1`; original-style and custom weights keep 0 through a
+  one-time settings step, and *Scoring weights > Space and zoning* has a switch for it.
 * **Walking** (*Armor, lifts and vents*): game-like walking, on by default. Crew walk through every room
   (optimizer `WALK_NONCOMBAT`), and Service Vents follow the game (optimizer `VENT_GAME_LINKS`, section 13, from the
   Pixel Starships wiki): vents move crew sideways only, connect to a room only where they touch its bottom row, and
