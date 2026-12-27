@@ -1443,6 +1443,26 @@ def write_ship_measures(out_dir, ships, patterns, updated):
     with open(os.path.join(out_dir, "top_ships.json"), "w", encoding="utf-8") as f:
         json.dump(doc, f, ensure_ascii=False, separators=(",", ":"))
     return doc
+# ------------------------------------------------------------------ the optimizer page's part
+PAGE_KEYS = ("updated", "patterns", "priors", "recommend")
+
+
+def write_page_data(out_dir):
+    """Write out_dir/top_page.json: the part of top_analysis.json the optimizer and Ship vs ship pages use (learned
+    patterns and priors for scoring, the room recommender's table, the benchmark's armor totals per config), so they
+    do not download the whole file (js/top.js load({page: true}); the Top 100 page still reads all of it)."""
+    with open(os.path.join(out_dir, "top_analysis.json"), encoding="utf-8") as f:
+        doc = json.load(f)
+    page = {k: doc[k] for k in PAGE_KEYS if k in doc}
+    b = doc.get("benchmark")
+    if b and b.get("configs"):
+        page["benchmark"] = dict(updated=b.get("updated"), configs=[
+            dict(name=c.get("name"), optimizer=dict(armor_sum=(c.get("optimizer") or {}).get("armor_sum")),
+                 real=dict(armor_sum=(c.get("real") or {}).get("armor_sum"))) for c in b["configs"]])
+    out = os.path.join(out_dir, "top_page.json")
+    with open(out, "w", encoding="utf-8") as f:
+        json.dump(page, f, ensure_ascii=False, separators=(",", ":"))
+    return out
 
 
 # ------------------------------------------------------------------ main
@@ -1456,9 +1476,13 @@ def main():
     ap.add_argument("--rounds", type=int, default=2, help="optimise-then-refit rounds")
     ap.add_argument("--iters", type=int, default=400, help="search steps per ship and round")
     ap.add_argument("--perturb", default="1,2,4,8,16,32,1,3,6,12", help="scramble strengths (random moves) for the comparisons")
+    ap.add_argument("--page-data", action="store_true", help="only write top_page.json (the optimizer page's part of "
+                    "top_analysis.json) and stop")
     ap.add_argument("--engine-vs-top", metavar="BENCH_JSON", help="only add the Engine vs top 100 comparison to "
                     "top_analysis.json, from a tools/benchmark_top.py --save file (its 'top' config), and stop")
     a = ap.parse_args()
+    if a.page_data:
+        return print("Wrote", write_page_data(a.out_dir))
     if a.engine_vs_top:
         return patch_engine_vs_top(a.engine_vs_top, a.out_dir, a.ships)
     src = a.raw or os.path.join(a.out_dir, "top_layouts.json")
@@ -1518,7 +1542,8 @@ def main():
         save_engine_vs_top(out, evt)
     drop_stale_engine(out, updated)
     write_ship_measures(a.out_dir, ships, result["patterns"], updated)
-    print(f"Wrote top_layouts.json and top_analysis.json in {a.out_dir}")
+    write_page_data(a.out_dir)
+    print(f"Wrote top_layouts.json, top_analysis.json, top_page.json, top_ships.json in {a.out_dir}")
 
 
 if __name__ == "__main__":

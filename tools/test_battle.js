@@ -24,9 +24,11 @@ const N = 1500;
 ships.slice(0, 6).forEach((s) => { const r = BM.duel(s, s, N); ok(Math.abs(r.pA - 0.5) < 0.05, `self ${s.label}: ${pct(r.pA)}`); });
 
 // add rooms off the grid (no armor touches them), as a top-100 layout copy
-function withExtra(l, n, type, name, w, h, tag) {
+// reactor: also add a Small Reactor (off the grid too), so a counter is checked with the power to run it
+function withExtra(l, n, type, name, w, h, tag, reactor) {
   const c = JSON.parse(JSON.stringify(l));
   for (let i = 0; i < n; i++) c.rooms.push([1000 + i * 10, 1000, w, h, type, "X", name]);
+  if (reactor) c.rooms.push([2000, 2000, 3, 2, "Reactor", "X", "Small Reactor"]);
   const s = BM.fromTop(c); s.id += tag; s.label += tag; return s;
 }
 const stopShare = (rr) => (rr.dmg ? (rr.stopped + rr.shield) / rr.dmg : 0);
@@ -37,7 +39,12 @@ function check(kind, attackerKey, type, name, w, h, n) {
   const r0 = BM.duel(A, B, N, 7), r1 = BM.duel(A, Bx, N, 7);
   const s0 = stopShare(r0.a.role[attackerKey]), s1 = stopShare(r1.a.role[attackerKey]);
   ok(s1 > s0 + 0.05, `${kind}: ${A.label} (${A.weaponPower[attackerKey]} ${attackerKey} power) stopped ${pct(s0)} -> ${pct(s1)} with B +${n} ${name}`);
-  ok(r1.pB >= r0.pB - 0.01, `${kind}: B wins ${pct(r0.pB)} -> ${pct(r1.pB)}`);
+  // win rate: the counter rooms draw power, and B may have none to spare (then every room charges slower, which can
+  // cost more than the counter saves against a ship that does little of that damage). Both sides of the comparison
+  // get one extra reactor, so only the counter differs.
+  const Bp = withExtra(layouts[bi], 0, type, name, w, h, "+reactor", true), Bpx = withExtra(layouts[bi], n, type, name, w, h, `+${n} ${name}+reactor`, true);
+  const p0 = BM.duel(A, Bp, N, 7).pB, p1 = BM.duel(A, Bpx, N, 7).pB;
+  ok(p1 >= p0 - 0.01, `${kind}: B (with a reactor to power it) wins ${pct(p0)} -> ${pct(p1)}`);
 }
 check("missiles vs engines", "missile", "Engine", "Engine", 2, 2, 8);
 check("boarding vs gates", "board", "AntiTeleport", "Teleport Interdictor Gate", 1, 2, 4);

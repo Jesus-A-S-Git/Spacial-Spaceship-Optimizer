@@ -760,7 +760,7 @@ if (typeof document !== "undefined") (() => {
     $("pick" + S).addEventListener("change", (e) => { sides[side] = e.target.value; run(); });
   }
 
-  Promise.all([Top100.load(), Hulls.load(false).catch(() => null), fetch("data/rooms.json").then((r) => r.json())]).then(([top, , roomsJson]) => {
+  Promise.all([Top100.load({ page: true }), Hulls.load(false).catch(() => null), fetch("data/rooms.json").then((r) => r.json())]).then(([top, , roomsJson]) => {
     layouts = top.layouts.slice().sort((a, b) => a.rank - b.rank);
     if (!layouts.length) { $("loadMsg").textContent = "No top-100 data yet."; return; }
     BattleModel.setup(roomsJson, top.analysis);

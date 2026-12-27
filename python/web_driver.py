@@ -1063,6 +1063,11 @@ def _state_from(m, lay):
     return dict(pos=pos, lifts=lifts, vents=vents)
 
 
+def _span(a, b):
+    """'3-50', or '-3 to 50' when a number is negative ('y -3-50' reads badly)."""
+    return f"{a}-{b}" if a >= 0 and b >= 0 else f"{a} to {b}"
+
+
 def layout_problems(m, st):
     """Why a layout is not legal on this hull, one plain sentence per problem ([] = legal): rooms off the hull or on
     the wrong kind of tile, rooms on top of each other, lifts and vents on rooms, off the hull or touching."""
@@ -1098,10 +1103,10 @@ def layout_problems(m, st):
         for yy in range(y0, y1 + 1):
             t = (x, yy)
             if not m.free_tile(x, yy):
-                out.append(f"The lift at x={x} (y {y0}-{y1}) leaves the hull or crosses resource space at y={yy}.")
+                out.append(f"The lift at x={x} (y {_span(y0, y1)}) leaves the hull or crosses resource space at y={yy}.")
                 break
             if t in tiles:
-                out.append(f"The lift at x={x} (y {y0}-{y1}) runs through {_room_name(m, tiles[t])} at y={yy}.")
+                out.append(f"The lift at x={x} (y {_span(y0, y1)}) runs through {_room_name(m, tiles[t])} at y={yy}.")
                 break
             if t in lift_t:
                 out.append(f"Two lifts overlap at {x}, {yy}.")
@@ -1283,6 +1288,7 @@ def suggest_edits(cfg_json, source_path, emit_fn):
     # Asked again for the same layout (Look longer): go on where the last call stopped.
     ckey = (_TOOL_MOD[0], _state_key(st))
     prog = _EDITS.get(ckey)
+    resumed = prog is not None
     if prog is None:
         rng = random.Random(int(cfg.get("seed") or 7))
         # cheap edits first, so a short deadline still tries every room: moves to free spots, nudges, lifts and
@@ -1294,12 +1300,15 @@ def suggest_edits(cfg_json, source_path, emit_fn):
         rng.shuffle(sw)
         sw.sort(key=lambda j: 0 if j[1] in m.PRIORITY_SET else 1 if j[1] < m.NC else 2)
         prog = dict(rng=rng, jobs=cheap + [("lifts", None), ("vents", None)] + sw, next=0, best_by={},
-                    seen={_state_key(st)}, checked=0, total=0)
+                    seen={_state_key(st)}, checked=0, total=0, elapsed=0.0)
         _EDITS[ckey] = prog
         while len(_EDITS) > 6:
             del _EDITS[next(iter(_EDITS))]
     rng, jobs, best_by, seen = prog["rng"], prog["jobs"], prog["best_by"], prog["seen"]
     checked, total = prog["checked"], prog["total"]
+    # a job cut off by the deadline runs again in full next time, so its candidates count once: in the counts kept for
+    # the next call only when it finished (the counts reported now include the part done)
+    part_checked = part_total = 0
     while prog["next"] < len(jobs):
         if time.time() > deadline:
             break
@@ -1310,12 +1319,12 @@ def suggest_edits(cfg_json, source_path, emit_fn):
             cands = m.vent_tweaks(st)
         else:
             cands = m.room_tweaks(st, r, rng, (kind,))
-        total += len(cands)
+        part_total, part_checked = len(cands), 0
         for cand in cands:
             if time.time() > deadline:
                 break
             k = _state_key(cand)
-            checked += 1
+            part_checked += 1
             if k in seen:
                 continue
             seen.add(k)
@@ -1330,7 +1339,11 @@ def suggest_edits(cfg_json, source_path, emit_fn):
                 best_by[subj] = (rr[0], m.clone(cand), rr)
         else:
             prog["next"] += 1              # (a job cut off by the deadline runs again in full next time)
+            checked += part_checked
+            total += part_total
+            part_checked = part_total = 0
     prog["checked"], prog["total"] = checked, total
+    checked, total = checked + part_checked, total + part_total
     done_jobs = prog["next"]
     # several subjects can find the same edit (a swap of A and B from A and from B): keep it once
     ranked, keys = [], set()
@@ -1357,6 +1370,8 @@ def suggest_edits(cfg_json, source_path, emit_fn):
         edits.append(dict(text=text, gain=gain, score_gain=sc - base[0], rooms=moved, main=main, marks=marks, layout=lay))
     edits.sort(key=lambda e: (-round(e["gain"], 6), -e["score_gain"]))
     edits = edits[:want]
+    prog["elapsed"] = prog.get("elapsed", 0.0) + (time.time() - t0)
+    # elapsed: this call; elapsed_total: every call for this layout (a call that only reads the kept results takes ~0 s)
     emit(dict(type="edits", id=rid, base_score=base[0], base_final_score=base_final_score, edits=edits,
               checked=checked, total=total, jobs=len(jobs), jobs_done=done_jobs, complete=done_jobs == len(jobs),
-              elapsed=time.time() - t0))
+              elapsed=time.time() - t0, elapsed_total=prog["elapsed"], resumed=resumed))

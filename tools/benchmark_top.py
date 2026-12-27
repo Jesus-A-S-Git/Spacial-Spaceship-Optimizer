@@ -320,6 +320,7 @@ def main():
         had = A.save_engine_vs_top(a.into, evt, doc) or had
         if not evt and had:
             print("Engine vs top 100 left out (no plain top config in this run); the old comparison was removed")
+        A.write_page_data(os.path.dirname(os.path.abspath(a.into)))     # the optimizer page's part (top_page.json)
     if a.compare:
         with open(a.compare, encoding="utf-8") as f:
             base = json.load(f)

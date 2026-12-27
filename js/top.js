@@ -1,14 +1,19 @@
 "use strict";
-// Top-100 ladder data (data/top_layouts.json + data/top_analysis.json, built every two weeks by the GitHub Action
+// Top-100 ladder data (data/top_layouts.json + data/top_analysis.json or its page part data/top_page.json, built every two weeks by the GitHub Action
 // with tools/pixyship_fetch_layouts.py and tools/analyze_top.py).
 const Top100 = (() => {
   let layouts = null, analysis = null, loading = null;
 
-  function load() {
+  const getJson = (url) => fetch(url).then((r) => (r.ok ? r.json() : null)).catch(() => null);
+  // opts.page: only what the optimizer and Ship vs ship pages use (data/top_page.json: patterns, priors, recommend and
+  // the benchmark summary, a fraction of top_analysis.json; tools/analyze_top.py write_page_data). Falls back to the
+  // full file when it is missing. The Top 100 page loads the full file.
+  function load(opts) {
     if (!loading) {
+      const page = opts && opts.page;
       loading = Promise.all([
-        fetch("data/top_layouts.json").then((r) => (r.ok ? r.json() : null)).catch(() => null),
-        fetch("data/top_analysis.json").then((r) => (r.ok ? r.json() : null)).catch(() => null),
+        getJson("data/top_layouts.json"),
+        page ? getJson("data/top_page.json").then((a) => a || getJson("data/top_analysis.json")) : getJson("data/top_analysis.json"),
       ]).then(([l, a]) => {
         layouts = l && Array.isArray(l.layouts) ? l.layouts : [];
         analysis = a;

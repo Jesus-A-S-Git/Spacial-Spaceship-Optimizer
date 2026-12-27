@@ -29,7 +29,8 @@ ship-optimizer-site/
 │   ├── ships.json               every ship hull, built by tools/build_ship_list.py
 │   ├── rooms.json               every room design (size, type), built by tools/build_room_list.py
 │   ├── top_layouts.json         top-100 ladder layouts (compact), built by tools/analyze_top.py
-│   ├── top_analysis.json        top-100 statistics, learned patterns and calibrated weights
+│   ├── top_analysis.json        top-100 statistics, learned patterns and calibrated weights (Top 100 page)
+│   ├── top_page.json            the part of top_analysis.json the optimizer and Ship vs ship pages use (~60 KB)
 │   ├── top_ships.json           every top ship's per-layout measures (Compare your ship tab, loaded on open)
 │   └── top_engine.json          Engine vs top 100 (Optimizer check tab, loaded on open)
 ├── tools/
@@ -41,7 +42,9 @@ ship-optimizer-site/
 │   ├── benchmark_top.py         measures how close the optimizer gets to real top ships (16 ships, 4 setups); --save / --compare check engine changes
 │   ├── test_layout_tools.py     checks the layout tools (score an imported layout, suggested edits, clean-up only)
 │   ├── test_layoutio.js         checks that Import a layout reads Copy coordinates (and variations) back exactly
-│   └── test_shipmeasures.js     checks js/shipmeasures.js against the Python measures on every top layout
+│   ├── test_shipmeasures.js     checks js/shipmeasures.js against the Python measures on every top layout
+│   ├── test_recommend.js        checks the room recommender
+│   └── test_battle.js           checks the Ship vs ship mock model
 ├── .github/workflows/refresh-ships.yml   rebuilds all data every two weeks (ships, rooms, top 100)
 ├── .nojekyll                    tells GitHub Pages to serve files as-is
 └── README.md
@@ -68,8 +71,17 @@ layout pasted as text (your ship as it is in the game, or a result you copied ea
 and shows it as its own tab (**Imported**). Under every layout, *Find better edits* lists the best single hand edits
 with their score gain; *Apply* makes the edit (tab **Edited**, or **Imported +2 edits**; *Undo last edit* goes back)
 and looks for the next one. *Search from this layout* starts a search from it; *Clean up this layout (1 min)* runs
-only the final clean-up on it. Imported and edited layouts are kept in the browser (up to four tabs; *Close this tab*
-removes one).
+only the final clean-up on it. Imported and edited layouts are kept in the browser with their last five edits (up to
+four tabs; *Undo last edit* still works after a reload; *Close this tab* removes one). When the scoring settings change
+(weights, armor sweet spots, bonus rooms, walking rules, learning from the top 100), your own tabs are scored again
+with the new settings a moment later (and when shown); found layouts keep the score they were found with: their tabs
+show it with a `*` and a note says so until the next search. Stored tabs or results that do not draw (from an older
+page, or damaged) are left out (`LayoutIO.layoutProblem`).
+
+Until a ship is picked the page uses a sample hull: step 1 stays open and results for it carry a note that they are
+for the sample hull. The optimizer page loads `data/top_page.json` (patterns, priors, the recommender table and the
+benchmark's armor totals), not the whole `top_analysis.json`; it falls back to that file when `top_page.json` is
+missing.
 
 **Top 100 page.** Five tabs: **Overview** (key numbers, top 10 vs the rest, trophies), **Builds** (build explorer,
 offense/defense builds, power), **Ships & layouts** (hulls and the layout gallery), **Room placement** (rooms per ship,
@@ -92,7 +104,11 @@ Armor (45): (3,4) (4,4) ...
 ```
 
 Small variations are read too: no `[type]`, no `(WxH)` (the size then comes from the room list), `at`, `:` or `=`
-instead of `->`, `(4, 7)` or `x 4 y 7`, list bullets, lines in any order, `Lift x=9 y 1 to 6`. Rooms are matched to
+instead of `->`, `(4, 7)` or `x 4 y 7`, list bullets, lines in any order, `Lift x=9 y 1 to 6`, `Vent: 9, 3`. A line
+that starts with *Lift* but has no lift range is read as a room (`Lift Room (2x2) -> 3, 4`). Lines that are not
+understood are left out and the message says why for the first one (more than two numbers for a position, as in
+`Vent -> 3, 4, 5`; a size with no room name, as in `3x2 -> 1, 1`; ...). A number used twice (`Bedroom #1` on two lines)
+keeps both rooms and says so. *Check and score* also runs with Ctrl+Enter; Escape closes the box. Rooms are matched to
 the room list by name and size (`Bedroom #2` is the second Bedroom), then a renamed room by type and size. If the
 layout and the room list do not match, the page says which rooms are unknown or how the counts differ, and offers
 *Use this layout's room list* (the room list is replaced by the layout's rooms, types from the `[type]` labels or the
@@ -115,7 +131,11 @@ each scored in full, never one that cuts off more combat rooms. It stops after 5
 per room, best first, with the score gain and a short description ("Swap Shield Generator with Small Reactor #2",
 "Move Bridge 2 right (shoves Car Garage 3 left)", "Remove the lift at x=6"). Cheap edits (moves, nudges, lifts,
 vents) go first, so every room is tried within the first seconds; the swaps follow (priority rooms first). When it
-did not get through every edit, *Look longer (20 s)* goes on from where it stopped. Pointing at an edit (or
+did not get through every edit, *Look longer (20 s)* goes on from where it stopped (the counts and seconds shown are
+for all the calls on this layout together; a job cut off by the time limit is counted once). *Cancel* stops a running
+edit search (the tool worker is ended, Python cannot be interrupted, and a new one starts loading at once); *Import*
+while an edit search runs stops it the same way, so the import is not held up. *Reset everything* and *Load settings
+file* end the tool worker too. Pointing at an edit (or
 tabbing to its *Apply*) dims the picture and outlines the rooms, lifts and vents it moves: dashed gold where they are,
 blue where they go, with an arrow. *Apply* switches to the edited layout (already scored) and looks for the next edit,
 so a few clicks do what a long session of hand tweaks used to; *Undo last edit* steps back. When no single edit
@@ -586,8 +606,9 @@ default ammo; the breakdown counts them ("Rooms with estimated combat stats"). A
 github.com/PSS-Tools-Development/pssapi.py test cassettes) when the live API cannot be reached.
 
 Checks: `node tools/test_battle.js` (self-matches 48-52% at 1500 fights; each counter works in the right direction:
-adding engines, Interdictor Gates, traps, anti-craft or shield generators stops more of the matching weapon and does not
-lower the defender's win chance; engines dodge 91% of an 11-power missile load but 62% of a 41-power one; plus: the stats
+adding engines, Interdictor Gates, traps, anti-craft or shield generators stops more of the matching weapon and, with a
+reactor to power the added rooms (on both sides of the comparison), does not lower the defender's win chance: without
+one the extra power draw slows every room, which against a ship that boards little costs more than the gates save; engines dodge 91% of an 11-power missile load but 62% of a 41-power one; plus: the stats
 come from the game data, missiles are never soaked by shields, armor cuts lasers but not boarders, cloak makes shots miss
 and an enemy radar ends it; against a copy of itself with half the reactors a ship wins ~90%, without shields ~79%,
 without engines ~63%, without armor ~53%).
@@ -625,5 +646,8 @@ Open http://localhost:8000
 - Settings are remembered in your browser (localStorage).
 - Pyodide is loaded from the jsDelivr CDN, pinned to v0.26.4 in `js/worker.js`.
 - The worker answers three messages: `start` (a search, `web_driver.run`), `score` (one given layout,
-  `web_driver.score_layout`, answered with `scored`) and `edits` (`web_driver.suggest_edits`, answered with `edits`);
+  `web_driver.score_layout`, answered with `scored`) and `edits` (`web_driver.suggest_edits`, answered with `edits`:
+  `checked`, `total`, `elapsed` this call, `elapsed_total` all calls for that layout, `resumed`);
   the two layout tools carry an `id` and run in a worker of their own, apart from the search.
+- `data/top_page.json` is written by `tools/analyze_top.py` (`write_page_data`, at the end of a run, or alone with
+  `--page-data`) and by `tools/benchmark_top.py --into` (the benchmark totals).
