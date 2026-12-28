@@ -142,3 +142,32 @@ section.panel { scroll-margin-top: 70px; }
 @media (max-width: 600px) {
   #exTable td.typecell { white-space: normal; overflow-wrap: anywhere; min-width: 0; }
 }
+
+/* ---- Compare your ship: where your value stands among the top ships ---- */
+.myhull { align-items: center; gap: 8px; margin-top: 8px; }
+.myhull input { flex: 1 1 220px; min-width: 0; }
+#myText { margin-top: 8px; }
+td.standcell { min-width: 150px; }
+.pos-track { position: relative; height: 14px; background: var(--track); box-shadow: inset 0 0 0 1px var(--border); margin: 2px 6px; }
+.pos-band { position: absolute; top: 3px; bottom: 3px; background: var(--accent-dim); box-shadow: inset 0 0 0 1px rgba(92, 200, 255, .45); }
+.pos-dot { position: absolute; top: 1px; width: 10px; height: 12px; margin-left: -5px; background: var(--text); box-shadow: 0 0 0 2px var(--panel); }
+.pos-dot.out { background: var(--gold); }
+.standtxt { display: block; font-size: var(--fs-xs); }
+#myTable td.hi { background: none; box-shadow: none; color: var(--gold); }
+@media (max-width: 600px) {
+  /* measure on its own line, numbers and the bar under it */
+  #myTable { display: block; }
+  #myTable tbody { display: contents; }
+  #myTable tr { display: grid; grid-template-columns: 56px minmax(0, 1fr) 64px; column-gap: 8px; border-bottom: 1px solid var(--border); }
+  #myTable tr:first-child { display: none; }
+  #myTable td { border-bottom: 0; padding-left: 0; padding-right: 0; }
+  #myTable td:nth-child(1) { grid-column: 1 / -1; padding: 6px 4px 0; font-weight: 600; }
+  #myTable td:nth-child(2) { grid-column: 1; padding-left: 4px; text-align: left; }
+  #myTable td:nth-child(2)::before { content: "Yours "; color: var(--muted); font-weight: 400; }
+  #myTable td:nth-child(3) { grid-column: 2; text-align: left; }
+  #myTable td:nth-child(3)::before { content: "Top 100 "; color: var(--muted); }
+  #myTable td:nth-child(4) { grid-column: 3; text-align: right; }
+  #myTable td:nth-child(4)::before { content: "Hull "; color: var(--muted); }
+  #myTable td:nth-child(5) { grid-column: 1 / -1; padding: 0 4px 6px; }
+  #myTable td:nth-child(2)::before, #myTable td:nth-child(3)::before, #myTable td:nth-child(4)::before { display: block; font-size: 11px; }
+}

@@ -35,6 +35,8 @@
       <div class="bar"><div id="barFill"></div></div>
       <div id="progressText" class="muted"></div>
       <div id="errorBox" class="error" hidden></div>
+      <div id="sampleNote" class="note warn" hidden>This is the sample hull the page starts with.
+        <button type="button" class="linkbtn" data-tab="hull">Pick your ship</button> in step 1 to get a layout you can build.</div>
 
       <div id="emptyMsg" class="empty">
         <h2>Find the best layout for your ship</h2>
@@ -58,7 +60,8 @@
           It is checked against the hull and room list in the settings. Armor and bonus rooms are placed by the engine.</p>
         <textarea id="importText" rows="9" spellcheck="false" aria-label="Layout to import" placeholder="Shield Generator [Shield generator] (3x2) -> 12, 5&#10;Bedroom #1 [Bedroom] (3x2) -> 2, 1&#10;Lift column x=9: y 1-6&#10;Vent (1x1) -> 15, 4"></textarea>
         <div class="toolbar tight">
-          <button type="button" id="importGo" class="primary small">Check and score</button>
+          <button type="button" id="importGo" class="primary small" title="Ctrl+Enter">Check and score</button>
+          <button type="button" id="importStop" class="small" hidden>Cancel</button>
           <button type="button" id="importFileBtn" class="small" title="A .txt saved with Download coordinates or a .json saved with Download layout">Load file</button>
           <input type="file" id="importFile" accept=".txt,.json,text/plain,application/json" hidden>
           <button type="button" id="importCancel" class="small">Close</button>
@@ -96,7 +99,7 @@
           <button type="button" id="closeMineBtn" class="small" hidden title="Remove this imported / edited layout">Close this tab</button>
           <span id="editMsg" class="muted" role="status"></span>
         </div>
-        <div id="editsBox" class="editsbox" hidden></div>
+        <div id="editsBox" class="editsbox" tabindex="-1" aria-label="Suggested edits" hidden></div>
         <h3>Score <span id="scoreVal"></span></h3>
         <div id="layoutWarn" class="note warn" hidden></div>
         <div id="stats" class="stats"></div>

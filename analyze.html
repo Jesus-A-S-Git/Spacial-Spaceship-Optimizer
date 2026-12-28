@@ -25,6 +25,7 @@
     <div id="loadMsg" class="panel muted" role="status" aria-live="polite">Loading top-100 data...</div>
     <nav class="pagetabs" id="pageTabs" hidden role="tablist" aria-label="Top 100 analysis sections">
       <a href="#overview" role="tab" data-tab="overview">Overview</a>
+      <a href="#mine" role="tab" data-tab="mine">Compare your ship</a>
       <a href="#builds" role="tab" data-tab="builds">Builds</a>
       <a href="#ships" role="tab" data-tab="ships">Ships & layouts</a>
       <a href="#placement" role="tab" data-tab="placement">Room placement</a>
@@ -37,7 +38,7 @@
     </section>
     <section class="panel" id="secTiers" hidden>
       <h2>What the top 10 do differently</h2>
-      <p class="muted">Average per ship in each rank band. Shaded cells are the highest of the four bands.</p>
+      <p class="muted">Average per ship in each rank band. Shaded cells are the highest of the four bands (where the bands differ by 5% or more).</p>
       <div class="tablewrap free"><table id="tierTable"></table></div>
       <h3>Main weapon by rank band</h3>
       <div id="weaponMix" class="stack"></div>
@@ -51,6 +52,41 @@
       <p class="muted">Rank correlation between trophies and each measure over the top 100 (+1 = always more trophies with more
         of it, 0 = no link, -1 = always fewer). Bars reach the end at &plusmn;0.5. The top 100 are close together, so these links are weak: read them as hints, not rules.</p>
       <div id="trophyBars" class="dbars"></div>
+    </section>
+    </div>
+    <div class="tabpane" data-tab="mine" hidden>
+      <p class="tabintro">Paste your layout and see where it differs from the top 100: decks, armor, lifts, vents, hull edge and gates, measured the same way as on the other tabs, against all top ships and against top players on your hull.</p>
+    <section class="panel" id="secMine" hidden>
+      <h2>Compare your ship with the top 100</h2>
+      <div class="importbox">
+        <p class="muted" id="myHelp">In the optimizer, <b>Copy coordinates</b> (under the layout) and paste the text here, or the JSON of
+          <b>Download layout</b>. The hull is guessed from where the rooms sit; pick it if the guess is wrong. Or start from a top-100 layout.</p>
+        <label class="muted" for="myExample">Start from a top-100 layout</label>
+        <div class="toolbar"><select id="myExample"></select></div>
+        <textarea id="myText" rows="8" spellcheck="false" aria-label="Your layout (Copy coordinates text)" aria-describedby="myHelp"
+          placeholder="Shield Generator [Shield generator] (3x2) -> 12, 5&#10;Bedroom #1 [Bedroom] (3x2) -> 2, 1&#10;Lift column x=9: y 1-6&#10;Vent (1x1) -> 15, 4&#10;Armor (45): (3,4) (4,4) ..."></textarea>
+        <div class="toolbar myhull">
+          <label for="myHull">Hull</label>
+          <input type="text" id="myHull" list="myHullList" autocomplete="off" placeholder="guessed from the layout">
+          <datalist id="myHullList"></datalist>
+          <button type="button" id="myGo">Compare</button>
+        </div>
+        <div id="myMsg" role="status" aria-live="polite"></div>
+      </div>
+      <div id="myOut" hidden>
+        <div id="myInfo" class="muted"></div>
+        <div id="myTake" class="takeaways"></div>
+        <div id="mySvg" class="layoutbox"></div>
+        <div id="myLegend" class="legend"></div>
+        <h3>Measure by measure</h3>
+        <p class="muted">Your value against the top 100 (median and middle half of the ships) and against the top players who fly
+          the same hull. <i>Where you stand</i>: the dot is your value among the top ships, from their lowest (left) to their highest
+          (right); the band is their middle half. Rows outside the middle half come first. Higher or lower is not better or worse by
+          itself: it shows what top players do differently.</p>
+        <div class="toolbar"><select id="myGroup" aria-label="Measure group"></select></div>
+        <div class="tablewrap free"><table id="myTable"></table></div>
+        <div id="mySame"></div>
+      </div>
     </section>
     </div>
     <div class="tabpane" data-tab="builds" hidden>
@@ -115,6 +151,7 @@
       <div class="toolbar">
         <select id="galPick" aria-label="Player"></select>
         <a id="galOpen" class="btnlink" href="#">Open this hull in the optimizer</a>
+        <a id="galCompare" class="btnlink" href="#mine">Compare with the top 100</a>
       </div>
       <div id="galInfo" class="muted"></div>
       <div id="galBuild" class="buildlabel"></div>
@@ -256,6 +293,8 @@
   <script src="js/hulls.js"></script>
   <script src="js/gamerooms.js"></script>
   <script src="js/top.js"></script>
+  <script src="js/layoutio.js"></script>
+  <script src="js/shipmeasures.js"></script>
   <script src="js/analyze.js"></script>
 </body>
 </html>

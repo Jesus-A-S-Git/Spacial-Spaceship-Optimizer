@@ -95,6 +95,12 @@ for (const d of dump) {
   rows3[ri].name = "My " + rows3[ri].name;
   const mn = LayoutIO.match(p, rows3, kindOf, labelOf);
   ok(mn.ok && mn.renamed.length === 1 && same(mn.state, want), `${d.ship}: renamed room not matched by type: ${mn.problems.join(" ")}`);
+  // a stored tab or result the page can draw; broken ones are told apart
+  ok(LayoutIO.layoutProblem(l) === null, `${d.ship}: layoutProblem on a real layout: ${LayoutIO.layoutProblem(l)}`);
+  const broken = [Object.assign({}, l, { rooms: undefined }), Object.assign({}, l, { stats: {} }), Object.assign({}, l, { bonus: [{ x: 1 }] }),
+    Object.assign({}, l, { lifts: [[1, 2]] }), Object.assign({}, l, { grid: "xx" }), Object.assign({}, l, { score: "1" }), null, 5,
+    Object.assign({}, l, { armor: [[1, null]] }), Object.assign({}, l, { stats: Object.assign({}, l.stats, { lift_usage: null }) })];
+  broken.forEach((b, k) => ok(typeof LayoutIO.layoutProblem(b) === "string", `${d.ship}: broken layout ${k} not caught`));
   console.log(`${d.ship}: ${l.rooms.length} rooms, ${l.lifts.length} lifts, ${l.vents.length} vents read back`);
 }
 // odd input
@@ -103,6 +109,25 @@ const one = LayoutIO.parse("Bedroom #2 (3x2) -> 4, 7\nBedroom #1 (3x2) -> 1, 7\n
 ok(one.rooms.length === 2 && one.rooms[0].label === "Bedroom" && one.rooms[0].n === 2 && same(one.lifts, [[9, 2, 7]]), "names with #n / reversed lift ends");
 const mo = LayoutIO.match(one, [{ name: "Bedroom", cat: "crew", w: 3, h: 2, count: 2 }], kindOf, labelOf);
 ok(mo.ok && same(mo.state.pos, [[1, 7], [4, 7]]), "rooms of one row sorted by their #n");
+// lines that look like something else, and lines that are almost right: never read as something they are not
+const odd = LayoutIO.parse(["Lift Room (2x2) -> 3, 4", "Vent -> 3, 4, 5", "3x2 -> 1,1", "(3x2) -> 1,1", "Foo (3x2) -> 3, 4, 5",
+  "Lift column x=5: y -3-5", "Lift junk", "Vent: 9, 3", "Service Vent at (3, 4)", "Vents 7,8"].join("\n"));
+ok(odd.rooms.length === 1 && odd.rooms[0].name === "Lift Room" && odd.rooms[0].w === 2 && odd.rooms[0].x === 3, "a room named Lift ...: " + JSON.stringify(odd.rooms));
+ok(same(odd.vents, [[9, 3], [3, 4], [7, 8]]), "vents: " + JSON.stringify(odd.vents));
+ok(same(odd.lifts, [[5, -3, 5]]), "lift with a negative y: " + JSON.stringify(odd.lifts));
+ok(same(odd.skipped.map((x) => x.line), [2, 3, 4, 5, 7]) && odd.skipped.every((x) => x.why), "skipped lines and why: " + JSON.stringify(odd.skipped));
+ok(/more than two/.test(odd.skipped.find((x) => x.line === 5).why) && /no room name/.test(odd.skipped.find((x) => x.line === 3).why), "why a line was skipped");
+// the same #n twice: both kept, and said
+const dup = LayoutIO.parse("Bedroom #1 (3x2) -> 4, 7\nBedroom #1 (3x2) -> 1, 7");
+const md = LayoutIO.match(dup, [{ name: "Bedroom", cat: "crew", w: 3, h: 2, count: 2 }], kindOf, labelOf);
+ok(md.ok && md.duplicates.length === 1 && /lines 1 and 2/.test(md.duplicates[0]), "duplicate #n: " + JSON.stringify(md.duplicates));
+// long lines stay fast (the patterns are linear once whitespace runs are one space)
+{
+  const t0 = Date.now();
+  const big = LayoutIO.parse("Foo" + " ".repeat(20000) + "-> 1, 2\n" + "a ".repeat(20000) + "-> 1\nArmor (5000): " + "(1,2) ".repeat(5000));
+  const ms = Date.now() - t0;
+  ok(ms < 500 && big.rooms.length === 1 && big.armor.length === 5000, `long lines took ${ms} ms`);
+}
 if (!process.argv[2]) fs.unlinkSync(dumpFile);
 console.log(fails ? `FAILED ${fails} of ${checks} checks` : `OK (${checks} checks)`);
 process.exit(fails ? 1 : 0);

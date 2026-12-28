@@ -54,8 +54,11 @@ const LayoutIO = (() => {
     }
     const out = { rooms: [], bonus: [], lifts: [], vents: [], armor: [], skipped: [], format: "text" };
     text.split(/\r?\n/).forEach((raw, i) => {
-      const line = raw.replace(/^\s*(?:[-*•]|\d+[.)])\s+/, "").trim();     // list bullets
+      // whitespace runs become one space first: the patterns below then stay linear on any line
+      const line = raw.replace(/\s+/g, " ").replace(/^ ?(?:[-*•]|\d+[.)]) /, "").trim();     // list bullets
       if (!line || /^(#|\/\/)/.test(line)) return;
+      const skip = (why) => out.skipped.push({ line: i + 1, text: raw.trim().slice(0, 200), why });
+      if (line.length > 4000 && !/^armou?r\b/i.test(line)) { skip("line too long"); return; }
       let m;
       if (/^bonus rooms?\s*:/i.test(line)) return;                         // "Bonus rooms: 2 3x2, 1 2x2" (a summary)
       if (/^armou?r\b/i.test(line)) {                                       // "Armor (45): (3,4) (4,4) ..."
@@ -64,18 +67,25 @@ const LayoutIO = (() => {
         return;
       }
       if (/^lift\b/i.test(line)) {                                          // "Lift column x=5: y 2-7"
-        m = /x\s*=?\s*(\d+)\D+?y\s*=?\s*(\d+)\s*(?:-|–|to|\.\.)\s*(\d+)/i.exec(line) ||
-          /(\d+)\s*[, ]\s*(\d+)\s*(?:-|–|to|\.\.)\s*(\d+)\s*$/i.exec(line);  // "Lift -> 5, 2-7"
+        m = /x ?=? ?(-?\d+)[^\d-]+?y ?=? ?(-?\d+) ?(?:-|–|to|\.\.) ?(-?\d+)/i.exec(line) ||
+          /(-?\d+) ?[, ] ?(-?\d+) ?(?:-|–|to|\.\.) ?(-?\d+)$/i.exec(line);  // "Lift -> 5, 2-7"
         if (m) { out.lifts.push([+m[1], Math.min(+m[2], +m[3]), Math.max(+m[2], +m[3])]); return; }
-        out.skipped.push({ line: i + 1, text: raw.trim() });
-        return;
+        // not a lift column: a room whose name starts with "Lift" ("Lift Room (2x2) -> 3, 4") is read below
+        if (!XY.exec(line)) { skip("a lift needs a column and a y range, e.g. \"Lift column x=5: y 2-7\""); return; }
       }
-      if (/^(service\s+)?vent\b/i.test(line) && (m = XY.exec(line) || /(-?\d+)\s*,\s*(-?\d+)\s*$/.exec(line))) {
-        out.vents.push([+m[1], +m[2]]);
+      if (/^(service )?vents?\b/i.test(line)) {
+        // "Vent (1x1) -> 9, 3", "Vent: 9, 3", "Vent 9, 3": exactly two numbers after the word (and the size)
+        const tail = line.replace(/^(service )?vents? ?(\( ?1 ?[x×] ?1 ?\))?/i, "");
+        m = XY.exec(tail) || /^ ?\(? ?(-?\d+) ?, ?(-?\d+) ?\)?$/.exec(tail);
+        if (m && (tail.match(/-?\d+/g) || []).length === 2) { out.vents.push([+m[1], +m[2]]); return; }
+        skip("a vent needs one x, y position, e.g. \"Vent (1x1) -> 9, 3\"");
         return;
       }
       m = XY.exec(line);
-      if (!m) { out.skipped.push({ line: i + 1, text: raw.trim() }); return; }
+      if (!m) {
+        skip(/(?:->|=>|→|:|=|\bat\b|@) ?\(? ?-?\d+ ?[, ] ?-?\d+ ?[, ] ?-?\d+/.test(line) ? "more than two numbers for the position" : "no x, y position at the end, e.g. \"-> 4, 7\"");
+        return;
+      }
       const x = +m[1], y = +m[2];
       let head = line.slice(0, m.index).trim();
       let w = null, h = null, catLabel = "";
@@ -90,7 +100,8 @@ const LayoutIO = (() => {
         out.bonus.push({ w: w || (bs ? +bs[1] : 3), h: h || (bs ? +bs[2] : 2), x, y });
         return;
       }
-      if (!head) { out.skipped.push({ line: i + 1, text: raw.trim() }); return; }
+      if (!head) { skip(w != null ? "no room name before the size" : "no room name"); return; }
+      if (/^\(? ?\d+ ?[x×] ?\d+ ?\)?$/i.test(head)) { skip("no room name before the size"); return; }
       const [label, n] = splitName(head);
       out.rooms.push({ name: head, label, n, catLabel, cat: "", w, h, x, y, line: i + 1 });
     });
@@ -137,13 +148,17 @@ const LayoutIO = (() => {
     });
     counts.forEach((c) => problems.push(`The room list has ${c.want} x ${c.name}, the layout ${c.got}.`));
     if (problems.length) return { ok: false, state: null, problems, unknown, counts };
-    const pos = [];
+    const pos = [], duplicates = [];
     order.forEach(({ i }) => {
       const list = byRow.get(i).slice().sort((a, b) => (a.n ?? 1e9) - (b.n ?? 1e9) || a.line - b.line);
-      list.forEach((p) => pos.push([p.x, p.y]));
+      list.forEach((p, k) => {
+        pos.push([p.x, p.y]);
+        // the same number twice ("Bedroom #1" on two lines): both are kept (the numbers only set the order), but say so
+        if (k && p.n != null && p.n === list[k - 1].n) duplicates.push(`${p.name} (lines ${list[k - 1].line} and ${p.line})`);
+      });
     });
     return { ok: true, state: { pos, lifts: parsed.lifts.map((l) => l.slice()), vents: parsed.vents.map((v) => v.slice()) }, problems: [], unknown: [], counts: [],
-      renamed: parsed.rooms.filter((p) => p.byType).map((p) => p.name) };
+      renamed: parsed.rooms.filter((p) => p.byType).map((p) => p.name), duplicates };
   }
 
   // A room list for the pasted layout: one row per room name and size, its type from the [type] label (or
@@ -170,6 +185,35 @@ const LayoutIO = (() => {
     return { rows, guessed, missingSize };
   }
 
-  return { coordsText, parse, match, roomListFrom, splitName };
+  // Is this a layout the page can draw (a stored tab or search result, possibly from an older page or edited by hand)?
+  // Checks every field renderLayout, layoutSvg and the compare table read. Returns null when fine, else what is wrong.
+  const num = (v) => typeof v === "number" && isFinite(v);
+  const pair = (a) => Array.isArray(a) && a.length >= 2 && num(a[0]) && num(a[1]);
+  const box = (r) => r && typeof r === "object" && num(r.x) && num(r.y) && num(r.w) && num(r.h) && r.w > 0 && r.h > 0 && typeof r.name === "string";
+  const STAT_NUMS = ["avg_travel", "corner_travel_max", "corner_travel_avg", "unreachable_pairs", "lifts", "vents", "vents_unlinked", "armor_tiles",
+    "armor_touching_no_room", "combat_rooms_without_armor", "priority_rooms_without_armor", "sweet_spot_shortfall", "sweet_spot_excess",
+    "unused_open_tiles", "priority_spread"];
+  function layoutProblem(l) {
+    if (!l || typeof l !== "object") return "not a layout";
+    if (!num(l.score)) return "no score";
+    if (!num(l.width) || !num(l.height) || l.width < 1 || l.height < 1 || l.width > 400 || l.height > 400) return "no size";
+    if (!Array.isArray(l.grid) || l.grid.length !== l.height || !l.grid.every((r) => typeof r === "string")) return "no grid";
+    if (!Array.isArray(l.rooms) || !l.rooms.length || !l.rooms.every(box)) return "bad rooms";
+    if (!Array.isArray(l.bonus) || !l.bonus.every(box)) return "bad bonus rooms";
+    if (!Array.isArray(l.lifts) || !l.lifts.every((x) => Array.isArray(x) && x.length >= 3 && num(x[0]) && num(x[1]) && num(x[2]))) return "bad lifts";
+    if (!Array.isArray(l.vents) || !l.vents.every(pair)) return "bad vents";
+    if (!Array.isArray(l.armor) || !l.armor.every(pair)) return "bad armor";
+    if (l.resource_tiles != null && !(Array.isArray(l.resource_tiles) && l.resource_tiles.every(pair))) return "bad resource tiles";
+    if (l.combat_center != null && !pair(l.combat_center)) return "bad combat middle";
+    const s = l.stats;
+    if (!s || typeof s !== "object") return "no statistics";
+    const miss = STAT_NUMS.find((k) => !num(s[k]));
+    if (miss) return "statistics without " + miss;
+    if (!s.lift_usage || typeof s.lift_usage !== "object") return "statistics without lift_usage";
+    if (l.final_score != null && !num(l.final_score)) return "bad final score";
+    return null;
+  }
+
+  return { coordsText, parse, match, roomListFrom, splitName, layoutProblem };
 })();
 if (typeof module !== "undefined") module.exports = LayoutIO;

@@ -179,6 +179,9 @@ W_GAP = 12.0                   # Cost per corridor tile reserved for walking
 W_EMPTY = 6                  # Penalty per unused interior hull tile outside corridors
 W_RUN = 6.0                    # Penalty for horizontal empty runs longer than MAX_EMPTY_RUN
 W_ISO = 25.0                   # Penalty for undesirable mixing of non-combat and combat zones
+ARMOR_BESIDE_NONCOMBAT = 0     # 1 = armor may also touch non-combat rooms (a belt between a weapon deck and a bedroom
+                               # deck still protects the weapons; armor never counts for the non-combat room) and such
+                               # armor costs no W_ISO (lifts beside non-combat rooms still do). 0 = keep armor off them
 MAX_EMPTY_RUN = 3              # Longest horizontal empty run before W_RUN applies
 # Bonus-room reward, per filler room on top of the W_EMPTY it already saves (its tiles are used, so they are
 # not "unused open tiles"). The 2x2 earns less per room AND per tile than the 3x2, and only counts once every
@@ -233,6 +236,9 @@ COMBAT_ARMOR_RANGE = (2, 6)        # every normal combat room group (unless it g
 W_ARMOR_UNDER = 25.0               # penalty per armor tile a room is short of its low end
 PRIORITY_UNDER_MULT = 2.0          # ...times this for priority rooms
 W_ARMOR_OVER = 2.0                 # penalty per armor tile above a room's high end
+PRIORITY_FULL_ARMOR = 0            # priority rooms earn PRIORITY_WEIGHT only for their first this many armor tiles;
+                                   # tiles after that earn the normal weight 1 (still up to the top of the range).
+                                   # 0 = off (every tile up to the top of the range earns PRIORITY_WEIGHT)
 
 # 8) Lessons from the top-50 ladder ships. Only active when a top-50 file is given
 #    (--top50 layouts.json on the command line, or set TOP50_FILE below). The file can be the
@@ -305,7 +311,10 @@ CONNECT_ALL = False
 #     Also on the command line:  --style top
 STYLE = "original"
 TOP_STYLE = dict(W_ARMOR=5.0, W_DISC=20.0, W_TRAVEL=0.75, W_CORNER=0.4, W_GAP=2.5,
-                 MIN_LIFTS=1, MAX_LIFTS=4, W_LIFT_COUNT=18.0, W_DETOUR=20.0, W_DETOUR_MAX=6.0)
+                 MIN_LIFTS=1, MAX_LIFTS=4, W_LIFT_COUNT=18.0, W_DETOUR=20.0, W_DETOUR_MAX=6.0,
+                 # armor in a belt between a combat deck and a bedroom deck protects the combat room as well as any
+                 # other (top ships: 15% of their armor also touches a non-combat room)
+                 ARMOR_BESIDE_NONCOMBAT=1)
 
 # ---- ROOMS: (width, height, how_many[, (armor_low, armor_high)]) ----------------------------------------------
 # Priority combat rooms: armor is concentrated on these (e.g. Reactors + Shield).
@@ -579,7 +588,11 @@ def _build_gain_tables():
             if rg is None:
                 g = wgt
             elif k < rg[1]:
-                g = wgt + (under if k < rg[0] else 0.0)
+                if pri and PRIORITY_FULL_ARMOR and k >= PRIORITY_FULL_ARMOR:
+                    g = W_ARMOR                  # past the full-weight tiles: as much as a tile on any combat room
+                else:
+                    g = wgt
+                g += under if k < rg[0] else 0.0
             else:
                 g = -W_ARMOR_OVER
             if k == 0:
@@ -1324,9 +1337,9 @@ def cheap_score(state):
     pos = state["pos"]
     avg, unreach, par, reps, adj = walking_metrics(pos, lifts, vents, tiles, set(), SA_SOURCES)
     res = corridor_tiles(par, reps, tiles, lifts, vents)
-    halo = noncombat_halo(tiles)
+    halo = set() if ARMOR_BESIDE_NONCOMBAT else noncombat_halo(tiles)
     top, ncand = armor_pick(tiles, lifts, vents, res, halo)
-    bad = {t for t, _ in top} | lifts
+    bad = set(lifts) if ARMOR_BESIDE_NONCOMBAT else {t for t, _ in top} | lifts
     iso = sum(1 for r in range(NC, NR) if ring_hits(pos[r][0], pos[r][1], ROOMS[r][2], ROOMS[r][3], bad))
     cr = corner_rooms(pos)
     cmax, cavg = corner_stats({i: dijkstra(reps[i], adj)[0] for i in cr}, reps, cr)
@@ -2162,7 +2175,7 @@ def finalize(state, final=False):
     reserved = corridor_tiles(par, reps, tiles, lifts, vents)
     rings = [ring_of(x, y, ROOMS[r][2], ROOMS[r][3]) for r, (x, y) in enumerate(pos)]
     halo = {t for r in range(NC, NR) for t in rings[r] if t not in tiles}       # = noncombat_halo(tiles)
-    top, _ = armor_pick(tiles, lifts, vents, reserved, halo, pos)
+    top, _ = armor_pick(tiles, lifts, vents, reserved, () if ARMOR_BESIDE_NONCOMBAT else halo, pos)
     armor = [t for t, _ in top]
     g = [row[:] for row in _base_grid()]
     out = []
@@ -2331,7 +2344,11 @@ def finalize(state, final=False):
             a, b = mm.span()
             long_extra += max(0, b - a - MAX_EMPTY_RUN)
             dots.extend((x, y) for x in range(a, b))
-    iso = sum(1 for n, s, w, h, x, y, c in out if not c and adj_bad(x, y, w, h))
+    if ARMOR_BESIDE_NONCOMBAT:          # only lifts beside a non-combat room count (armor may touch them)
+        iso = sum(1 for n, s, w, h, x, y, c in out
+                  if not c and any(0 <= xx < W and 0 <= yy < H and g[yy][xx] == "L" for xx, yy in ring_of(x, y, w, h)))
+    else:
+        iso = sum(1 for n, s, w, h, x, y, c in out if not c and adj_bad(x, y, w, h))
 
     # True walking metrics on the finished grid (armor, fillers and non-combat rooms now block)
     walk = set(lifts)
@@ -2493,7 +2510,11 @@ def finalize(state, final=False):
     over_units = 0
     for r in range(NC):
         t, rg = touch[r], ARMOR_RANGES[r]
-        arm_sum += ROOMS[r][4] * (min(t, rg[1]) if rg else t)     # reward stops at the top of the range
+        na = min(t, rg[1]) if rg else t                            # reward stops at the top of the range
+        if PRIORITY_FULL_ARMOR and r in PRIORITY_SET and na > PRIORITY_FULL_ARMOR:
+            arm_sum += ROOMS[r][4] * PRIORITY_FULL_ARMOR + (na - PRIORITY_FULL_ARMOR)
+        else:
+            arm_sum += ROOMS[r][4] * na
         if rg:
             if t < rg[0]:
                 under_units += (rg[0] - t) * (PRIORITY_UNDER_MULT if r in PRIORITY_SET else 1.0)

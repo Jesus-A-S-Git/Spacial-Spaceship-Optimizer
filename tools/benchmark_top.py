@@ -36,7 +36,7 @@ ROUNDS = 1                       # --rounds (time mode only)
 SRC = os.environ.get("BENCH_SRC") or os.path.join(ROOT, "python", "ship_layout_finder.py")
 # the website's defaults (js/app.js DEFAULTS.settings), armor count taken from the real ship
 SITE = dict(MIN_LIFTS=2, MAX_LIFTS=6, START_LIFTS=2, VENT_COUNT=8, VENT_LINK_COST=1, LIFT_COST=2, MAX_EMPTY_RUN=3,
-            W_PATTERN=3, W_SHELL=3, W_NC_CLUSTER=15, W_LIFT_DENSITY=20)
+            W_PATTERN=3, W_SHELL=3, W_NC_CLUSTER=15, W_LIFT_DENSITY=20, W_BOOST=20, W_GATE=10)
 
 
 def shape(m, state):
@@ -313,13 +313,14 @@ def main():
             evt = A.engine_vs_top(top["rows"], data["layouts"], ships_by_id, an, SITE, styles["top"])
         if evt:
             evt.update(config="top", seconds=a.seconds, restarts=a.restarts, seed=a.seed)
-            doc["engine_vs_top"] = evt
-        elif doc.pop("engine_vs_top", None) is not None:
-            print("Engine vs top 100 left out (no plain top config in this run); the old comparison was removed")
-        results = [{k: v for k, v in c.items() if k != "rows"} for c in results]
+        results = [{k: v for k, v in c.items() if k != "rows"} | {"ranks": sorted({r["rank"] for r in c["rows"]})} for c in results]
         doc["benchmark"] = dict(updated=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), seconds=a.seconds, configs=results)
-        with open(a.into, "w", encoding="utf-8") as f:
-            json.dump(doc, f, ensure_ascii=False, separators=(",", ":"))
+        # writes both files: Engine vs top 100 goes to top_engine.json beside it (the Top 100 page loads it per tab)
+        had = os.path.exists(A.engine_path(a.into))
+        had = A.save_engine_vs_top(a.into, evt, doc) or had
+        if not evt and had:
+            print("Engine vs top 100 left out (no plain top config in this run); the old comparison was removed")
+        A.write_page_data(os.path.dirname(os.path.abspath(a.into)))     # the optimizer page's part (top_page.json)
     if a.compare:
         with open(a.compare, encoding="utf-8") as f:
             base = json.load(f)

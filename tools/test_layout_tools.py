@@ -115,6 +115,10 @@ def main():
             bad["lifts"] = [(x0, y0, y0 + 1)] + bad["lifts"][1:]
             r = call(W.score_layout, cfg, layout=bad, id=1)[-1]
             check(r["layout"] is None and any("lift" in p for p in r["problems"]), f"lift through a room not reported: {r['problems']}")
+        bad = m.clone(st)
+        bad["lifts"] = [(st["pos"][0][0], -3, 2)]
+        r = call(W.score_layout, cfg, layout=bad, id=1)[-1]
+        check(r["layout"] is None and any("y -3 to 2" in p for p in r["problems"]), f"lift above the hull not named clearly: {r['problems']}")
         bad = dict(st, vents=[st["pos"][0]])
         r = call(W.score_layout, cfg, layout=bad, id=1)[-1]
         check(r["layout"] is None and any("vent" in p for p in r["problems"]), f"vent on a room not reported: {r['problems']}")
@@ -151,6 +155,22 @@ def main():
             if not e["edits"]:
                 break
             cur = e["edits"][0]["layout"]
+
+        # 3b) Look longer in short steps until every edit is tried: a job cut off by a deadline counts once
+        parts, steps = [], 0
+        while steps < 80:
+            steps += 1
+            e = call(W.suggest_edits, cfg, layout=lay["state"], edit_seconds=0.5, top=5, id=11, seed=5)[-1]
+            parts.append(e["elapsed"])
+            if e["complete"]:
+                break
+        check(e["complete"] and e["checked"] == e["total"], f"edit counts after {steps} short calls: {e['checked']} checked of {e['total']}")
+        # (this layout was already searched in 3): elapsed_total also counts those calls
+        check(e["elapsed_total"] >= sum(parts) - 0.01, f"elapsed_total {e['elapsed_total']:.2f} < {sum(parts):.2f}")
+        again = call(W.suggest_edits, cfg, layout=lay["state"], edit_seconds=0.5, top=5, id=12, seed=5)[-1]
+        check(again["resumed"] and again["complete"] and again["checked"] == e["checked"] and again["elapsed_total"] >= e["elapsed_total"],
+              f"asked again after all edits were tried: {again['checked']} checked, resumed={again.get('resumed')}")
+        print(f"  {steps} short calls: {e['checked']} edits, {e['elapsed_total']:.1f} s in all", flush=True)
 
         # 4) Clean up this layout: run() from the imported layout alone, polish_only
         out = []

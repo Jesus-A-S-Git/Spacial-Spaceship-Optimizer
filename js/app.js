@@ -43,6 +43,7 @@ const DEFAULTS = {
   style_v2: true,
   style_v3: true,
   style_v4: true,
+  style_v5: true,
   priority_range: [3, 6],
   combat_range: [2, 6],
   settings: {
@@ -54,6 +55,7 @@ const DEFAULTS = {
     W_LIFT: 35, W_LTOUCH: 25, W_LIFT_BALANCE: 50, W_LIFT_COUNT: 18,
     W_GAP: 2.5, W_EMPTY: 6, W_POCKET: 0, W_RUN: 6, W_ISO: 25, W_BONUS_3X2: 10, W_BONUS_2X2: 5,
     W_SPREAD: 1.5, SPREAD_CAP: 24, W_VENT: 15, W_CENTER: 3, W_BOOST: 20, W_PATTERN: 3, W_SHELL: 3, W_NC_CLUSTER: 15, W_LIFT_DENSITY: 20, W_GATE: 10,
+    ARMOR_BESIDE_NONCOMBAT: 1,
   },
   search: { iters: 1200, polish: 300, restarts: 0, time_limit: 300, seed: 1, stagnation: 0, population: 24, cores: 0 },
   plan: { primary: "missile", secondary: "hangar", level: "auto", special: false },
@@ -63,8 +65,8 @@ const DEFAULTS = {
 // to the top-100 ladder ships (tools/benchmark_top.py; the optimizer's STYLE = "top" / --style top).
 // "original" = the optimizer's own weights, which value crew reaching every room much more.
 const STYLES = {
-  top: { W_ARMOR: 5, W_DISC: 20, W_TRAVEL: 0.75, W_CORNER: 0.4, W_GAP: 2.5, MIN_LIFTS: 1, MAX_LIFTS: 4, W_LIFT_COUNT: 18 },
-  original: { W_ARMOR: 1, W_DISC: 500, W_TRAVEL: 5, W_CORNER: 4, W_GAP: 12, MIN_LIFTS: 2, MAX_LIFTS: 6, W_LIFT_COUNT: 8 },
+  top: { W_ARMOR: 5, W_DISC: 20, W_TRAVEL: 0.75, W_CORNER: 0.4, W_GAP: 2.5, MIN_LIFTS: 1, MAX_LIFTS: 4, W_LIFT_COUNT: 18, ARMOR_BESIDE_NONCOMBAT: 1 },
+  original: { W_ARMOR: 1, W_DISC: 500, W_TRAVEL: 5, W_CORNER: 4, W_GAP: 12, MIN_LIFTS: 2, MAX_LIFTS: 6, W_LIFT_COUNT: 8, ARMOR_BESIDE_NONCOMBAT: 0 },
 };
 
 const STRUCTURE_FIELDS = [
@@ -86,7 +88,8 @@ const WEIGHT_GROUPS = [
     ["W_LIFT_BALANCE", "Unbalanced lift traffic"], ["W_LIFT_COUNT", "Cost per lift"]]],
   ["Space and zoning", [
     ["W_GAP", "Corridor tile"], ["W_EMPTY", "Unused interior tile"], ["W_POCKET", "Separate empty gap"], ["W_RUN", "Long empty run"],
-    ["W_ISO", "Non-combat room touching armor/lift"],
+    ["W_ISO", "Non-combat room touching a lift (or armor, when armor may not sit beside non-combat rooms)"],
+    ["ARMOR_BESIDE_NONCOMBAT", "Armor may sit beside non-combat rooms if it also touches a combat room (1 = yes, 0 = no)"],
     ["W_BONUS_3X2", "3x2 bonus room (reward per room)"], ["W_BONUS_2X2", "2x2 bonus room (reward per room, keep below 3x2)"]]],
   ["Priority spacing and vents", [
     ["W_SPREAD", "Priority room spacing reward"], ["SPREAD_CAP", "Spacing reward cap"], ["W_VENT", "Unlinked vent"]]],
@@ -124,24 +127,33 @@ function loadSettings() {
     if (raw) {
       const s = JSON.parse(raw), d = clone(DEFAULTS);
       if (!Array.isArray(s.rooms) && (s.priority_rooms || s.combat_rooms || s.noncombat_rooms || s.resource_rooms)) s.rooms = migrateRooms(s);
+      // the top-player style before armor could sit beside non-combat rooms (for the one-time steps below)
+      const { ARMOR_BESIDE_NONCOMBAT: _abn, ...topV4 } = STYLES.top;
       // one-time: untouched old default weights -> the new top-player style default
       if (!s.style_v2) {
         const set = s.settings || {};
-        if (Object.entries(STYLES.original).every(([k, v]) => set[k] === undefined || +set[k] === v)) s.settings = Object.assign({}, set, STYLES.top);
+        if (Object.entries(STYLES.original).every(([k, v]) => k === "ARMOR_BESIDE_NONCOMBAT" || set[k] === undefined || +set[k] === v)) s.settings = Object.assign({}, set, STYLES.top);
         s.style_v2 = true;
       }
       // one-time: the first top-player style (connectivity 15) -> current one (30, measured with game-like vents)
       if (!s.style_v3) {
         const set = s.settings || {};
-        if (Object.entries(STYLES.top).every(([k, v]) => +set[k] === (k === "W_DISC" ? 15 : v))) s.settings = Object.assign({}, set, { W_DISC: STYLES.top.W_DISC });
+        if (Object.entries(topV4).every(([k, v]) => +set[k] === (k === "W_DISC" ? 15 : v))) s.settings = Object.assign({}, set, { W_DISC: STYLES.top.W_DISC });
         s.style_v3 = true;
       }
       // one-time: previous top-player style (armor 4, connectivity 30) -> current (armor 5, connectivity 20)
       if (!s.style_v4) {
         const set = s.settings || {};
-        const prev = Object.assign({}, STYLES.top, { W_ARMOR: 4, W_DISC: 30 });
+        const prev = Object.assign({}, topV4, { W_ARMOR: 4, W_DISC: 30 });
         if (Object.entries(prev).every(([k, v]) => +set[k] === v)) s.settings = Object.assign({}, set, { W_ARMOR: STYLES.top.W_ARMOR, W_DISC: STYLES.top.W_DISC });
         s.style_v4 = true;
+      }
+      // one-time: armor beside non-combat rooms (top-player style only; other weights keep the old armor rule)
+      if (!s.style_v5) {
+        const set = s.settings || {};
+        if (set.ARMOR_BESIDE_NONCOMBAT === undefined)
+          s.settings = Object.assign({}, set, { ARMOR_BESIDE_NONCOMBAT: Object.entries(topV4).every(([k, v]) => +set[k] === v) ? 1 : 0 });
+        s.style_v5 = true;
       }
       return Object.assign(d, s, { settings: Object.assign(d.settings, s.settings || {}), search: Object.assign(d.search, s.search || {}),
         plan: Object.assign(d.plan, s.plan || {}) });
@@ -160,6 +172,7 @@ function migrateRooms(s) {
 }
 function saveSettings() {
   try { localStorage.setItem(STORE_KEY, JSON.stringify(cfgState)); } catch (e) { /* ignore */ }
+  if (typeof settingsChangedForScore === "function" && typeof layouts !== "undefined" && layouts.length) settingsChangedForScore();
 }
 function el(tag, attrs, ...kids) {
   const e = document.createElement(tag);
@@ -588,11 +601,26 @@ let run = null;          // the search in progress
 let engineFailed = false;
 let found = [];          // best layouts across all cores and rounds (layout JSON, best first)
 let foundSig = null;     // hull + room list that `found` belongs to
+let foundScoreSig = null;   // scoring settings `found` was scored with (scoreSig)
 let engineRestarting = false;   // after Stop: the engine reloads in the background
 
 // Identity of the setup a layout belongs to: hull rows and room list. Saved layouts and results from another setup are never reused.
 function setupSig() {
   const t = hullRows().join("/") + "|" + cfgState.rooms.filter((r) => (r.count || 0) > 0).map((r) => [r.cat, r.w, r.h, r.count].join(",")).join(";");
+  let h = 5381;
+  for (let i = 0; i < t.length; i++) h = ((h * 33) ^ t.charCodeAt(i)) >>> 0;
+  return h.toString(36) + "." + t.length;
+}
+// Identity of everything else that decides a layout's score (weights, armor sweet spots, bonus rooms, walking rules,
+// learning from the top 100): a layout scored under other settings shows an old score. Own tabs are re-scored, found
+// layouts get a note.
+function scoreSig() {
+  const c = buildConfig();
+  delete c.search; delete c.patterns; delete c.top50_priors;
+  c.learn = !!cfgState.learn_top;
+  // names and labels do not change a score (and the short labels are filled in once the game room list loads)
+  c.rooms = c.rooms.filter((r) => r.count > 0).map((r) => [r.cat, r.w, r.h, r.count, r.armor]);
+  const t = JSON.stringify(c);
   let h = 5381;
   for (let i = 0; i < t.length; i++) h = ((h * 33) ^ t.charCodeAt(i)) >>> 0;
   return h.toString(36) + "." + t.length;
@@ -701,13 +729,15 @@ function saveBest() {
 let restoredAt = null;
 function saveResults() {
   if (!found.length || foundSig == null) return;
-  try { localStorage.setItem(RESULTS_KEY, JSON.stringify({ sig: foundSig, t: Date.now(), layouts: found })); } catch (e) { /* full or blocked: ignore */ }
+  try { localStorage.setItem(RESULTS_KEY, JSON.stringify({ sig: foundSig, scoreSig: foundScoreSig, t: Date.now(), layouts: found })); } catch (e) { /* full or blocked: ignore */ }
 }
 function restoreResults() {
   let v = null;
   try { v = JSON.parse(localStorage.getItem(RESULTS_KEY) || "null"); } catch (e) { return; }
-  if (!v || !Array.isArray(v.layouts) || !v.layouts.length || !v.layouts.every((l) => l && l.grid && l.stats && typeof l.score === "number")) return;
-  found = v.layouts; foundSig = v.sig; restoredAt = v.t || null;
+  if (!v || !Array.isArray(v.layouts)) return;
+  const ok = v.layouts.filter((l) => !LayoutIO.layoutProblem(l));          // stored by an older page, or damaged: left out
+  if (!ok.length) return;
+  found = ok; foundSig = v.sig; restoredAt = v.t || null; foundScoreSig = v.scoreSig || null;
   setLayouts(found, false);
 }
 function updateResultNotes() {
@@ -718,6 +748,11 @@ function updateResultNotes() {
   sn.hidden = !stale;
   sn.textContent = !stale ? "" : cur && isMine(cur) ? "This layout belongs to a different hull or room list than the one in the settings now. Import it again for the current setup." :
     "These layouts were found for a different hull or room list than the one in the settings now. Press Start search to search the current setup.";
+  // found layouts scored under other weights: their scores do not compare with the own tabs' (which are re-scored)
+  if (!stale && !running && cur && !isMine(cur) && foundScoreSig != null && foundScoreSig !== scoreSig()) {
+    sn.hidden = false;
+    sn.textContent = "The scoring settings changed since these layouts were found, so their scores (marked *) are the old ones. Start a search to score with the new settings (Continue from earlier searches keeps the layouts).";
+  }
   const rn = $("restoredNote");
   rn.hidden = !(restoredAt && layouts.length && !running && !stale);
   if (!rn.hidden) rn.textContent = `Results of your last search (${new Date(restoredAt).toLocaleString()}), kept in this browser.`;
@@ -885,6 +920,8 @@ function start(opts) {
   const sig = setupSig();
   found = resume && !opts.seeds && foundSig === sig ? found.filter((l) => l.state) : [];
   foundSig = sig;
+  if (!found.length || foundScoreSig !== scoreSig()) found = [];   // (continued layouts keep their scores only under the same weights)
+  foundScoreSig = scoreSig();
   restoredAt = null;
   followBest = true;
   if (!found.length) {
@@ -908,7 +945,8 @@ function start(opts) {
   $("stopBtn").disabled = false;
   $("searchFromBtn").disabled = $("cleanFromBtn").disabled = true;
   $("status").textContent = (run.cleanupOnly ? "Cleaning up the layout on 1 core" : `Starting on ${pool.length} core${pool.length > 1 ? "s" : ""}` + (run.fromLayout ? " from your layout" : "")) +
-    (anyReady() ? "..." : " (the engine is still loading, the search begins when it is ready)...");
+    (anyReady() ? "..." : " (the engine is still loading, the search begins when it is ready)...") +
+    "";
   updateSteps();
   startRound();
 }
@@ -960,8 +998,11 @@ function renderTabs() {
   box.hidden = shown.length < 2 && !mine.length;
   shown.forEach((i) => {
     const l = layouts[i];
-    const b = el("button", { class: (i === activeIdx ? "active" : "") + (isMine(l) ? " minetab" : ""), text: tabName(i) + ` (${l.score.toFixed(0)})`,
-      title: isMine(l) ? (l.origin === "Imported" ? "The layout you imported" : "A layout with your applied edits") + " (kept in this browser)" : "" });
+    const old = isMine(l) ? l.scoreSig !== scoreSig() : foundScoreSig != null && foundScoreSig !== scoreSig();
+    const b = el("button", { class: (i === activeIdx ? "active" : "") + (isMine(l) ? " minetab" : ""), text: tabName(i) + ` (${l.score.toFixed(0)}${old ? "*" : ""})`,
+      title: (isMine(l) ? (l.origin === "Imported" ? "The layout you imported" : "A layout with your applied edits") + " (kept in this browser)" : "") +
+        (old ? (isMine(l) ? " *scored with earlier scoring settings, re-scored when shown" : " *scored with earlier scoring settings") : "") });
+    b.setAttribute("aria-pressed", String(i === activeIdx));
     b.onclick = () => { followBest = false; activeIdx = i; renderTabs(); renderLayout(); };
     box.append(b);
   });
@@ -1126,6 +1167,7 @@ function renderLayout() {
   if (l.resource_tiles && l.resource_tiles.length) items.push(["#3a6db5", "Resource space (r)"]);
   items.forEach(([c, t]) => { const s = el("span"); s.innerHTML = `<i style="background:${c}"></i>`; s.append(t); legend.append(s); });
   updateEditBar(l);
+  if (isMine(l) && l.scoreSig !== scoreSig() && !usableHere(l)) { $("scoreVal").textContent += " (re-scoring...)"; rescoreMine(l); }
 
   const s = l.stats;
   const connectWanted = cfgState.connect_all;
@@ -1221,37 +1263,112 @@ const CLEANUP_SECONDS = 60;          // Clean up this layout
 const EDIT_SECONDS = 5;              // Find better edits (Look longer: EDIT_SECONDS_LONG)
 const EDIT_SECONDS_LONG = 20;
 const MINE_MAX = 4;
-let toolW = null, toolSeq = 0;
-const toolWaiting = new Map();
-const prevOf = new WeakMap();        // edited layout -> the layout before the last applied edit (Undo)
-function toolFail(msg) { toolWaiting.forEach((p) => p.reject(new Error(msg))); toolWaiting.clear(); }
+const UNDO_MAX = 5;                  // edits each own tab can undo (kept with the tab in this browser)
+// The tool worker answers one call at a time (js/worker.js queues them). A long call (Look longer) can be cancelled:
+// the worker is ended (Python cannot be interrupted) and a new one starts loading at once.
+let toolW = null, toolSeq = 0, toolReady = false;
+const toolWaiting = new Map();       // id -> {resolve, reject, type}
+class ToolCancelled extends Error {}
+function toolFail(msg, cancelled) {
+  toolWaiting.forEach((p) => p.reject(cancelled ? new ToolCancelled(msg) : new Error(msg)));
+  toolWaiting.clear();
+}
+function toolWorker() {
+  if (toolW) return toolW;
+  toolReady = false;
+  const w = toolW = new Worker("js/worker.js");
+  w.onmessage = (e) => {
+    if (w !== toolW) return;
+    const m = e.data;
+    if (m.type === "ready") toolReady = true;
+    if (m.id == null) { if (m.type === "error") { toolFail(m.message); w.terminate(); toolW = null; } return; }
+    const p = toolWaiting.get(m.id);
+    if (!p) return;
+    toolWaiting.delete(m.id);
+    if (m.type === "tool_error" || m.type === "error") p.reject(new Error(friendlyError(m.message))); else p.resolve(m);
+  };
+  w.onerror = (e) => {
+    e.preventDefault && e.preventDefault();
+    if (w !== toolW) return;
+    toolFail("Could not load the Python engine (it is downloaded from a CDN). Check your connection and try again.");
+    toolW = null;
+  };
+  return w;
+}
+// end the tool worker (every waiting call is rejected with ToolCancelled) and start a fresh one in the background
+// (noRestart: Reset everything, Load settings file: the next tool call starts one)
+function toolReset(why, noRestart) {
+  if (!toolW) return;
+  toolW.terminate();
+  toolW = null;
+  toolReady = false;
+  toolFail(why || "Cancelled.", true);
+  if (!noRestart) toolWorker();
+}
+const toolBusy = (type) => [...toolWaiting.values()].some((p) => !type || p.type === type);
 function toolCall(type, extra) {
-  if (!toolW) {
-    toolW = new Worker("js/worker.js");
-    toolW.onmessage = (e) => {
-      const m = e.data;
-      if (m.id == null) { if (m.type === "error") { toolFail(m.message); toolW.terminate(); toolW = null; } return; }
-      const p = toolWaiting.get(m.id);
-      if (!p) return;
-      toolWaiting.delete(m.id);
-      if (m.type === "tool_error" || m.type === "error") p.reject(new Error(friendlyError(m.message))); else p.resolve(m);
-    };
-    toolW.onerror = (e) => { e.preventDefault && e.preventDefault(); toolFail("Could not load the Python engine (it is downloaded from a CDN). Check your connection and try again."); toolW = null; };
-  }
+  const w = toolWorker();
   const id = ++toolSeq;
   const cfg = Object.assign(buildConfig(), extra);
   delete cfg.search;
-  return new Promise((resolve, reject) => { toolWaiting.set(id, { resolve, reject }); toolW.postMessage({ type, id, cfg }); });
+  return new Promise((resolve, reject) => { toolWaiting.set(id, { resolve, reject, type }); w.postMessage({ type, id, cfg }); });
 }
-const toolBusyText = () => (anyReady() || toolW ? "" : " (loading the engine first, about 10 s)");
+const toolBusyText = () => (toolReady ? "" : " (loading the engine first, about 10 s)");
+// own tabs are stored with their undo steps; when the browser's storage is full, without them
 function saveMine() {
-  try { localStorage.setItem(MINE_KEY, JSON.stringify(mine)); } catch (e) { /* full or blocked: ignore */ }
+  try { localStorage.setItem(MINE_KEY, JSON.stringify(mine)); return; } catch (e) { /* full: try without the undo steps */ }
+  try { localStorage.setItem(MINE_KEY, JSON.stringify(mine.map((l) => Object.assign({}, l, { undo: [] })))); } catch (e) { /* blocked: ignore */ }
 }
+const isOwnLayout = (l) => !LayoutIO.layoutProblem(l) && l.state && Array.isArray(l.state.pos) && typeof l.origin === "string" && typeof l.sig === "string";
 function restoreMine() {
-  try {
-    const v = JSON.parse(localStorage.getItem(MINE_KEY) || "[]");
-    if (Array.isArray(v)) mine = v.filter((l) => l && l.grid && l.stats && l.state && typeof l.score === "number" && l.origin).slice(-MINE_MAX);
-  } catch (e) { mine = []; }
+  let v = null;
+  try { v = JSON.parse(localStorage.getItem(MINE_KEY) || "[]"); } catch (e) { v = null; }
+  if (!Array.isArray(v)) { mine = []; return; }
+  // tabs stored by an older page or damaged are left out (they would not draw); so are broken undo steps
+  mine = v.filter(isOwnLayout).slice(-MINE_MAX).map((l) => Object.assign(l, {
+    edits: Math.max(0, Math.round(+l.edits || 0)),
+    undo: Array.isArray(l.undo) ? l.undo.filter(isOwnLayout).slice(-UNDO_MAX) : [] }));
+}
+// a layout as one undo step: without its own undo steps (they are the tab's)
+const undoStep = (l) => { const c = Object.assign({}, l); delete c.undo; return c; };
+// Own tabs scored under other scoring settings (weights, sweet spots, bonus rooms ...) are scored again, one call each
+// in the tool worker: after a settings change (a moment later), and when such a tab is shown. A call for a tab that is
+// still current is not repeated.
+const rescoring = new Map();         // layout -> promise
+function rescoreMine(only) {
+  const sig = scoreSig();
+  const todo = mine.filter((l) => l.scoreSig !== sig && !usableHere(l) && (!only || l === only));
+  return Promise.all(todo.map((l) => {
+    if (rescoring.has(l)) return rescoring.get(l);
+    const p = toolCall("score", { layout: l.state }).then((r) => {
+      const k = mine.indexOf(l);
+      if (k < 0 || sig !== scoreSig()) return;           // closed meanwhile, or the settings changed again (asked again then)
+      if (!r.layout) { l.scoreSig = sig; saveMine(); setEditMsg(`${l.origin}: not legal with the current settings: ${r.problems[0] || ""}`); return; }
+      const old = l.final_score ?? l.score;
+      const nl = Object.assign(r.layout, { origin: l.origin, edits: l.edits, sig: l.sig, scoreSig: sig, undo: l.undo || [] });
+      mine[k] = nl;
+      saveMine();
+      if (layouts[activeIdx] === l) {
+        const keepFollow = followBest;
+        showLayout(nl);
+        followBest = keepFollow;
+        const now = nl.final_score ?? nl.score;
+        if (Math.abs(now - old) >= 0.05) setEditMsg(`Re-scored with the current scoring settings: ${old.toFixed(1)} -> ${now.toFixed(1)}.`);
+      } else if (layouts.includes(l)) { layouts[layouts.indexOf(l)] = nl; renderTabs(); }
+    }).catch((e) => { if (!(e instanceof ToolCancelled)) setEditMsg("Could not re-score your layout: " + (e.message || e)); })
+      .finally(() => rescoring.delete(l));
+    rescoring.set(l, p);
+    return p;
+  }));
+}
+function rescoreShown() { const l = layouts[activeIdx]; return isMine(l) ? rescoreMine(l) : Promise.resolve(); }
+let rescoreTimer = null;
+function settingsChangedForScore() {
+  clearTimeout(rescoreTimer);
+  rescoreTimer = setTimeout(() => {
+    if (layouts.length) renderTabs();                   // (marks old scores with *, and the note above the tabs)
+    if (mine.some((l) => l.scoreSig !== scoreSig())) rescoreMine();
+  }, 700);
 }
 function addMine(l) {
   mine.push(l);
@@ -1288,7 +1405,9 @@ function importNote(cls, lines, ...extra) {
 async function runImport() {
   const parsed = importParsed = LayoutIO.parse($("importText").value);
   if (!parsed.rooms.length) {
-    importNote("warn", ["No rooms found in that text. Paste the text Copy coordinates gives (one room per line, e.g. \"Small Reactor #1 [Reactor] (3x2) -> 4, 7\") or a layout JSON downloaded from this page."]);
+    const why = parsed.skipped.slice(0, 3).map((k) => `Line ${k.line} ("${k.text.slice(0, 40)}"): ${k.why || "not understood"}.`);
+    importNote("warn", [$("importText").value.trim() ? "No rooms found in that text. Paste the text Copy coordinates gives (one room per line, e.g. \"Small Reactor #1 [Reactor] (3x2) -> 4, 7\") or a layout JSON downloaded from this page." :
+      "Paste a layout first (or Load file).", ...why]);
     return;
   }
   const rows = hullRows();
@@ -1312,19 +1431,23 @@ async function runImport() {
     importNote("warn", notes, ...(fix.missingSize.length ? [] : [btn]));
     return;
   }
+  // the tool worker does one thing at a time: a running edit search (Look longer takes 20 s) would hold the import up,
+  // so it is stopped (Look longer goes on from scratch next time)
+  if (toolBusy("edits")) toolReset("Stopped to score the imported layout. Find better edits again to go on.");
   $("importMsg").textContent = "Scoring..." + toolBusyText();
   $("importGo").disabled = true;
+  $("importStop").hidden = false;
   let r;
   try { r = await toolCall("score", { layout: mt.state }); }
-  catch (e) { importNote("warn", [String(e.message || e)]); return; }
-  finally { $("importGo").disabled = false; $("importMsg").textContent = ""; }
+  catch (e) { importNote(e instanceof ToolCancelled ? "" : "warn", [String(e.message || e)]); return; }
+  finally { $("importGo").disabled = false; $("importMsg").textContent = ""; $("importStop").hidden = true; }
   if (!r.layout) {
     const notes = r.problems.slice(0, 10);
     if (r.problems.length > 10) notes.push(`... and ${r.problems.length - 10} more.`);
     importNote("warn", [`The layout does not fit this hull (${rows[0] ? rows[0].length : 0}x${rows.length}) as it is:`, ...notes, "Check that the Hull tab has the ship this layout was made for."]);
     return;
   }
-  const l = Object.assign(r.layout, { origin: "Imported", edits: 0, sig: setupSig() });
+  const l = Object.assign(r.layout, { origin: "Imported", edits: 0, sig: setupSig(), scoreSig: scoreSig(), undo: [] });
   addMine(l);
   $("importBox").hidden = true;
   const msg = [`Imported: score ${(l.final_score ?? l.score).toFixed(1)}.`];
@@ -1334,7 +1457,11 @@ async function runImport() {
     msg.push(`Armor is placed by the engine: ${l.armor.length} tiles, ${same} of them where your text has armor (${parsed.armor.length}).`);
   } else msg.push("Armor and bonus rooms are placed by the engine.");
   if (mt.renamed && mt.renamed.length) msg.push(`Matched by type and size: ${mt.renamed.join(", ")}.`);
-  if (parsed.skipped.length) msg.push(`${parsed.skipped.length} line${parsed.skipped.length > 1 ? "s" : ""} not understood and left out (first: line ${parsed.skipped[0].line}, "${parsed.skipped[0].text.slice(0, 60)}").`);
+  if (parsed.skipped.length) {
+    const f = parsed.skipped[0];
+    msg.push(`${parsed.skipped.length} line${parsed.skipped.length > 1 ? "s" : ""} not understood and left out (first: line ${f.line}, "${f.text.slice(0, 60)}"${f.why ? ": " + f.why : ""}).`);
+  }
+  if (mt.duplicates && mt.duplicates.length) msg.push(`Listed twice: ${mt.duplicates.slice(0, 3).join(", ")} (both kept).`);
   (r.problems || []).forEach((p) => msg.push(p));
   setEditMsg(msg.join(" "));
   if (importRoomUndo) {
@@ -1363,7 +1490,9 @@ function usableHere(l) {
 }
 function updateEditBar(l) {
   const own = isMine(l);
-  $("undoEditBtn").hidden = !(own && prevOf.has(l));
+  const steps = own && l.undo ? l.undo.length : 0;
+  $("undoEditBtn").hidden = !steps;
+  $("undoEditBtn").textContent = steps > 1 ? `Undo last edit (${steps} left)` : "Undo last edit";
   $("closeMineBtn").hidden = !own;
   $("searchFromBtn").disabled = $("cleanFromBtn").disabled = running;
   if (editsFor !== l) { $("editsBox").hidden = true; $("editsBox").replaceChildren(); editsFor = null; highlight(null); }
@@ -1404,15 +1533,33 @@ async function findEdits(seconds) {
   const l = layouts[activeIdx];
   const bad = usableHere(l);
   if (bad) { setEditMsg(bad); return; }
+  if (l.scoreSig !== scoreSig() && isMine(l)) {          // scored under other settings: score it again first
+    $("editsBtn").disabled = true;
+    $("editsBox").hidden = false;
+    $("editsBox").replaceChildren(el("div", { class: "toolbar tight" }, el("span", { class: "spinner", "aria-hidden": "true" }),
+      el("span", { class: "muted", text: "Scoring this layout with the current scoring settings first..." + toolBusyText() })));
+    try { await rescoreShown(); } finally { $("editsBtn").disabled = false; }
+    const nl = layouts[activeIdx];
+    if (isMine(nl) && nl.scoreSig === scoreSig()) return findEdits(seconds);
+    return;
+  }
   const box = $("editsBox");
   editsFor = l; editsRes = null;
   box.hidden = false;
-  box.replaceChildren(el("div", { class: "muted", text: `Trying every single hand edit of this layout (about ${seconds} s)...` + toolBusyText() }));
+  const cancel = el("button", { type: "button", class: "small", text: "Cancel" });
+  cancel.onclick = () => toolReset("Stopped. Find better edits again to start over.");
+  box.replaceChildren(el("div", { class: "toolbar tight" }, el("span", { class: "spinner", "aria-hidden": "true" }),
+    el("span", { class: "muted", text: `Trying every single hand edit of this layout (about ${seconds} s)...` + toolBusyText() }), cancel));
+  box.setAttribute("aria-busy", "true");
   $("editsBtn").disabled = true;
   let r;
   try { r = await toolCall("edits", { layout: l.state, edit_seconds: seconds, top: 5 }); }
-  catch (e) { if (editsFor === l) box.replaceChildren(el("div", { class: "note warn", text: String(e.message || e) })); return; }
-  finally { $("editsBtn").disabled = false; }
+  catch (e) {
+    if (editsFor === l) box.replaceChildren(el("div", { class: e instanceof ToolCancelled ? "muted" : "note warn", text: String(e.message || e) }));
+    setEditMsg($("editMsg").textContent.replace(/ Looking for the next edit\.\.\.$/, ""));
+    return;
+  }
+  finally { $("editsBtn").disabled = false; box.removeAttribute("aria-busy"); }
   if (editsFor !== l) return;               // the user moved on to another tab meanwhile
   editsRes = r;
   setEditMsg($("editMsg").textContent.replace(/ Looking for the next edit\.\.\.$/, ""));
@@ -1420,8 +1567,10 @@ async function findEdits(seconds) {
 }
 function renderEdits(l, r) {
   const box = $("editsBox");
-  const cover = r.complete ? `every single edit tried (${r.checked.toLocaleString()}, ${r.elapsed.toFixed(1)} s)` :
-    `${r.checked.toLocaleString()} edits tried in ${r.elapsed.toFixed(1)} s, about ${Math.round((100 * r.jobs_done) / r.jobs)}% of all (the rest are mostly swaps)`;
+  // elapsed_total: every call for this layout so far (a repeat call that only reads the kept results takes no time)
+  const secs = (r.elapsed_total ?? r.elapsed).toFixed(1);
+  const cover = r.complete ? `every single edit tried (${r.checked.toLocaleString()} edits in ${secs} s)` :
+    `${r.checked.toLocaleString()} edits tried in ${secs} s, about ${Math.round((100 * r.jobs_done) / r.jobs)}% of all (the rest are mostly swaps)`;
   const kids = [];
   if (!r.edits.length) {
     kids.push(el("div", { class: "muted", text: (r.complete ? "No single edit improves this layout: " : "No better edit found so far: ") + cover + "." +
@@ -1449,22 +1598,26 @@ function renderEdits(l, r) {
   box.replaceChildren(...kids);
 }
 function applyEdit(from, e) {
-  const nl = Object.assign(e.layout, { origin: isMine(from) ? from.origin : "Edited", edits: (isMine(from) ? from.edits || 0 : 0) + 1, sig: layoutSigOf(from) });
+  const kb = $("editsBox").contains(document.activeElement);     // applied from the keyboard
   // Undo puts back the layout before: an own layout itself, a found one as an "Edited" copy in this tab
-  prevOf.set(nl, isMine(from) ? from : Object.assign({}, from, { origin: "Edited", edits: 0, sig: layoutSigOf(from) }));
+  const before = isMine(from) ? undoStep(from) : Object.assign(undoStep(from), { origin: "Edited", edits: 0, sig: layoutSigOf(from), scoreSig: foundScoreSig });
+  const nl = Object.assign(e.layout, { origin: isMine(from) ? from.origin : "Edited", edits: (isMine(from) ? from.edits || 0 : 0) + 1, sig: layoutSigOf(from),
+    scoreSig: scoreSig(), undo: ((isMine(from) && from.undo) || []).concat([before]).slice(-UNDO_MAX) });
   const k = mine.indexOf(from);
   if (k >= 0) { mine[k] = nl; saveMine(); showLayout(nl); } else addMine(nl);
   setEditMsg(`Applied: ${e.text} (+${e.gain.toFixed(1)}). Looking for the next edit...`);
-  findEdits(EDIT_SECONDS);
+  // keyboard users: the Apply button is gone with the old list; keep the focus in the edits box for the next one
+  findEdits(EDIT_SECONDS).then(() => { if (kb) { const b = $("editsBox").querySelector("button") || $("editsBtn"); b.focus({ preventScroll: true }); } });
+  if (kb) $("editsBox").focus({ preventScroll: true });
 }
 function undoEdit() {
-  const l = layouts[activeIdx], p = prevOf.get(l);
-  if (!p) return;
+  const l = layouts[activeIdx];
   const k = mine.indexOf(l);
-  if (k < 0) return;
+  if (k < 0 || !l.undo || !l.undo.length) return;
+  const p = Object.assign({}, l.undo[l.undo.length - 1], { undo: l.undo.slice(0, -1) });
   mine[k] = p;
   saveMine(); showLayout(p);
-  setEditMsg("Last edit undone.");
+  setEditMsg("Last edit undone." + (p.undo.length ? ` ${p.undo.length} more can be undone.` : ""));
 }
 function closeMine() {
   const l = layouts[activeIdx], k = mine.indexOf(l);
@@ -1484,7 +1637,13 @@ function startFromShown(cleanupOnly) {
 }
 $("importBtn").onclick = openImport;
 $("importBtn2").onclick = openImport;
-$("importCancel").onclick = () => { $("importBox").hidden = true; };
+$("importCancel").onclick = () => { $("importBox").hidden = true; $("importBtn").focus(); };
+$("importStop").onclick = () => toolReset("Import cancelled.");
+// Ctrl+Enter (Cmd+Enter) checks the pasted text, Escape closes the box
+$("importText").addEventListener("keydown", (e) => {
+  if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) { e.preventDefault(); if (!$("importGo").disabled) runImport(); }
+});
+$("importBox").addEventListener("keydown", (e) => { if (e.key === "Escape") { e.preventDefault(); $("importCancel").click(); } });
 $("importGo").onclick = runImport;
 $("importFileBtn").onclick = () => $("importFile").click();
 $("importFile").onchange = async (e) => {
@@ -1503,6 +1662,7 @@ $("closeMineBtn").onclick = closeMine;
 
 // ---------------------------------------------------------------- current hull, steps bar
 function hullRows() { return cfgState.hull.split("\n").map((r) => r.trim()).filter(Boolean); }
+const isSampleHull = () => hullRows().join("\n") === DEFAULTS.hull && !currentShip();
 function currentShip() { return Hulls.count ? Hulls.byRows(hullRows())[0] || null : null; }
 function updateHullBadge() {
   const b = $("hullBadge");
@@ -1527,7 +1687,11 @@ function updateSteps() {
   watchRun();
   updateSavedNote();
   if ($("staleNote")) updateResultNotes();
-  const done = { hull: !!tiles, rooms: n > 0 && used <= tiles, search: found.length > 0 };
+  // the sample hull the page starts with is not "done": the user has not picked a ship yet
+  // results for the sample hull: say so (a first-time user may press Start before picking a ship)
+  const sn = $("sampleNote");
+  if (sn) sn.hidden = !(isSampleHull() && (running || found.length));
+  const done = { hull: !!tiles && !isSampleHull(), rooms: n > 0 && used <= tiles, search: found.length > 0 };
   document.querySelectorAll("#steps li").forEach((li) => li.classList.toggle("done", !!done[li.dataset.step]));
 }
 // settings tabs (Hull / Rooms / Search / Advanced): the steps bar, the empty-results guide and the "Next" buttons switch them
@@ -1718,7 +1882,7 @@ $("roomsPaste").onclick = async () => {
 // ---------------------------------------------------------------- wire up
 $("startBtn").onclick = start;
 $("stopBtn").onclick = () => stop();
-$("resetBtn").onclick = () => { if (confirm("Reset all settings to the defaults?")) { cfgState = clone(DEFAULTS); saveSettings(); buildAll(); buildTopUi(); buildPlanner(); updateTopNote(); updateStyleNote(); markBuildChip(); } };
+$("resetBtn").onclick = () => { if (confirm("Reset all settings to the defaults?")) { if (running) stop("Search stopped to reset the settings."); toolReset("Stopped: settings reset.", true); cfgState = clone(DEFAULTS); saveSettings(); buildAll(); buildTopUi(); buildPlanner(); updateTopNote(); updateStyleNote(); markBuildChip(); } };
 // file names say which ship, which layout and its score, so several downloads stay apart
 function layoutFileName(ext) {
   const s = currentShip(), l = layouts[activeIdx];
@@ -1761,6 +1925,7 @@ $("settingsLoad").onchange = async (e) => {
     const s = JSON.parse(await f.text());
     if (!s || typeof s !== "object" || typeof s.hull !== "string" || !Array.isArray(s.rooms)) throw new Error("it is not a settings file saved from this page");
     if (running) stop("Search stopped to load a settings file.");
+    toolReset("Stopped: a settings file was loaded.", true);
     delete s.app;
     try { localStorage.setItem(STORE_KEY, JSON.stringify(s)); } catch (x) { /* blocked: handled below */ }
     cfgState = loadSettings();
@@ -1776,7 +1941,7 @@ buildShipFinder();
 buildTopUi();
 buildPlanner();
 showTab((() => { try { return localStorage.getItem(TAB_KEY) || "hull"; } catch (e) { return "hull"; } })());
-Promise.all([Hulls.load(false).catch(() => null), Top100.load()]).then(() => {
+Promise.all([Hulls.load(false).catch(() => null), Top100.load({ page: true })]).then(() => {
   const params = new URLSearchParams(location.search);
   const id = parseInt(params.get("ship"), 10);   // link from the Top 100 page
   const ship = isNaN(id) ? null : Hulls.byId(id);

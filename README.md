@@ -20,6 +20,7 @@ ship-optimizer-site/
 │   ├── recommend.js             room recommender: rooms for a build, scaled to the hull, limited to its ship level
 │   ├── layoutio.js              layout text: Copy coordinates and its inverse (Import a layout), room-list matching
 │   ├── analyze.js               Top 100 page charts and layout gallery
+│   ├── shipmeasures.js          per-layout measures of one ship (Top 100 page, Compare your ship)
 │   └── worker.js                Web Worker: loads Pyodide and runs the optimizer off the main thread
 ├── python/
 │   ├── ship_layout_finder.py    YOUR optimizer, unmodified
@@ -28,7 +29,10 @@ ship-optimizer-site/
 │   ├── ships.json               every ship hull, built by tools/build_ship_list.py
 │   ├── rooms.json               every room design (size, type), built by tools/build_room_list.py
 │   ├── top_layouts.json         top-100 ladder layouts (compact), built by tools/analyze_top.py
-│   └── top_analysis.json        top-100 statistics, learned patterns and calibrated weights
+│   ├── top_analysis.json        top-100 statistics, learned patterns and calibrated weights (Top 100 page)
+│   ├── top_page.json            the part of top_analysis.json the optimizer and Ship vs ship pages use (~60 KB)
+│   ├── top_ships.json           every top ship's per-layout measures (Compare your ship tab, loaded on open)
+│   └── top_engine.json          Engine vs top 100 (Optimizer check tab, loaded on open)
 ├── tools/
 │   ├── grab_hull.py             command-line hull grabber
 │   ├── build_ship_list.py       writes data/ships.json (reuses grab_hull.py)
@@ -37,7 +41,10 @@ ship-optimizer-site/
 │   ├── analyze_top.py           analyses them (patterns, priors)
 │   ├── benchmark_top.py         measures how close the optimizer gets to real top ships (16 ships, 4 setups); --save / --compare check engine changes
 │   ├── test_layout_tools.py     checks the layout tools (score an imported layout, suggested edits, clean-up only)
-│   └── test_layoutio.js         checks that Import a layout reads Copy coordinates (and variations) back exactly
+│   ├── test_layoutio.js         checks that Import a layout reads Copy coordinates (and variations) back exactly
+│   ├── test_shipmeasures.js     checks js/shipmeasures.js against the Python measures on every top layout
+│   ├── test_recommend.js        checks the room recommender
+│   └── test_battle.js           checks the Ship vs ship mock model
 ├── .github/workflows/refresh-ships.yml   rebuilds all data every two weeks (ships, rooms, top 100)
 ├── .nojekyll                    tells GitHub Pages to serve files as-is
 └── README.md
@@ -64,10 +71,20 @@ layout pasted as text (your ship as it is in the game, or a result you copied ea
 and shows it as its own tab (**Imported**). Under every layout, *Find better edits* lists the best single hand edits
 with their score gain; *Apply* makes the edit (tab **Edited**, or **Imported +2 edits**; *Undo last edit* goes back)
 and looks for the next one. *Search from this layout* starts a search from it; *Clean up this layout (1 min)* runs
-only the final clean-up on it. Imported and edited layouts are kept in the browser (up to four tabs; *Close this tab*
-removes one).
+only the final clean-up on it. Imported and edited layouts are kept in the browser with their last five edits (up to
+four tabs; *Undo last edit* still works after a reload; *Close this tab* removes one). When the scoring settings change
+(weights, armor sweet spots, bonus rooms, walking rules, learning from the top 100), your own tabs are scored again
+with the new settings a moment later (and when shown); found layouts keep the score they were found with: their tabs
+show it with a `*` and a note says so until the next search. Stored tabs or results that do not draw (from an older
+page, or damaged) are left out (`LayoutIO.layoutProblem`).
 
-**Top 100 page.** Five tabs: **Overview** (key numbers, top 10 vs the rest, trophies), **Builds** (build explorer,
+Until a ship is picked the page uses a sample hull: step 1 stays open and results for it carry a note that they are
+for the sample hull. The optimizer page loads `data/top_page.json` (patterns, priors, the recommender table and the
+benchmark's armor totals), not the whole `top_analysis.json`; it falls back to that file when `top_page.json` is
+missing.
+
+**Top 100 page.** Six tabs: **Overview** (key numbers, top 10 vs the rest, trophies), **Compare your ship** (paste
+your layout or pick a top one and see where it differs from the top 100), **Builds** (build explorer,
 offense/defense builds, power), **Ships & layouts** (hulls and the layout gallery), **Room placement** (rooms per ship,
 gates, hull edge, neighbours, armor and lifts) and **Optimizer check** (benchmark). Each tab starts with one line on
 what it shows; long tabs have quick links to their sections. Links can point at a tab (`analyze.html#builds`) or a
@@ -88,7 +105,11 @@ Armor (45): (3,4) (4,4) ...
 ```
 
 Small variations are read too: no `[type]`, no `(WxH)` (the size then comes from the room list), `at`, `:` or `=`
-instead of `->`, `(4, 7)` or `x 4 y 7`, list bullets, lines in any order, `Lift x=9 y 1 to 6`. Rooms are matched to
+instead of `->`, `(4, 7)` or `x 4 y 7`, list bullets, lines in any order, `Lift x=9 y 1 to 6`, `Vent: 9, 3`. A line
+that starts with *Lift* but has no lift range is read as a room (`Lift Room (2x2) -> 3, 4`). Lines that are not
+understood are left out and the message says why for the first one (more than two numbers for a position, as in
+`Vent -> 3, 4, 5`; a size with no room name, as in `3x2 -> 1, 1`; ...). A number used twice (`Bedroom #1` on two lines)
+keeps both rooms and says so. *Check and score* also runs with Ctrl+Enter; Escape closes the box. Rooms are matched to
 the room list by name and size (`Bedroom #2` is the second Bedroom), then a renamed room by type and size. If the
 layout and the room list do not match, the page says which rooms are unknown or how the counts differ, and offers
 *Use this layout's room list* (the room list is replaced by the layout's rooms, types from the `[type]` labels or the
@@ -111,7 +132,11 @@ each scored in full, never one that cuts off more combat rooms. It stops after 5
 per room, best first, with the score gain and a short description ("Swap Shield Generator with Small Reactor #2",
 "Move Bridge 2 right (shoves Car Garage 3 left)", "Remove the lift at x=6"). Cheap edits (moves, nudges, lifts,
 vents) go first, so every room is tried within the first seconds; the swaps follow (priority rooms first). When it
-did not get through every edit, *Look longer (20 s)* goes on from where it stopped. Pointing at an edit (or
+did not get through every edit, *Look longer (20 s)* goes on from where it stopped (the counts and seconds shown are
+for all the calls on this layout together; a job cut off by the time limit is counted once). *Cancel* stops a running
+edit search (the tool worker is ended, Python cannot be interrupted, and a new one starts loading at once); *Import*
+while an edit search runs stops it the same way, so the import is not held up. *Reset everything* and *Load settings
+file* end the tool worker too. Pointing at an edit (or
 tabbing to its *Apply*) dims the picture and outlines the rooms, lifts and vents it moves: dashed gold where they are,
 blue where they go, with an arrow. *Apply* switches to the edited layout (already scored) and looks for the next edit,
 so a few clicks do what a long session of hand tweaks used to; *Undo last edit* steps back. When no single edit
@@ -210,6 +235,25 @@ optimizer learned:
   with theirs; the original weights value crew reaching every room so much that layouts end up with about
   25% less armor value than top ships. The top-player style closes most of that gap (results on the Top 100
   page, re-measured every two weeks; armor 5, connectivity 20). Command line: `--style top` or `STYLE = "top"` (optimizer section 12).
+  **Armor beside non-combat rooms** (`ARMOR_BESIDE_NONCOMBAT`, part of `TOP_STYLE`): armor may also sit on tiles that
+  touch a non-combat room, as long as it touches a combat room (only combat rooms count for armor value), and such
+  armor no longer costs the non-combat-room penalty `W_ISO` (a lift beside a bedroom still does). In the game armor
+  protects every room it touches, so a belt between a weapon deck and a bedroom deck protects the weapons as well as
+  any other belt; 15% of top players' armor touches a non-combat room too. Before, armor was kept off every such tile,
+  so the engine moved it to the hull edge, and the players' own layouts paid about 150 points of `W_ISO` per ship
+  under the engine's score. Timed benchmark (16 ships x 40 s, seeds 1-4, 64 runs, time limit in CPU seconds, base and
+  new side by side for seeds 3-4), each layout scored by the model it was searched with: mean score -448 -> -182
+  (better on 45 of 64; +60 without the dropped `W_ISO`), armor value 185.4 -> 187.3, cut-off pairs 161 -> 81 (3 runs
+  -> 1, the same 81 on both), travel 27.7 -> 27.7, detour 14.2 -> 12.5, combat rooms with no armor at all 0.97 ->
+  1.14 per run. Toward the players (means; players in brackets): armor in belts 53% -> 56% (75%), on the hull edge
+  27% -> 26% (15%), touching 2+ rooms 73% -> 76% (86%), elsewhere 13% -> 12% (4%); deck on deck 56% -> 55% (45%),
+  one row between decks 37% -> 38% (51%); lift length 73% -> 69% of the hull height (52%), floors per lift 6.3 ->
+  5.9 (3.3). Re-scored with the old score the new layouts lose 345 points on average (worse on 41 of 64), almost all
+  from the old armor rule itself: it cannot put armor beside a non-combat room, so it moves those tiles elsewhere,
+  which leaves rooms without armor (-133) and blocks tiles crew walked through (-152 in cut-off pairs); with the old
+  weights and the new armor rule the new layouts gain 267 (better on 40 of 64). The page's top-player style
+  (`STYLES.top` in `js/app.js`) sends `ARMOR_BESIDE_NONCOMBAT: 1`; original-style and custom weights keep 0 through a
+  one-time settings step, and *Scoring weights > Space and zoning* has a switch for it.
 * **Walking** (*Armor, lifts and vents*): game-like walking, on by default. Crew walk through every room
   (optimizer `WALK_NONCOMBAT`), and Service Vents follow the game (optimizer `VENT_GAME_LINKS`, section 13, from the
   Pixel Starships wiki): vents move crew sideways only, connect to a room only where they touch its bottom row, and
@@ -313,6 +357,21 @@ optimizer learned:
 
 ## More on the Top 100 page
 
+* **Compare your ship** (tab): paste your layout (the optimizer's *Copy coordinates* text, or the JSON of *Download
+  layout*) and see where it differs from the top 100, or start from any top-100 layout (also *Compare with the top
+  100* under the layout gallery). The hull is guessed from where the rooms sit (the hull the layout fits and fills
+  most; type another name to change it). Every per-layout measure of the page (decks, rows between decks, armor
+  belts / hull edge / columns, armor per room, lifts, vents, hull edge per room kind, neighbours, gates, hull use) is
+  taken on your layout by `js/shipmeasures.js` and compared with every top ship (median, middle half, where yours
+  stands) and with the top players on the same hull; the measures furthest outside the top ships' middle half come
+  first, some with a line on what top ships do instead. Crew-path measures (rooms off the path, trips, detours) need
+  the optimizer's walking model, so they are only shown for top-100 layouts; import your layout in the optimizer for
+  those. The top ships' numbers are `data/top_ships.json` (`analyze_top.py` `ship_measures`, the same
+  `layout_measures` as Engine vs top 100); `node tools/test_shipmeasures.js` checks that the JavaScript gives the
+  Python numbers on all 99 top layouts (4356 values, none different).
+* **Loading**: the Optimizer check tab's Engine vs top 100 data (`data/top_engine.json`, about 140 KB) and the
+  top ships' measures (`data/top_ships.json`, 30 KB) load only when their tab is opened; `data/top_analysis.json`
+  (which the optimizer and Ship vs ship pages load too) is half the size it was.
 * **What the top 10 do differently**: rooms, armor, lifts, vents and hull use per rank band (top 10, 11-25, 26-50,
   51-100), the main weapon in each band, and the rooms the top 10 run more (and less) often than the rest.
 * **Build explorer**: for each build, rooms of each type per 100 hull tiles and the rooms its ships prefer, with
@@ -337,21 +396,43 @@ optimizer learned:
   lift columns (middle half 1-3), a lift spans 55% of the hull height where it stands and serves 4 floors; 66 of 99
   ships use Service Vents (27% link two rooms on their floor row, 40% sit on the hull edge). Hulls are full: 77% rooms,
   19% armor, 4% lifts, almost nothing empty. The top 10 differ little from the rest (a few more lifts and vents).
-* **Engine vs top 100** (Optimizer check tab, `engine_vs_top` in `data/top_analysis.json`, `tools/analyze_top.py
-  engine_vs_top`): the engine's top-style layouts on the benchmark ships (same hull, rooms, armor and vent count) against
+* **Engine vs top 100** (Optimizer check tab, `data/top_engine.json`, written by `tools/analyze_top.py
+  save_engine_vs_top`; `analyze_top.py` drops it when the top-100 data it was made from is replaced): the engine's top-style layouts on the benchmark ships (same hull, rooms, armor and vent count) against
   the players' layouts on every per-layout measure of the page (layout structure, crew path, hull edge, armor per room
   type, room pairs, gates), biggest differences first, each ship's two layouts side by side, and the players' layouts
-  scored with the engine's own score, split into its terms. `benchmark_top.py --into` refreshes it from its `top` config;
-  `analyze_top.py --engine-vs-top saved.json` adds it from a `--save` file. First results (16 ships x 40 s, seeds 1-3,
-  48 runs): the engine beats 45 of 48 player layouts on its own score (median +2826); the 3 it loses are all ship #24
-  (by 82-1074). Most of the margin is crew-path terms the players ignore (cut-off pairs +4227 on average, detours +484),
-  but without any crew-path term it still wins 33 of 48 (rooms without armor +313, armor outside its range +126). So the
-  search finds what the score asks for, and the differences below come from the score: the engine uses 1 lift column
-  (players 2) that runs 89% of the hull height (players 64%), almost no vents (median 0, players 4; none on the hull
-  edge, players 33%), rarely puts a Security Gate beside a lift (median 0%, players: every one), puts 28% of its armor on the hull
-  edge (players 13%) and 57% in belts between decks (players 78%; armor touching 2+ rooms 76% against 89%), gives
-  reactors and shields more armor (5 tiles against 4) and other combat rooms less (2.5 against 3.4), and keeps reactors
-  and shields off the hull edge (6% of their outline against 13%).
+  scored with the engine's own score, split into its terms (the engine places armor on the players' layouts too: on the
+  median ship all of it lands on the player's own armor tiles, at least 90% on every ship). `benchmark_top.py --into` refreshes it from its `top` config;
+  `analyze_top.py --engine-vs-top saved.json` adds it from a `--save` file. Results (16 ships x 40 s, seeds 1-3,
+  48 runs, with armor beside non-combat rooms and the page's gate weights): the engine beats 45 of 48 player layouts on
+  its own score (median +2993; it loses the other 3 by 272-652, ship #24 among them). Most of the margin is crew-path
+  terms the players ignore (cut-off pairs +4206 on average, detours +477), but without any crew-path term it still wins
+  34 of 48 (rooms without armor +328, armor outside its range +112). So the search finds what the score asks for, and
+  the differences below come from the score: the engine uses 1 lift column (players 2) that runs 80% of the hull height
+  (players 64%), almost no vents (median 0, players 4; none on the hull edge, players 33%), puts a Security Gate beside
+  a lift less often (median 67%, players: every one), puts 28% of its armor on the hull edge (players 13%) and 56% in
+  belts between decks (players 78%; armor touching 2+ rooms 74% against 89%), gives reactors and shields more armor (5
+  tiles against 4) and other combat rooms less (2.5 against 3.4), and keeps reactors and shields off the hull edge (6%
+  of their outline against 13%).
+  *What causes these differences* (same benchmark, 16 ships x 40 s, seeds 1-4):
+  *Security Gate beside a lift*: the benchmark ran without the page's `W_GATE` (and `W_BOOST`), so the gate habits
+  were not scored at all. With the page's values (now in `benchmark_top.py` `SITE`) 61% of the engine's Security Gates
+  stand beside a lift (median 67%; players 86%, median 100%); before that fix the comparison showed 0%.
+  *Armor on the hull edge*: armor was kept off tiles touching a non-combat room (see *Armor beside non-combat rooms*
+  above). The other cause is the priority weight: a reactor or shield earns 3 points per armor tile up to 6 tiles, so
+  one tile on a reactor's outer side beats a belt tile between two weapons (2 points); 8.5% of the engine's armor is
+  hull-edge armor on a reactor or shield (players 2%), which is also why reactors and shields get 5 tiles and other
+  combat rooms 2.5 (players 4 and 3.4). Counting only the first 4 tiles of a reactor or shield 3 times
+  (`PRIORITY_FULL_ARMOR` = 4, off by default) moved reactor armor 4.6 -> 4.2 tiles but not to belts or other combat
+  rooms (belts 54% -> 53%, other combat rooms 2.5 -> 2.5) and lost 6 points of armor value; together with the armor
+  rule above (seeds 3-4): reactors 4.6 -> 4.1 tiles, other combat rooms 2.4 -> 2.5, belts 52% -> 53%, armor value
+  -3.6. Not used: the tiles a reactor gives up mostly go to other single rooms, not to belts.
+  *One tall lift*: not the score. With a lift costing 6 instead of 18 (`W_LIFT_COUNT`), no penalty for uneven lift
+  traffic (`W_LIFT_BALANCE` 50 -> 0; in the game crew do not queue for a lift, and players' second lifts carry a
+  quarter of the trips or less) or travel weighted 2.5 instead of 0.75, the engine still ends with one lift column
+  (mean 1.3-1.4 columns each). The starts have two lifts in two of three cases; the search removes one (that frees a
+  column and saves the lift cost) but cannot add one back in a full hull without moving many rooms at once.
+  *Vents*: a vent only scores by shortening crew paths, and with the low travel weight a vent tile rarely earns its
+  place; the hull-edge vents players use have no effect in the walking model, so nothing was changed for them.
 
 ## Builds (Top 100 page)
 
@@ -566,8 +647,9 @@ default ammo; the breakdown counts them ("Rooms with estimated combat stats"). A
 github.com/PSS-Tools-Development/pssapi.py test cassettes) when the live API cannot be reached.
 
 Checks: `node tools/test_battle.js` (self-matches 48-52% at 1500 fights; each counter works in the right direction:
-adding engines, Interdictor Gates, traps, anti-craft or shield generators stops more of the matching weapon and does not
-lower the defender's win chance; engines dodge 91% of an 11-power missile load but 62% of a 41-power one; plus: the stats
+adding engines, Interdictor Gates, traps, anti-craft or shield generators stops more of the matching weapon and, with a
+reactor to power the added rooms (on both sides of the comparison), does not lower the defender's win chance: without
+one the extra power draw slows every room, which against a ship that boards little costs more than the gates save; engines dodge 91% of an 11-power missile load but 62% of a 41-power one; plus: the stats
 come from the game data, missiles are never soaked by shields, armor cuts lasers but not boarders, cloak makes shots miss
 and an enemy radar ends it; against a copy of itself with half the reactors a ship wins ~90%, without shields ~79%,
 without engines ~63%, without armor ~53%).
@@ -605,5 +687,8 @@ Open http://localhost:8000
 - Settings are remembered in your browser (localStorage).
 - Pyodide is loaded from the jsDelivr CDN, pinned to v0.26.4 in `js/worker.js`.
 - The worker answers three messages: `start` (a search, `web_driver.run`), `score` (one given layout,
-  `web_driver.score_layout`, answered with `scored`) and `edits` (`web_driver.suggest_edits`, answered with `edits`);
+  `web_driver.score_layout`, answered with `scored`) and `edits` (`web_driver.suggest_edits`, answered with `edits`:
+  `checked`, `total`, `elapsed` this call, `elapsed_total` all calls for that layout, `resumed`);
   the two layout tools carry an `id` and run in a worker of their own, apart from the search.
+- `data/top_page.json` is written by `tools/analyze_top.py` (`write_page_data`, at the end of a run, or alone with
+  `--page-data`) and by `tools/benchmark_top.py --into` (the benchmark totals).
