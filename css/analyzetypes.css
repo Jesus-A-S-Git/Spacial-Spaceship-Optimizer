@@ -1,0 +1,50 @@
+/* Top 100 page: Layout types, Room pairs, Player changes and Closest ship tabs (js/analyzetypes.js) */
+.tycards { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(420px, 100%), 1fr)); gap: var(--s4); margin-top: var(--s4); }
+.tycard { background: var(--panel2); padding: 12px 14px; box-shadow: inset 0 0 0 1px var(--border), inset 0 -2px 0 var(--shade); min-width: 0; scroll-margin-top: 70px; }
+.tycard h3 { margin: 0 0 4px; }
+.tytraits { margin: 6px 0 8px; padding-left: 18px; }
+.tytraits li { margin: 3px 0; }
+.tyfig { margin: 0; }
+.tyfig .layoutbox svg { width: 100%; height: auto; }
+.tyfig figcaption { margin-top: 4px; }
+.tymaps { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; }
+.tymaps figure { margin: 0; }
+.tymaps svg { display: block; width: 100%; height: auto; shape-rendering: crispEdges; }
+.tymaps figcaption { font-size: var(--fs-xs); margin-top: 2px; }
+.tymembers { margin-top: 8px; }
+.tymembers summary { cursor: pointer; color: var(--muted); }
+.tymembers .inpage { margin: 6px 0 0; }
+.tysmall { font-size: var(--fs-xs); }
+.tystrips { display: grid; gap: 4px; margin: 8px 0 var(--s4); }
+.tystrip { display: grid; grid-template-columns: minmax(0, 260px) minmax(0, 1fr); gap: 10px; align-items: center; }
+.tystrip .tyname { font-size: var(--fs-sm); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tytrack { position: relative; height: 22px; margin: 0 6px; background: linear-gradient(var(--mid), var(--mid)) center / 100% 2px no-repeat; }
+.tydot { position: absolute; top: 7px; width: 8px; height: 8px; margin-left: -4px; border-radius: 50%; background: #5cc8ff; opacity: .8; }
+.tymed { position: absolute; top: 2px; width: 3px; height: 18px; margin-left: -1.5px; background: var(--gold); }
+th.tyhead { font-size: var(--fs-xs); font-weight: 500; white-space: normal; min-width: 90px; vertical-align: bottom; }
+.tyaxis { display: flex; justify-content: space-between; font-size: var(--fs-xs); padding: 0 4px; }
+
+.pairwrap { position: relative; }
+table.heat td.pacell { cursor: pointer; }
+table.heat td.pacell.faint { opacity: .38; }
+table.heat td.pacell:focus-visible, table.heat td.pacell:hover { outline: 2px solid var(--gold); outline-offset: -2px; opacity: 1; }
+.patip {
+  position: fixed; z-index: 20; pointer-events: none; width: 240px; padding: 8px 10px; font-size: var(--fs-xs); line-height: 1.45;
+  background: var(--panel2); box-shadow: inset 0 0 0 1px var(--border-hi), 3px 3px 0 var(--shade);
+}
+.patip .tiph { color: var(--text); font-weight: 600; margin-bottom: 3px; }
+.pafig .layoutbox svg { width: auto; max-width: 100%; max-height: 460px; height: auto; }
+
+.chlist { margin: 6px 0 10px; padding-left: 20px; columns: 2 320px; }
+.chlist li { margin: 2px 0; break-inside: avoid; }
+#chTable tr.sel td, #clTable tr.sel td { background: var(--accent-dim); }
+#chDetail .tyfig .layoutbox svg, #clOut .layoutbox svg { width: 100%; height: auto; }
+#clOut h4 { margin: 8px 0 0; font-size: var(--fs-sm); }
+
+@media (max-width: 700px) {
+  .tystrip { grid-template-columns: 1fr; gap: 0; }
+  .tystrip.axis > span { display: none; }
+  .tymaps { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .chlist { columns: 1; }
+}
+#chDetail, #paDetail { scroll-margin-top: 80px; }

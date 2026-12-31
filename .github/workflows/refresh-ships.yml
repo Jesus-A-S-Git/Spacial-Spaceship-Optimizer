@@ -61,6 +61,12 @@ jobs:
         continue-on-error: true
         run: |
           if [ -f data/top_layouts.json ]; then python3 tools/history_top.py; fi
+      - name: Layout types, room pairs, player changes
+        # writes data/top_types.json (Layout types, Room pairs, Closest ship tabs) and data/top_changes.json (Player
+        # changes: what each player changed between two refreshes, from the git history of data/top_layouts.json)
+        continue-on-error: true
+        run: |
+          if [ -f data/top_layouts.json ]; then python3 tools/layout_types_top.py; fi
       - name: Commit if changed
         run: |
           git config user.name "github-actions[bot]"

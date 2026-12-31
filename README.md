@@ -15,6 +15,7 @@ ship-optimizer-site/
 │   ├── theme.css                shared design system (all pages)
 │   ├── style.css                styling
 │   ├── analyze.css              Top 100 page
+│   ├── analyzetypes.css         Top 100 page: Layout types, Room pairs, Player changes, Closest ship tabs
 │   ├── battle.css               Ship vs ship page
 │   └── editor.css               Layout editor page
 ├── js/
@@ -31,6 +32,8 @@ ship-optimizer-site/
 │   ├── analyze.js               Top 100 page charts and layout gallery
 │   ├── analyzeguides.js         Top 100 page: Room guide, Hull guide and Trends tabs (line charts)
 │   ├── shipmeasures.js          per-layout measures of one ship (Top 100 page, Compare your ship)
+│   ├── layouttypes.js           layout-type measures, likeness and differences of two layouts, undo of a player's change
+│   ├── analyzetypes.js          Top 100 page: Layout types, Room pairs, Player changes and Closest ship tabs
 │   ├── battle.js                Ship vs ship page and its mock battle model
 │   ├── editorcore.js            Layout editor logic: rooms in engine order, edits, legality checks, undo / redo, setup signatures
 │   ├── editor.js                Layout editor page: drawing, mouse / touch / keyboard, live score, suggestions, save / send
@@ -48,7 +51,9 @@ ship-optimizer-site/
 │   ├── top_engine.json          Engine vs top 100 (Optimizer check tab, loaded on open)
 │   ├── top_rooms.json           room guide per room type and design (Room guide tab, loaded on open)
 │   ├── top_hulls.json           hull guide per hull flown (Hull guide tab, loaded on open)
-│   └── top_history.json         every saved top-100 snapshot, measured (Trends tab, loaded on open)
+│   ├── top_history.json         every saved top-100 snapshot, measured (Trends tab, loaded on open)
+│   ├── top_types.json           layout types, room pairs against chance, every top ship's type measures (loaded on open)
+│   └── top_changes.json         what each player changed between two refreshes (Player changes tab, loaded on open)
 ├── tools/
 │   ├── grab_hull.py             command-line hull grabber
 │   ├── build_ship_list.py       writes data/ships.json (reuses grab_hull.py)
@@ -56,6 +61,7 @@ ship-optimizer-site/
 │   ├── pixyship_fetch_layouts.py   fetches the top-100 ladder layouts from PixyShip
 │   ├── analyze_top.py           analyses them (patterns, priors, room and hull guides)
 │   ├── history_top.py           measures every top-100 snapshot in the git history (Trends tab)
+│   ├── layout_types_top.py      writes top_types.json and top_changes.json (Layout types, Room pairs, Player changes, Closest ship)
 │   ├── benchmark_top.py         measures how close the optimizer gets to real top ships (16 ships, 4 setups); --save / --compare check engine changes
 │   ├── test_layout_tools.py     checks the layout tools (score an imported layout, suggested edits, clean-up only)
 │   ├── test_layoutio.js         checks that Import a layout reads Copy coordinates (and variations) back exactly
@@ -64,6 +70,8 @@ ship-optimizer-site/
 │   ├── test_shipmeasures.js     checks js/shipmeasures.js against the Python measures on every top layout
 │   ├── test_recommend.js        checks the room recommender
 │   ├── test_history_guides.py   checks the Trends, Room guide and Hull guide data against the main analysis
+│   ├── test_layout_types.py     checks layout_types_top.py (grouping, room pairs, change diffs, real snapshots, data files)
+│   ├── test_layout_types.js     checks js/layouttypes.js against the Python numbers on every top layout
 │   ├── test_battle.js           checks the Ship vs ship mock model
 │   └── test_editor.js           checks the Layout editor logic (moves, swaps, lifts, vents, undo / redo, legality vs the engine, score terms)
 ├── .github/workflows/refresh-ships.yml   rebuilds all data every two weeks (ships, rooms, top 100)
@@ -107,11 +115,12 @@ for the sample hull. The optimizer page loads `data/top_page.json` (patterns, pr
 benchmark's armor totals), not the whole `top_analysis.json`; it falls back to that file when `top_page.json` is
 missing.
 
-**Top 100 page.** Nine tabs: **Overview** (key numbers, top 10 vs the rest, trophies), **Compare your ship** (paste
+**Top 100 page.** Thirteen tabs: **Overview** (key numbers, top 10 vs the rest, trophies), **Compare your ship** (paste
 your layout or pick a top one and see where it differs from the top 100), **Builds** (build explorer,
 offense/defense builds, power), **Ships & layouts** (hulls and the layout gallery), **Room placement** (rooms per ship,
 gates, hull edge, neighbours, armor and lifts), **Room guide** (a card per room type and design), **Hull guide** (a
-card per hull flown, with its typical layout), **Trends** (the top 100 over time) and **Optimizer check** (benchmark). Each tab starts with one line on
+card per hull flown, with its typical layout), **Trends** (the top 100 over time), **Layout types**, **Room pairs**,
+**Player changes**, **Closest ship** (see below) and **Optimizer check** (benchmark). Each tab starts with one line on
 what it shows; long tabs have quick links to their sections. Links can point at a tab (`analyze.html#builds`) or a
 section (`analyze.html#secGates`).
 
@@ -573,6 +582,59 @@ optimizer learned:
   3.10 -> 2.88; Fleetbreaker's Wrath Extended 27 -> 23 players, Eclipse Titan Extended 11 -> 6, Thunderbird 2
   Extended 2 -> 5; service vents 3.3 -> 3.8 per ship, lift columns 2.19 -> 2.05; the 2 Dec snapshot's trophies
   (5120-5357) are a season reset.
+* **Layout types** (tab, `data/top_types.json`, `tools/layout_types_top.py`): the top layouts sorted into a few
+  groups by 13 layout measures: lift columns, armor per 100 hull tiles, armor in belts and on the hull edge, service
+  vents, rooms on shared floor rows, combat rooms on the hull edge, and where combat rooms, reactors and shields and
+  non-combat rooms sit (the centre of their tiles on the hull's box, 0 = left / top, 1 = right / bottom) and how
+  spread out the combat rooms are. Each measure is scaled by its spread over the top 100; k-means (30 starts, fixed
+  seeds) tries 3 to 6 groups and keeps the split with the best silhouette whose groups all have 6 ships or more.
+  Each group is named after its two measures furthest from the top-100 average. A card per group: the measures that
+  set it apart (its value against the top 100), the picture of its most typical member (the one closest to the
+  group's centre; pick any member to see it), where its reactors and shields, combat rooms, non-combat rooms and
+  armor sit (share of each part of the hull, all members together) and the full member list. Then the ranks of
+  every group's members on one strip, a table of best / median rank, top 10 / top 25 and trophies, and every
+  measure per group. Now: 5 groups (31, 31, 19, 12 and 6 ships), e.g. *Combat rooms on the hull edge and armor belts
+  between decks* (median rank 32) and *Many service vents and reactors and shields to the left* (18 vents against
+  3.8). The silhouette is low (0.15): top layouts are variations on one theme more than separate styles. The groups'
+  median ranks lie up to 30 ranks apart, but random groups of the same sizes do that 41% of the time, so the layout
+  type says little about rank.
+* **Room pairs** (tab, `data/top_types.json` `neighbours`): which room types touch which, against chance. Chance is
+  the same ships with each ship's rooms shuffled among its rooms of the same size, 200 times (so hull shapes and room
+  sizes stay real; the Room placement tab's older table uses a simpler model). Cells show observed / chance, coloured
+  by how far apart; faded cells are within what the shuffles often give (they reach the count in 5% of shuffles or
+  more). Hover or tab to a cell for the counts (pairs, ships with the pair, chance and its spread, how often the
+  shuffles reached it, the example); click or Enter draws the example ship (the one with most such pairs) with the
+  rooms of those pairs outlined. Lists of the clearest pairs together and apart follow. Of 161 type pairs seen
+  often enough, 40 are clearly together and 66 clearly apart: boosters next to lasers (133 pairs, chance 22) and
+  missiles, bedrooms next to bedrooms (934 against 280), resource rooms together; boosters away from reactors (3
+  against 42) and engines (0 against 24), lasers away from resource rooms (14 against 104).
+* **Player changes** (tab, `data/top_changes.json`): for every player in two refreshes in a row (matched by name),
+  what changed in the layout. Rooms are compared by design, size and position: the same design elsewhere is
+  *moved*, another design on the same spot is *replaced*, the rest *added* or *removed*; then armor (more / less /
+  moved), lift columns and service vents, or a new hull. Each change is *small* (1-3 things), a *rework* or a
+  *rebuild* (a third of the rooms or more). Per refresh: players in both, changed, kept, new; the median rank move
+  of players who changed their layout and of those who kept it; a table of every player (rank before and after,
+  move, kind, what changed). Click a player for the full list and, for the latest refresh, the layout before and
+  after with the changed rooms outlined (the earlier layout is rebuilt from the current one and the stored change,
+  `js/layouttypes.js` `undoDiff`). *Most copied changes*: the changes two or more players made over all refreshes,
+  with how many went up or down and the median rank move, filtered by kind (rooms added / removed / replaced, moved,
+  armor / lifts / vents, hull). Now (4 refreshes, 9 Nov - 16 Dec 2026): 185 of 227 player-refreshes changed
+  something; most added were Gyms (9 players), Bio Recycling (8); most removed Anti Craft Lasers and Lunar
+  Colleges (8 each); 7 replaced a Command Center with Mineral Storage (6 of them rose). Rank moves also depend on
+  every other player, so they are hints, not effects.
+* **Closest ship** (tab, `data/top_types.json` `ships`): paste a layout (the same *Copy coordinates* or *Download
+  layout* text as *Compare your ship*, read by `js/layoutio.js`; the hull is guessed the same way) or start from a
+  top layout, and get the five top-100 layouts most like it. Likeness is the average of three 0-100% parts: *shape*
+  (the 13 Layout types measures, scaled by their spread), *room mix* (share of each room type) and *placement*
+  (what fills each of 8 x 5 parts of the hull box: reactors and shields, combat, non-combat, resource rooms, armor).
+  Two top ships picked at random are about 50% alike; a top ship's closest other is 71% (median). *Only ships on my
+  hull* narrows the list. Pick a match to see the two layouts side by side and the main differences in words
+  (room counts, measures one spread or more apart, the part of the hull where a kind of room covers most more or
+  less). The page also says which layout type yours is in. `js/layouttypes.js` measures the pasted layout;
+  `node tools/test_layout_types.js` checks it gives the Python numbers on all 99 top layouts.
+* `tools/layout_types_top.py` runs in the Action after `history_top.py` (2-3 s). `--no-git` skips the player
+  changes. Both files load only when one of the four tabs is opened (top_types.json 67 KB, top_changes.json 190 KB,
+  36 KB gzipped; only the latest refresh keeps the full change for the before / after pictures).
 * **Loading**: the Optimizer check tab's Engine vs top 100 data (`data/top_engine.json`, about 140 KB) and the
   top ships' measures (`data/top_ships.json`, 30 KB), the room guide (`data/top_rooms.json`, 95 KB), the hull guide
   (`data/top_hulls.json`, 215 KB) and the snapshots (`data/top_history.json`, 46 KB) load only when their tab is opened; `data/top_analysis.json`

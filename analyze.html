@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="description" content="How the top 100 Pixel Starships ladder players build their ships: builds, rooms, power, gate placement, layouts, room and hull guides, and trends over time.">
+  <meta name="description" content="How the top 100 Pixel Starships ladder players build their ships: builds, rooms, power, gate placement, layouts, room and hull guides, trends over time, layout types, room pairs, player changes and the closest top ship to yours.">
   <meta name="color-scheme" content="dark">
   <title>Top 100 Analysis</title>
   <meta name="theme-color" content="#0a0d18">
@@ -13,6 +13,7 @@
   <link rel="stylesheet" href="css/theme.css">
   <link rel="stylesheet" href="css/style.css">
   <link rel="stylesheet" href="css/analyze.css">
+  <link rel="stylesheet" href="css/analyzetypes.css">
 </head>
 <body>
   <header>
@@ -32,6 +33,10 @@
       <a href="#rooms" role="tab" data-tab="rooms">Room guide</a>
       <a href="#hullguide" role="tab" data-tab="hullguide">Hull guide</a>
       <a href="#trends" role="tab" data-tab="trends">Trends</a>
+      <a href="#types" role="tab" data-tab="types">Layout types</a>
+      <a href="#pairs" role="tab" data-tab="pairs">Room pairs</a>
+      <a href="#changes" role="tab" data-tab="changes">Player changes</a>
+      <a href="#closest" role="tab" data-tab="closest">Closest ship</a>
       <a href="#optimizer" role="tab" data-tab="optimizer">Optimizer check</a>
     </nav>
     <div class="tabpane" data-tab="overview" hidden>
@@ -315,6 +320,100 @@
       <div class="tablewrap tall"><table id="trClimb"></table></div>
     </section>
     </div>
+    <div class="tabpane" data-tab="types" hidden>
+      <p class="tabintro">The top 100 layouts sorted into a few kinds of layout by how they are built: lifts, armor, vents, and where combat rooms, reactors and shields sit. Each group is named after what sets it apart from the rest of the top 100.</p>
+    <section class="panel" id="secTypes">
+      <h2>Layout types</h2>
+      <div id="tyMsg" class="muted" role="status" aria-live="polite"></div>
+      <div id="tyTake" class="takeaways"></div>
+      <div id="tyCards" class="tycards"></div>
+    </section>
+    <section class="panel" id="secTypeRank">
+      <h2>Rank and trophies by layout type</h2>
+      <p class="muted">Each dot is a ship at its rank (1 on the left). The bar marks the group's median rank.</p>
+      <div id="tyStrips" class="tystrips"></div>
+      <div class="tablewrap free"><table id="tyRankTable"></table></div>
+      <div id="tyRankNote" class="muted"></div>
+    </section>
+    <section class="panel" id="secTypeMeasures">
+      <h2>What each type does</h2>
+      <p class="muted">The centre of each group for every measure used to sort the layouts. Shaded: well above the top-100 average (blue) or well below it (orange).</p>
+      <div class="tablewrap free"><table id="tyMeasures"></table></div>
+    </section>
+    </div>
+    <div class="tabpane" data-tab="pairs" hidden>
+      <p class="tabintro">Which room types top players put side by side, compared with chance. Chance here means the same ships with their rooms shuffled among rooms of the same size, so the hull shape and room sizes stay real.</p>
+    <section class="panel" id="secPairs">
+      <h2>Room pairs against chance</h2>
+      <div id="paMsg" class="muted" role="status" aria-live="polite"></div>
+      <p class="muted">Each cell: how many times more (or fewer) touching pairs of the two types the top ships have than the shuffled ships.
+        Blue = together more than chance, orange = kept apart. Faded cells are within what shuffling gives often (not a clear pattern).
+        Hover or tab to a cell for the counts; click it (or press Enter) to see an example ship with the pair outlined.</p>
+      <div class="tablewrap free pairwrap"><table id="paTable" class="heat"></table></div>
+      <div class="scale"><span>apart</span><i class="sw" style="background:var(--neg)"></i><i class="sw" style="background:var(--mid)"></i><i class="sw" style="background:var(--pos)"></i><span>together</span></div>
+      <div id="paTip" class="patip" hidden></div>
+      <div id="paDetail" aria-live="polite"></div>
+      <div class="grid2col">
+        <div><h3>Most clearly together</h3><div id="paTogether" class="dbars"></div></div>
+        <div><h3>Most clearly apart</h3><div id="paApart" class="dbars"></div></div>
+      </div>
+    </section>
+    </div>
+    <div class="tabpane" data-tab="changes" hidden>
+      <p class="tabintro">What top players changed in their layouts from one data refresh to the next, and how their rank moved. A rank move also depends on everyone else, so read it as a hint, not as the effect of the change.</p>
+    <section class="panel" id="secChanges">
+      <h2>Player by player</h2>
+      <div id="chMsg" class="muted" role="status" aria-live="polite"></div>
+      <div class="toolbar"><label class="muted" for="chPair">Between</label><select id="chPair"></select>
+        <label class="muted" for="chKind">Show</label><select id="chKind"></select></div>
+      <div id="chTiles" class="tiles"></div>
+      <div id="chText" class="muted"></div>
+      <div class="tablewrap tall"><table id="chTable"></table></div>
+      <div id="chDetail" aria-live="polite"></div>
+    </section>
+    <section class="panel" id="secCopied">
+      <h2>Most copied changes</h2>
+      <p class="muted">Changes that several players made, over all refreshes. <i>Went up</i> / <i>down</i>: players whose rank rose or fell at that refresh.</p>
+      <div class="toolbar"><label class="muted" for="chCopyKind">Kind</label><select id="chCopyKind"></select></div>
+      <div class="tablewrap tall"><table id="chCopied"></table></div>
+    </section>
+    </div>
+    <div class="tabpane" data-tab="closest" hidden>
+      <p class="tabintro">Paste your layout and find the five top-100 layouts most like it, side by side, with the main ways they differ.</p>
+    <section class="panel" id="secClosest">
+      <h2>Which top ship is closest to mine</h2>
+      <div class="importbox">
+        <p class="muted" id="clHelp">In the optimizer or the layout editor, <b>Copy coordinates</b> and paste the text here (or the JSON of
+          <b>Download layout</b>). The hull is guessed from where the rooms sit; type it if the guess is wrong. Or start from a top-100 layout.</p>
+        <label class="muted" for="clExample">Start from a top-100 layout</label>
+        <div class="toolbar"><select id="clExample"></select></div>
+        <textarea id="clText" rows="7" spellcheck="false" aria-label="Your layout (Copy coordinates text)" aria-describedby="clHelp"
+          placeholder="Shield Generator [Shield generator] (3x2) -> 12, 5&#10;Lift column x=9: y 1-6&#10;Armor (45): (3,4) (4,4) ..."></textarea>
+        <div class="toolbar myhull">
+          <label for="clHull">Hull</label>
+          <input type="text" id="clHull" list="clHullList" autocomplete="off" placeholder="guessed from the layout">
+          <datalist id="clHullList"></datalist>
+          <label class="muted"><input type="checkbox" id="clSame"> Only ships on my hull</label>
+          <button type="button" id="clGo">Find closest</button>
+        </div>
+        <div id="clMsg" role="status" aria-live="polite"></div>
+      </div>
+      <div id="clOut" hidden>
+        <div id="clInfo" class="muted"></div>
+        <p class="muted">Likeness: the average of <i>shape</i> (lifts, armor, vents and where rooms sit, as on the Layout types tab),
+          <i>room mix</i> (share of each room type) and <i>placement</i> (what fills each part of the hull). 100% = the same.<span id="clScale"></span></p>
+        <div class="tablewrap free"><table id="clTable"></table></div>
+        <h3 id="clPairHead">Side by side</h3>
+        <div class="grid2col">
+          <div><h4 id="clMineHead">Yours</h4><div id="clMineSvg" class="layoutbox"></div></div>
+          <div><h4 id="clTopHead">Top ship</h4><div id="clTopSvg" class="layoutbox"></div></div>
+        </div>
+        <div id="clLegend" class="legend"></div>
+        <h3>Main differences</h3>
+        <div id="clDiff" class="takeaways"></div>
+      </div>
+    </section>
+    </div>
     <div class="tabpane" data-tab="optimizer" hidden>
       <p class="tabintro">How close the optimizer gets to the real top ships with the same hull and rooms.</p>
       <nav class="inpage" aria-label="Optimizer check sections"><a href="#secCalib">How close the optimizer gets</a><a href="#secEngine">Engine vs top 100: where layouts still differ</a></nav>
@@ -372,5 +471,7 @@
   <script src="js/shipmeasures.js"></script>
   <script src="js/analyze.js"></script>
   <script src="js/analyzeguides.js"></script>
+  <script src="js/layouttypes.js"></script>
+  <script src="js/analyzetypes.js"></script>
 </body>
 </html>
