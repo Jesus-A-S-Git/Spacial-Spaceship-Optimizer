@@ -113,6 +113,21 @@ def main():
                     break
                 cur = nxt
         check(bad == 0, f"#{l['rank']}: apply_op returned {bad} illegal layouts")
+        # a fixed lift count (MIN_LIFTS == MAX_LIFTS): split / merge / open must never change it
+        k = max(1, len(st["lifts"]))
+        cfg2, _ = A.ship_cfg(ship, an["patterns"], settings=dict(settings, MIN_LIFTS=k, MAX_LIFTS=k))
+        m2 = W.build_module(cfg2, SRC)
+        if len(st["lifts"]) == k:
+            over = 0
+            for op in (12, 13):
+                cur = st
+                for _ in range(150):
+                    nxt = m2.apply_op(cur, rng, op)
+                    if len(nxt["lifts"]) != k:
+                        over += 1
+                        break
+                    cur = nxt if m2.occupancy(nxt) is not None else cur
+            check(over == 0, f"#{l['rank']}: with {k} lifts fixed, a lift move changed the lift count")
         print(f"#{l['rank']} {l['ship_name']}: opened {n['open']} lift columns, {n['split']} splits, {n['merge']} merges, "
               f"{n['vent']} vent gaps, {n.get('cands', 0)} clean-up lift edits; every move legal" + ("" if not FAILS else " (with failures above)"), flush=True)
         check(n["open"] + n["vent"] > 0, f"#{l['rank']}: no lift column or vent gap could be opened at all")

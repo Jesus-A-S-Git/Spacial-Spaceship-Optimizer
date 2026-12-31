@@ -1920,7 +1920,7 @@ def split_lift_cand(st, rng, i=None):
     """Split a tall lift into two shorter ones, as top players run them: keep the lift from one end to a floor row
     in its middle, and open a new column a few tiles to the side from that floor row to the other end (the two
     meet on that deck)."""
-    if not st["lifts"]:
+    if not st["lifts"] or len(st["lifts"]) >= MAX_LIFTS:
         return None
     i = rng.randrange(len(st["lifts"])) if i is None else i
     x, y0, y1 = st["lifts"][i]
@@ -2090,10 +2090,13 @@ def apply_op(st, rng, op, combat_only=False, node=None):
         cand = open_column_cand(base, rng)
         return cand if cand is not None else st
     elif op == 13:                    # split a tall lift into two shorter columns, or merge two into one
-        if len(s["lifts"]) > max(1, MIN_LIFTS) and (len(s["lifts"]) >= MAX_LIFTS or rng.random() < 0.3):
+        can_merge = len(s["lifts"]) > max(1, MIN_LIFTS)
+        if can_merge and (len(s["lifts"]) >= MAX_LIFTS or rng.random() < 0.3):
             cand = merge_lift_cand(s, rng)
-        else:
+        elif len(s["lifts"]) < MAX_LIFTS:
             cand = split_lift_cand(s, rng, nl)
+        else:
+            cand = None
         return cand if cand is not None else st
     elif op == 14:                    # set two side-by-side rooms one tile apart, with a vent on the floor between
         r = nr if nr is not None else rng.choice(pool)

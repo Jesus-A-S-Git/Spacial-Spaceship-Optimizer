@@ -408,10 +408,16 @@ const EditorCore = (() => {
   function unpackDoc(o, hullById) {
     if (!o || o.v !== 1 || !Array.isArray(o.r) || !Array.isArray(o.p)) return null;
     const hull = o.h || (o.s != null && hullById ? hullById(o.s) : null);
-    if (!Array.isArray(hull) || !hull.length) return null;
+    if (!Array.isArray(hull) || !hull.length || hull.length > 400) return null;
+    const W = typeof hull[0] === "string" ? hull[0].length : 0;
+    if (!W || W > 400 || !hull.every((r) => typeof r === "string" && r.length === W)) return null;
+    const int = (v, lo, hi) => Number.isInteger(+v) && +v >= lo && +v <= hi;
+    if (!o.r.length || o.r.length > 120 || !o.r.every((r) => Array.isArray(r) && String(r[0]).length <= 80 && int(r[2], 1, 20) && int(r[3], 1, 20) && int(r[4], 1, 99))) return null;
+    if (o.p.length > 2000 || (o.l || []).length > 60 || (o.e || []).length > 200) return null;
     const rows = o.r.map(([name, cat, w, h, count, armor, short]) => ({ name: String(name), cat: CAT[cat] ? cat : "combat", w: +w, h: +h, count: +count, armor: armor || "", short: short || "" }));
     const num = (a, n) => Array.isArray(a) && a.length >= n && a.slice(0, n).every((v) => Number.isInteger(+v));
-    if (!o.p.every((p) => num(p, 2)) || !(o.l || []).every((l) => num(l, 3)) || !(o.e || []).every((v) => num(v, 2))) return null;
+    const inHull = (p) => int(p[0], 0, W - 1) && int(p[1], 0, hull.length - 1);
+    if (!o.p.every((p) => num(p, 2) && inHull(p)) || !(o.l || []).every((l) => num(l, 3)) || !(o.e || []).every((v) => num(v, 2))) return null;
     const doc = { hull: hull.slice(), rows, state: cloneState({ pos: o.p, lifts: o.l || [], vents: o.e || [] }), armor: +o.a || 0, name: String(o.n || "") };
     if (rooms(doc).length !== doc.state.pos.length) return null;
     return doc;

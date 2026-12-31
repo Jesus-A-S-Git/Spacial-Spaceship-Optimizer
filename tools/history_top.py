@@ -171,6 +171,13 @@ def main():
         "hull_names": {k: v for k, v in sorted(names.items()) if v},
         "snapshots": out,
     }
+    try:                                              # same snapshots: keep the old time, so the file does not change
+        with open(a.out, encoding="utf-8") as f:
+            old = json.load(f)
+        if {k: v for k, v in old.items() if k != "updated"} == {k: v for k, v in json.loads(json.dumps(doc)).items() if k != "updated"}:
+            doc["updated"] = old.get("updated", doc["updated"])
+    except (OSError, ValueError):
+        pass
     with open(a.out, "w", encoding="utf-8") as f:
         json.dump(doc, f, ensure_ascii=False, separators=(",", ":"))
     print(f"Wrote {a.out}: {len(out)} snapshots ({', '.join(s['date'] for s in out)}) in {time.time() - t0:.1f}s, "

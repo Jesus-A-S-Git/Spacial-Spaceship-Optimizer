@@ -84,7 +84,7 @@ const Share = (() => {
     const W = hull[0].length, H = hull.length;
     if (!Array.isArray(rows) || !rows.length || rows.length > 120) throw new Error("the room list in the link is not readable");
     const rooms = rows.map((r) => {
-      if (!Array.isArray(r) || typeof r[0] !== "string" || typeof r[1] !== "string" || !int(r[2], 1, 20) || !int(r[3], 1, 20) || !int(r[4], 1, 99) || r[0].length > 80 || r[1].length > 30) throw new Error("the room list in the link is not readable");
+      if (!Array.isArray(r) || typeof r[0] !== "string" || typeof r[1] !== "string" || !int(r[2], 1, 20) || !int(r[3], 1, 20) || !int(r[4], 1, 99) || r[0].length > 80 || r[1].length > 30 || /[\u0000-\u001f\u007f]/.test(r[0] + r[1])) throw new Error("the room list in the link is not readable");
       if (r[5] != null && (typeof r[5] !== "string" || !/^(\s*\d+\s*-\s*\d+\s*)?$/.test(r[5]))) throw new Error("a room's armor sweet spot in the link is not readable");
       if (r[6] != null && r[6] !== "" && !int(r[6], 0, 99)) throw new Error("a room level in the link is not readable");
       if (r[7] != null && (typeof r[7] !== "string" || r[7].length > 8)) throw new Error("a room label in the link is not readable");
@@ -100,7 +100,7 @@ const Share = (() => {
     for (let i = 0; i < lifts.length; i += 3) L.push([lifts[i], Math.min(lifts[i + 1], lifts[i + 2]), Math.max(lifts[i + 1], lifts[i + 2])]);
     const V = [];
     for (let i = 0; i < vents.length; i += 2) V.push([vents[i], vents[i + 1]]);
-    return { v: VERSION, name: typeof name === "string" ? name.slice(0, 120) : "", hull, rooms, pos, lifts: L, vents: V,
+    return { v: VERSION, name: typeof name === "string" ? name.replace(/[\u0000-\u001f\u007f]+/g, " ").slice(0, 120) : "", hull, rooms, pos, lifts: L, vents: V,
       armor: int(armor, 0, 2000) ? armor : null, score: typeof score === "number" && isFinite(score) ? score : null };
   }
 

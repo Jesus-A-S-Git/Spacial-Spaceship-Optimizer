@@ -133,7 +133,7 @@ async function runScore() {
     if (!(e instanceof Engine.Cancelled)) cache.set(key(st, armor), { layout: null, terms: null, problems: [], error: String(e.message || e) });
   } finally { scoring = false; }
   if (doc !== d) return;
-  if (curKey() !== k) { scheduleScore(); }
+  if (curKey() !== k || !cache.has(k)) { scheduleScore(); }   // edited meanwhile, or cancelled along with a suggestion run
   render(); refreshScore(); renderHistory();
 }
 function trimCache() { while (cache.size > 300) cache.delete(cache.keys().next().value); }
@@ -965,10 +965,27 @@ async function packLink() {
   }
   return "j" + b64u(raw);
 }
+const LINK_MAX_CODE = 30000, LINK_MAX_JSON = 200000;   // as js/share.js: a broken or hostile link cannot blow up
+async function inflateCapped(bytes) {
+  const reader = new Blob([bytes]).stream().pipeThrough(new DecompressionStream("deflate-raw")).getReader();
+  const parts = []; let size = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    size += value.length;
+    if (size > LINK_MAX_JSON) { reader.cancel().catch(() => {}); throw new Error("the link holds far more than a layout"); }
+    parts.push(value);
+  }
+  const out = new Uint8Array(size); let k = 0;
+  parts.forEach((p) => { out.set(p, k); k += p.length; });
+  return out;
+}
 async function unpackLink(t) {
+  if (t.length > LINK_MAX_CODE || !/^[zj][A-Za-z0-9_-]*$/.test(t)) throw new Error("the link is not readable");
   const bytes = unb64u(t.slice(1));
   let raw = bytes;
-  if (t[0] === "z") raw = new Uint8Array(await new Response(new Blob([bytes]).stream().pipeThrough(new DecompressionStream("deflate-raw"))).arrayBuffer());
+  if (t[0] === "z") raw = await inflateCapped(bytes);
+  else if (raw.length > LINK_MAX_JSON) throw new Error("the link holds far more than a layout");
   return JSON.parse(new TextDecoder().decode(raw));
 }
 async function shareLink() {
