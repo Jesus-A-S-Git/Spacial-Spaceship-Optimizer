@@ -17,7 +17,8 @@ ship-optimizer-site/
 │   ├── analyze.css              Top 100 page
 │   ├── analyzetypes.css         Top 100 page: Layout types, Room pairs, Player changes, Closest ship tabs
 │   ├── battle.css               Ship vs ship page
-│   └── editor.css               Layout editor page
+│   ├── editor.css               Layout editor page
+│   └── extras.css               Projects tab, presets, guided tour, shortcut sheet, tap tooltips (optimizer and Top 100 pages)
 ├── js/
 │   ├── app.js                   settings forms, start/stop, SVG layout drawing, downloads
 │   ├── hulls.js                 "Find a ship hull" box (browser version of tools/grab_hull.py)
@@ -29,6 +30,11 @@ ship-optimizer-site/
 │   ├── share.js                 share links (layout in the URL hash) and the search history store
 │   ├── overlays.js              layout overlays (walking time, armor coverage, cut-off rooms) and the two-layout diff
 │   ├── results.js               results-area extras: overlays, Compare two layouts, share link, PNG / print, history
+│   ├── projects.js              projects: storage, export file and its strict reader (no page code)
+│   ├── projectsui.js            Projects tab: save, open, rename, duplicate, delete, export / import, storage readout
+│   ├── presets.js               settings presets, reset to defaults, what differs from the defaults
+│   ├── taptip.js                tap a picture for its hover text (phones); bigger labels on small pictures
+│   ├── tour.js                  first-visit guided tour, Help links, keyboard shortcuts ("?")
 │   ├── analyze.js               Top 100 page charts and layout gallery
 │   ├── analyzeguides.js         Top 100 page: Room guide, Hull guide and Trends tabs (line charts)
 │   ├── shipmeasures.js          per-layout measures of one ship (Top 100 page, Compare your ship)
@@ -74,6 +80,7 @@ ship-optimizer-site/
 │   ├── test_layout_types.py     checks layout_types_top.py (grouping, room pairs, change diffs, real snapshots, data files)
 │   ├── test_layout_types.js     checks js/layouttypes.js against the Python numbers on every top layout
 │   ├── test_battle.js           checks the Ship vs ship mock model
+│   ├── test_projects.js         checks projects (round trip, strict import of untrusted files, storage) and presets
 │   └── test_editor.js           checks the Layout editor logic (moves, swaps, lifts, vents, undo / redo, legality vs the engine, score terms)
 ├── .github/workflows/refresh-ships.yml   rebuilds all data every two weeks (ships, rooms, top 100)
 ├── .nojekyll                    tells GitHub Pages to serve files as-is
@@ -331,6 +338,66 @@ hull, 12 hulls, about 1.5 MB at most; the oldest go first, and when the storage 
 Your hull now is listed first and the best of each hull is starred. *Open* shows one as the **History** tab (an own
 tab, re-scored with the current scoring settings when they changed); for another hull or room list it first sets
 those (with *Undo*). *Remove* and *Clear history* delete entries. A layout found again replaces its older entry.
+
+## Projects, presets, help
+
+**Projects** (settings tab *Projects*, key `5`): keep several setups in this browser. A project holds the hull, the
+room list, every setting (weights, search details, checkboxes, the room recommender's choices), your own layout tabs
+(Imported, Edited, Shared, History; at most four) and free-text notes.
+
+* *Save as new project* stores the setup under the name you type (a name already taken gets `(2)`). Tick *Also keep
+  the best search layout* to store the search's best layout too, as a tab named **Saved** (only when it belongs to
+  this hull and room list). *Save changes to "..."* updates the project you opened last. `Ctrl+S` does the same.
+* Each saved project shows its hull, room count, tabs, when it was saved and its size. *Open* makes it the page's
+  setup (a running search stops first) and shows its first tab. *Rename*, *Duplicate* and *Delete* (with *Undo*).
+  The note at the top says whether the open project changed since it was saved.
+* *Export all to a file* writes every project to one JSON file; *Import from a file* adds the projects of such a
+  file (or of a settings file from *Advanced > Save all settings to a file*) to your list.
+* The readout under the list shows how much this page keeps in the browser (projects, search history, saved layouts
+  ...) against the about 5 MB most browsers allow a site. Over 85% it turns red and says what to delete.
+
+Imported files are not trusted. `Projects.parseImport` reads them strictly: at most 8 MB, 50 projects, 4 tabs and
+1.5 MB per project, 200 rooms, a hull of at most 200 x 200 tiles; data nested more than 12 levels or with a text
+longer than 4,000 characters is refused. Keys like `__proto__` are dropped, and so is every key the page does not
+know. A bad number goes back to its default; a bad hull or room skips that project with a plain reason. Layout tabs
+must pass the same check as the page's own stored tabs (`LayoutIO.layoutProblem`). Names and notes lose control
+characters and are always shown as text. Projects are stored under `localStorage` `shipOptimizerProjects.v1`
+(the open one: `shipOptimizerProjectOpen.v1`). `node tools/test_projects.js` checks the round trip and the strict reader.
+
+**Presets** (*Advanced > Presets*): one click sets the scoring weights for a goal. Each preset starts from the
+defaults and changes only the weights it names; the hull, rooms and armor tile count stay.
+
+| Preset | What it does | Changes |
+|---|---|---|
+| Like the top 100 | The default: armor first, starts from top-100 layouts and scores with their habits | default weights; top-100 start, deck starts and learned patterns on |
+| Max armor | Every combat room as close to its sweet spot as it gets; crew walk further | more armor reward, bigger shortfall and no-armor penalties, travel and cut-off cheaper |
+| Short walks | Shorter trips and detours, one more lift allowed; costs some armor | travel, corner travel, worst trip and detours count more; up to 5 lifts |
+| Every room connected | The original style: crew can walk between all combat rooms | the *Original* style weights |
+| No wasted space | Fewer empty tiles and corridors, more bonus rooms | empty tile, corridor and empty run penalties up |
+| Own rules only | Ignores the top 100: starts from scratch, only the page's own rules | default weights; top-100 start, deck starts and learned patterns off |
+
+*Now:* names the preset the settings match (or says none does). *Reset settings to defaults* puts every weight,
+armor rule, search detail and checkbox back, keeping the hull, rooms, armor tile count and recommender choices
+(*Reset everything to defaults* above also resets those). *What differs from the defaults (N)* lists each setting
+you changed with its default and your value, and a *Use default* button per row. The presets are not benchmarked:
+they say what the weights favour, not how much a layout gains.
+
+**Guided tour**: on the first visit a short tour (8 steps) points at the three steps, the result, presets and
+projects. It does not block the page. Close it or finish it and it never opens by itself again
+(`localStorage` `shipOptimizerTour.v1`); *Help: take the tour* under the page title opens it again. It does not open
+by itself when the page opens a share link or a ship from the Top 100 page. Arrow keys move, `Esc` closes.
+
+**Keyboard shortcuts** (`?`, or *Keyboard shortcuts* under the title): `1`-`5` settings tabs, `/` find your ship,
+`s` start, `x` stop, `[` `]` previous / next layout tab, `o` next overlay, `z` zoom, `c` copy coordinates,
+`e` find better edits, `i` import a layout, `Ctrl+S` save the project, `h` the tour. They do nothing while you type
+in a box, and a shortcut for a button that is not shown says so.
+
+**Phones.** Phones show no hover text, so a tap on the layout picture (a room, or an overlay cell) shows that room's
+numbers in a small box; a tap elsewhere hides it. When the picture is drawn much smaller than its own size (a wide
+hull on a phone), the labels on rooms and overlay cells grow to about 11 px on screen, as far as the room's box
+allows (*Zoom in* shows the picture at full size with the normal labels). On the Top 100 page a tap on a Trends chart
+shows the values of the nearest snapshot and keeps them until you tap elsewhere (drag sideways to move along the
+line); a tap on a heat map, hull map or typical layout shows its hover text.
 
 ## Room recommender (rooms for a build)
 

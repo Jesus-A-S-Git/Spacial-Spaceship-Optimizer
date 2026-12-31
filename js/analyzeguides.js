@@ -33,6 +33,7 @@ function lineChart(box, spec) {
   const { dates, series } = spec;
   const draw = () => {
     [...box.querySelectorAll("svg, .tip")].forEach((n) => n.remove());
+    if (box._outside) document.removeEventListener("pointerdown", box._outside);
     const W = Math.max(300, Math.min(900, box.clientWidth || 640));
     const phone = W < 520;
     const labels = !phone && series.length <= 8;
@@ -143,7 +144,14 @@ function lineChart(box, spec) {
       return best;
     };
     hit.addEventListener("pointermove", (ev) => showAt(nearest(ev)));
-    hit.addEventListener("pointerleave", hide);
+    // touch: a tap shows the nearest snapshot and the tooltip stays until a tap elsewhere (a finger "leaves" right
+    // after it lifts); a sideways drag moves along the line, an up-down drag still scrolls the page
+    hit.addEventListener("pointerdown", (ev) => showAt(nearest(ev)));
+    hit.addEventListener("pointerleave", (ev) => { if (ev.pointerType === "mouse") hide(); });
+    svg.style.touchAction = "pan-y";
+    const outside = (ev) => { if (!box.isConnected) { document.removeEventListener("pointerdown", outside); return; } if (!svg.contains(ev.target) && !tip.contains(ev.target)) hide(); };
+    document.addEventListener("pointerdown", outside);
+    box._outside = outside;
     svg.addEventListener("focus", () => showAt(cur < 0 ? dates.length - 1 : cur));
     svg.addEventListener("blur", hide);
     svg.addEventListener("keydown", (ev) => {

@@ -1002,7 +1002,7 @@ function renderTabs() {
     const l = layouts[i];
     const old = isMine(l) ? l.scoreSig !== scoreSig() : foundScoreSig != null && foundScoreSig !== scoreSig();
     const b = el("button", { class: (i === activeIdx ? "active" : "") + (isMine(l) ? " minetab" : ""), text: tabName(i) + ` (${l.score.toFixed(0)}${old ? "*" : ""})`,
-      title: (isMine(l) ? ({ Imported: "The layout you imported", Shared: "A layout opened from a share link", History: "A layout from your search history" }[l.origin] || "A layout with your applied edits") + " (kept in this browser)" : "") +
+      title: (isMine(l) ? ({ Imported: "The layout you imported", Shared: "A layout opened from a share link", History: "A layout from your search history", Saved: "The search's best layout, kept with a project" }[l.origin] || "A layout with your applied edits") + " (kept in this browser)" : "") +
         (old ? (isMine(l) ? " *scored with earlier scoring settings, re-scored when shown" : " *scored with earlier scoring settings") : "") });
     b.setAttribute("aria-pressed", String(i === activeIdx));
     b.onclick = () => { followBest = false; activeIdx = i; renderTabs(); renderLayout(); };

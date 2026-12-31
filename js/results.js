@@ -98,7 +98,7 @@ const Results = (() => {
     const s = l.stats;
     const extra = ovKind === "walk" ? `Average travel ${s.avg_travel.toFixed(1)}; worst trip average ${(s.reach_avg || 0).toFixed(1)}.` :
       `${s.unreachable_pairs} combat room pair${s.unreachable_pairs === 1 ? "" : "s"} cannot reach each other; detour average ${(s.detour_avg || 0).toFixed(1)}.`;
-    ovLegend(o.legend, o.note + " " + extra + " Point at a room for its numbers.");
+    ovLegend(o.legend, o.note + " " + extra + (matchMedia("(pointer: coarse)").matches ? " Tap a room for its numbers." : " Point at a room for its numbers."));
   }
   function setOverlay(kind) {
     ovKind = kind;
