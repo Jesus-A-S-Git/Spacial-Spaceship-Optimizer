@@ -35,7 +35,8 @@ ship-optimizer-site/
 │   ├── layouttypes.js           layout-type measures, likeness and differences of two layouts, undo of a player's change
 │   ├── analyzetypes.js          Top 100 page: Layout types, Room pairs, Player changes and Closest ship tabs
 │   ├── battle.js                Ship vs ship page and its mock battle model
-│   ├── editorcore.js            Layout editor logic: rooms in engine order, edits, legality checks, undo / redo, setup signatures
+│   ├── editorcore.js            Layout editor logic: rooms in engine order, edits, legality checks, undo / redo, setup signatures,
+│   │                            room list edits, shoves, deck copy / paste, What if spots
 │   ├── editor.js                Layout editor page: drawing, mouse / touch / keyboard, live score, suggestions, save / send
 │   └── worker.js                Web Worker: loads Pyodide and runs the optimizer off the main thread
 ├── python/
@@ -146,8 +147,8 @@ Editing (mouse, touch and keyboard): drag a room, lift or vent (snaps to whole t
 and a box drag on an empty spot select several, which move together; *Swap* (S) swaps two rooms the way the engine
 does (each takes the other's floor row, left edges lined up); a selected lift has end bars to drag longer or shorter
 (or Shift/Alt+arrows, or the *Lift* buttons); *Draw lift* drags a new lift down a free column, *+ Lift* / *+ Vent* (L / E)
-add one on the nearest free spot, *Vents* adds and removes vents by tapping, Delete removes the selected lifts and
-vents (rooms stay: the room list is fixed). On the layout, `]` / `[` select the next / previous piece and the arrows move
+add one on the nearest free spot, *Vents* adds and removes vents by tapping, Delete removes the selected rooms, lifts and
+vents. On the layout, `]` / `[` select the next / previous piece and the arrows move
 it; Ctrl+Z / Ctrl+Y (or Ctrl+Shift+Z) undo and redo without limit (the last 150 steps are kept with the document in this
 browser, `shipEditorSession.v1`, so a reload goes on where you were). *History* lists every step with its score change;
 picking one goes back to it. Zoom with - / Fit / + (or Ctrl+wheel); on a phone the zoomed layout scrolls with one finger
@@ -176,10 +177,47 @@ optimizer keeps the last four own tabs). When the optimizer's hull, room list or
 the ticked box sets them to the layout's (the old ones are kept and *Put the optimizer's previous hull and room list
 back* restores them); the tab then carries the optimizer's score signature, so it shows there with the same score.
 
+### Room list, shove, decks, What if
+
+* **Rooms** panel: the layout's room list (name, size, count). *+* adds one more of a kind on the nearest free spot
+  (near the selection; on a deck floor and beside a room when it can; resource rooms on resource space first), *−* removes
+  one (the selected one of that kind, else the last). Type a game room's name (`js/gamerooms.js`, the list offers them)
+  and press *Add* to add any room, or *Change selected* to turn the selected room into it (same floor row and left edge
+  when it fits, else the nearest free spot). The name of a kind selects all its rooms. A room list edit is a history
+  step like any other: the room list rides in the state (`state.rows`), so undo, redo and the saved session take it back
+  too, and the score updates. *Send to optimizer* with the box ticked hands the new room list to the optimizer.
+* **Shove**: when a drag, an arrow nudge or a swap leaves rooms on top of other rooms, a bar above the layout offers
+  *Shove* (Enter): the rooms in the way move sideways along their deck into free tiles, as far as they are in the way,
+  and the rooms they bump move on too (`EditorCore.shove`, a port of the engine's `_push_chain`). Lifts, vents, the
+  dragged rooms and the hull edge stop it; it tries each room to the side it is mostly on, then all left, then all right,
+  and keeps the legal result that moves the fewest tiles. It is only offered when the result is legal (no more problems
+  than before, none on the moved rooms). While you drag, dashed outlines show where the rooms would go. A room dropped
+  on exactly one other can *Swap instead* (back to before the drag, then the engine's swap).
+* **Several rooms at once**: Shift+click, *Multi-select* (phones), a box drag on an empty spot or Ctrl+A select several
+  pieces; dragging one moves them all. **Copy deck** (Ctrl+C) copies the rows the selected rooms cover: the rooms wholly
+  inside them and their vents. The bar then lists every other deck of the same height and width (first to last hull
+  tile on those rows) where every copied room lands on the hull; hovering *Paste* outlines it, and *Paste* (Ctrl+V)
+  replaces that deck's rooms and vents by copies of the copied ones (the room list follows: copies join their kind's
+  row). Lifts stay as they are, so check the red marks after a paste.
+* **What if**: select one room and press *Show heatmap* (H). The tools engine scores the layout with that room moved to
+  every legal spot within 6 tiles (at most 400; untick the box for every spot of the hull, at most 1200), nothing else
+  changed (js/worker.js **`many`** -> `web_driver.score_many`, which sends partial results so the squares fill in as they
+  come). Each square sits where the room's top-left tile would go and is coloured by the score change: green better, red
+  worse, grey about the same; the four one-tile moves have a white edge. Pointing at a square shows the room there and
+  the change; a click moves it. The panel lists the one-tile moves and the best five spots. On a full top-100 hull a
+  room often has only a few legal spots: remove or move a room first to see more.
+* **Two engines**: the score has its own worker; suggestions and What if run in a second one (started 1.5 s after the
+  first is ready). Scoring never waits for them, and *Cancel* restarts only the second worker, so the score cannot be
+  left stuck by a cancelled run (checked: a vent added while suggestions run is scored in about 1 s).
+
 `node tools/test_editor.js` checks the editor's logic: its defaults and `setupSig` against `js/app.js`, top-100
 layouts read in the engine's room order, moves, swaps, lifts and vents, undo / redo, every legality check, the instant
 check against `layout_problems` on random edits (python3), that the score terms add up to the score, share links and
-that the copied text reads back (`--quick` skips the python part).
+that the copied text reads back; room list edits (add, join a kind's row, remove, change, back to the start, nothing
+else moves, resource rooms on resource space, undo with the room list), shoves (legal, rooms stay on their deck, the
+fewest tiles, around a lift, none without spare tiles, and every one-tile drag onto a neighbour on 12 top-100 ships),
+`legalMoves` (every legal spot and only those), deck copy / paste and `score_many` against single scores
+(`--quick` skips the python part).
 
 ## Import a layout
 
@@ -890,6 +928,27 @@ How a fight runs:
   a ready **Interdictor Gate / Repulsor** stops it; **traps'** crew damage cuts what the party does.
 - **Cloak** hides the ship (the enemy holds fire) for its duration every reload; an enemy **radar** ends it when it fires.
 
+**Replay one fight**: under the two layouts, one simulated fight second by second. It is the typical fight: of 60 fights
+(each with its own seed) the side that won most of them wins it, and it lasts about their median time
+(`BattleModel.replay`). A chart shows both hulls and shields over time, with ticks where rooms were destroyed; *Play* or
+the slider steps through it, and the layouts above turn red as rooms take damage and cross out destroyed rooms. The list
+gives every destroyed room with its time (a click jumps there); *Another fight* replays another typical fight. Rooms
+have 1 HP per tile and hits spread over all rooms, so few rooms are destroyed before a hull goes.
+
+**Armor until it flips** (on demand, a few seconds): the ship that loses gets armor tiles added (5, 10, 20 ... 120, then
+halving the gap) until it is favoured, and the favourite loses armor (10% ... 100% of its tiles) until it is not
+(`BattleModel.armorFlip`, 500 fights per step, a generator so the page stays responsive). Added tiles touch the ship's
+systems evenly, as many room edges per tile as top-100 armor touches (`withArmor`); removed tiles take their share of every
+room's coverage. A chart shows each ship's win share against the tiles. The result is mostly a lesson about the model:
+armor only cuts the damage a shot does to its room, not the hull damage it also does, so armor rarely flips a fight here
+(#1 vs #10: not with 120 more tiles; a ship against a copy of itself without armor wins about 51%). Within a few percent of
+50% the flip points are noise, and the page says so.
+
+**Ship A against the whole top 100** (on demand, about 8-13 s): ship A (a top-100 ship or My build) fights every top-100
+ship, 200 fights each (`BattleModel.vsMany`), filled in as it goes. It shows the average win share, how many it is
+favoured against and how many are about even, the hardest and easiest opponents, and a table to sort by rank, player,
+hull, win share or fight length; a row makes that ship B. #1 comes out favoured against 54 of 99, average 59%.
+
 The **Weapon matchups** table shows, per weapon type, how much of its damage the enemy's counter stopped (dodged, shot
 down, blocked, soaked by shields or lost to cloak).
 
@@ -928,7 +987,9 @@ reactor to power the added rooms (on both sides of the comparison), does not low
 one the extra power draw slows every room, which against a ship that boards little costs more than the gates save; engines dodge 91% of an 11-power missile load but 62% of a 41-power one; plus: the stats
 come from the game data, missiles are never soaked by shields, armor cuts lasers but not boarders, cloak makes shots miss
 and an enemy radar ends it; against a copy of itself with half the reactors a ship wins ~90%, without shields ~79%,
-without engines ~63%, without armor ~53%).
+without engines ~63%, without armor ~53%; the replay is the typical fight (won by the side that wins most, hulls only go
+down, destroyed rooms stay at 0 HP), `withArmor` adds and removes cover, `armorFlip` steps end at a flip or say there is
+none, `vsMany` rows equal single duels).
 
 Rank: the better-ranked ship wins **48.8%** of the 4950 top-100 pairs (`node tools/test_battle.js --rank`, 80 fights per
 pair) on the live data; 48.4% on the 2024 recordings, 50.2% with the earlier made-up weapon numbers. Changing the main assumptions one at a time (room HP x3,

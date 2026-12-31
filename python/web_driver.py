@@ -1032,7 +1032,7 @@ _TOOL_MOD = [None, None]     # (setup key, module): the tools build the engine o
 
 
 def _tool_module(cfg, source_path):
-    key = _setup_key({k: v for k, v in cfg.items() if k not in ("layout", "id", "edit_seconds", "top", "search", "seed")})
+    key = _setup_key({k: v for k, v in cfg.items() if k not in ("layout", "id", "edit_seconds", "top", "search", "seed", "room", "spots")})
     if _TOOL_MOD[0] != key:
         _TOOL_MOD[0], _TOOL_MOD[1] = None, None
         m = build_module(cfg, source_path)
@@ -1608,3 +1608,46 @@ def layout_details(cfg_json, source_path, emit_fn):
         emit(dict(type="tool_error", id=rid, message=str(e)))
         return
     emit(dict(type="details", id=rid, items=items))
+
+
+# ---- Layout editor "What if": the score of one room at each of many spots (js/worker.js "many")
+def score_many(cfg_json, source_path, emit_fn):
+    """cfg["layout"] = the layout, cfg["room"] = a room index, cfg["spots"] = [[x, y]]: the shown score (final_score)
+    with that room moved to each spot and nothing else changed (None where it is not legal). Emits
+    {type: "many_part", id, results: [[k, score]], done, total} every few spots (so the page can draw them as they
+    come), then {type: "many", id, base, results, done, total, elapsed}."""
+    emit = _tool_emit(emit_fn)
+    cfg = json.loads(cfg_json)
+    rid = cfg.get("id")
+    t0 = time.time()
+    try:
+        m = _tool_module(cfg, source_path)
+        st = _state_from(m, cfg.get("layout") or {})
+        r = int(cfg.get("room"))
+        spots = [(int(p[0]), int(p[1])) for p in (cfg.get("spots") or [])][:2000]
+        if not 0 <= r < m.NR:
+            raise ValueError("No such room.")
+    except (ValueError, KeyError, TypeError) as e:
+        emit(dict(type="tool_error", id=rid, message=str(e)))
+        return
+    final = "final" in m.finalize.__code__.co_varnames
+
+    def shown(s):
+        res = m.finalize(s, final=True) if final else m.finalize(s)
+        return float(res[0]) if res else None
+    base = shown(st)
+    if base is None:
+        emit(dict(type="tool_error", id=rid, message="This layout is not legal on the current hull: " + " ".join(layout_problems(m, st)[:3])))
+        return
+    out, part, last = [], [], time.time()
+    w, h = m.ROOMS[r][2], m.ROOMS[r][3]
+    for k, (x, y) in enumerate(spots):
+        cand = dict(pos=list(st["pos"]), lifts=st["lifts"], vents=st["vents"])
+        cand["pos"][r] = (x, y)
+        sc = shown(cand) if 0 <= x and 0 <= y and x + w <= m.W and y + h <= m.H and m.rect_ok(x, y, w, h, r) else None
+        out.append([k, sc])
+        part.append([k, sc])
+        if time.time() - last > 0.25:
+            emit(dict(type="many_part", id=rid, results=part, done=k + 1, total=len(spots)))
+            part, last = [], time.time()
+    emit(dict(type="many", id=rid, base=base, results=out, done=len(spots), total=len(spots), elapsed=time.time() - t0))

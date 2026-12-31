@@ -63,8 +63,26 @@
       </div>
       <div class="legend" aria-hidden="true">
         <span><i style="background:#e6b93c"></i>Armor</span><span><i style="background:#38c6d9"></i>Lift</span><span><i style="background:#f5f5f5"></i>Vent</span>
+        <span><i style="background:#ff5a5a"></i>Damage in the replay</span>
         <span>Hover a room for its name.</span>
       </div>
+
+      <section class="panel" id="replayPanel" aria-labelledby="replayTitle">
+        <h2 id="replayTitle">Replay one fight</h2>
+        <p class="muted">One simulated fight, second by second: the typical one (won by the side that wins most of 60 fights, about their median length).
+          Press Play or drag the slider: the layouts above turn red as rooms take damage, and destroyed rooms are crossed out.</p>
+        <div class="toolbar tight replaybar">
+          <button type="button" id="replayPlay" aria-pressed="false">Play</button>
+          <input type="range" id="replayT" min="0" max="0" step="1" value="0" aria-label="Second of the fight" aria-describedby="replayClock">
+          <span id="replayClock" class="muted" aria-live="off"></span>
+          <button type="button" id="replayOther" class="small" title="Replay another of the simulated fights">Another fight</button>
+        </div>
+        <div id="replayChart" class="replaychart"></div>
+        <div class="legend linekeys" aria-hidden="true"><span><i class="lk" style="--c:var(--sa)"></i>A hull</span><span><i class="lk" style="--c:var(--sb)"></i>B hull</span>
+          <span><i class="lk dash" style="--c:var(--sa)"></i>A shield</span><span><i class="lk dash" style="--c:var(--sb)"></i>B shield</span><span>Ticks: rooms destroyed</span></div>
+        <p id="replaySum" class="muted"></p>
+        <ol id="replayEvents" class="replayevents" aria-label="Rooms destroyed, in order"></ol>
+      </section>
 
       <section class="panel">
         <h2>Weapon matchups</h2>
@@ -80,6 +98,23 @@
         <div id="breakdown" class="tablewrap free"></div>
       </section>
 
+      <section class="panel" id="flipPanel" aria-labelledby="flipTitle">
+        <h2 id="flipTitle">Armor until it flips</h2>
+        <p class="muted">How many armor tiles the losing ship needs for the fight to turn, and how many the favourite can lose before it turns.
+          Added tiles touch the ship's systems evenly (as many room edges per tile as top-100 armor touches); removed tiles take their share of every room's armor.
+          500 fights per step, so a flip within a few percent of 50% is within the noise.</p>
+        <div class="toolbar tight"><button type="button" id="flipBtn">Find the flip point</button><button type="button" id="flipCancel" class="small" hidden>Cancel</button><span id="flipMsg" class="muted" role="status"></span></div>
+        <div id="flipOut" aria-live="polite"></div>
+      </section>
+
+      <section class="panel" id="allPanel" aria-labelledby="allTitle">
+        <h2 id="allTitle">Ship A against the whole top 100</h2>
+        <p class="muted">Ship A fights every top-100 ship, 200 fights each (about 10 s). Click a column to sort, a row to make that ship B.</p>
+        <div class="toolbar tight"><button type="button" id="allBtn">Fight all top 100</button><button type="button" id="allCancel" class="small" hidden>Cancel</button><span id="allMsg" class="muted" role="status"></span></div>
+        <div id="allSum"></div>
+        <div id="allOut" class="tablewrap allwrap"></div>
+      </section>
+
       <details class="panel how">
         <summary>How the estimate works</summary>
         <ul class="muted">
@@ -93,6 +128,7 @@
             Rooms that take too much damage stop working (no repairs: no crew), so losing reactors costs power and losing shield rooms costs shields.</li>
           <li>Both ships have the same hull HP (hull HP is not in the data). A fight ends when a hull reaches zero, or after 3 minutes (more hull left wins).</li>
           <li>Each fight scales each side's damage by a random &plusmn;25% for everything not modelled. 2000 fights give the percentage.</li>
+          <li>Armor only cuts the damage a shot does to the room it hits, not the hull damage the shot does too, so in this model armor changes a fight much less than shields or power do (see <i>Armor until it flips</i>).</li>
           <li>Checks: a ship against itself comes out at about 50% (48-53% for single ships). Across all 4950 pairs of top-100 ships the better-ranked ship wins only 48%
             of the time: the top 100 run nearly the same rooms, so what separates them (crew, research, play) is exactly what this model leaves out.</li>
         </ul>

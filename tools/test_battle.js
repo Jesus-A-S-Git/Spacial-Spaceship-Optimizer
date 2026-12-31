@@ -110,6 +110,56 @@ function variant(i, tag, keep) {      // a copy of top-100 layout i with some ro
   });
 }
 
+
+// ---------------------------------------------------------------- replay, armor flip point, one ship against many
+{
+  const A = ships[0], B = ships[9];
+  const r = BM.replay(A, B);
+  const last = r.samples[r.samples.length - 1];
+  ok(r.samples.length >= 2 && r.samples[0].t === 0 && Math.abs(last.t - r.time) < 1e-6, `replay: ${r.samples.length} samples from 0 s to the end (${r.time} s)`);
+  ok(r.samples.every((s, i) => !i || (s.t > r.samples[i - 1].t && s.hull[0] <= r.samples[i - 1].hull[0] + 1e-9 && s.hull[1] <= r.samples[i - 1].hull[1] + 1e-9)), "replay: time goes up, hulls only go down (no repairs)");
+  ok(r.win === 1 ? last.hull[1] <= 0 || (r.timeout && last.hull[0] > last.hull[1]) : r.win === 0 ? last.hull[0] <= 0 || (r.timeout && last.hull[1] > last.hull[0]) : true, `replay: the winner (${r.win}) matches the hull left (${last.hull.map((v) => v.toFixed(1))})`);
+  ok(r.wonA > 0.5 ? r.win === 1 : r.wonA < 0.5 ? r.win === 0 : true, `replay: the typical fight is won by the side that wins most (${pct(r.wonA)} of ${r.pool})`);
+  ok(r.samples.every((s) => s.hp[0].length === A.rooms.length && s.hp[1].length === B.rooms.length && s.hp.every((h) => h.every((v) => v >= 0 && v <= 1))), "replay: each sample has every room's HP share");
+  ok(r.events.every((e) => { const smp = r.samples.find((s) => s.t >= e.t - 1e-9); return smp && smp.hp[e.side === "a" ? 0 : 1][e.k] === 0; }), `replay: ${r.events.length} destroyed rooms are at 0 HP from then on`);
+  const r2 = BM.replay(A, B);
+  ok(JSON.stringify(r2.samples) === JSON.stringify(r.samples), "replay: the same pair replays the same fight");
+  // a fight with a trace runs exactly as one without (the trace only watches)
+  const plain = BM.duel(A, B, 200, 77), again = BM.duel(A, B, 200, 77);
+  ok(plain.pA === again.pA, "duel is repeatable with a seed");
+  // armor: more armor is more cover, less is less, the clone leaves the ship alone
+  const epa = BM.measureArmor(ships);
+  const more = BM.withArmor(A, 30, epa), less = BM.withArmor(A, -Math.round(A.armorTiles / 2), epa), none = BM.withArmor(A, -A.armorTiles, epa);
+  ok(more.armorTiles === A.armorTiles + 30 && more.armorCover > A.armorCover && more.armorReduction > A.armorReduction, `withArmor +30: cover ${pct(A.armorCover)} -> ${pct(more.armorCover)}`);
+  ok(less.armorCover < A.armorCover && none.armorCover === 0 && none.armorTiles === 0, `withArmor -half: ${pct(less.armorCover)}, none: ${pct(none.armorCover)}`);
+  ok(A.rooms.every((x, i) => x !== more.rooms[i]) && Math.abs(BM.fromTop(layouts[0]).armorCover - A.armorCover) < 1e-12, "withArmor copies the rooms (the ship itself is unchanged)");
+  // armor cuts room damage only (not hull damage), so it moves a fight little: a ship against a copy of itself with
+  // all armor gone, and with 30 tiles more (the "Armor until it flips" panel says so)
+  const wNone = BM.duel(A, none, 1500, 4).pA, wMore = BM.duel(more, A, 1500, 4).pA;
+  ok(Math.abs(wNone - 0.5) < 0.1 && Math.abs(wMore - 0.5) < 0.1, `armor moves a fight little: ${pct(wNone)} against itself without armor, ${pct(wMore)} with 30 more against itself`);
+  // the flip point search: the steps it yields and a result in the form the page shows
+  const g = BM.armorFlip(A, B, { sims: 200, edgesPerArmor: epa });
+  let x, steps = 0;
+  while (!(x = g.next()).done) { steps++; ok(x.value.p >= 0 && x.value.p <= 1 && Number.isInteger(x.value.k), "armorFlip step"); }
+  const f = x.value;
+  ok(f && f.under && f.fav && f.under.side !== f.fav.side && Math.abs(f.start.a + f.start.b - 1) < 1e-9, `armorFlip: ${steps} steps; underdog ${f.under.side} flips at ${f.under.k}, favourite ${f.fav.side} at ${f.fav.k}`);
+  if (f.under.k != null && f.under.k > 0) ok(f.under.curve.some(([k, p]) => k === f.under.k && p >= 0.5), "armorFlip: at the flip the underdog is favoured");
+  if (f.fav.k != null) ok(f.fav.curve.some(([k, p]) => k === f.fav.k && p < 0.5) && f.fav.k < 0, "armorFlip: at the flip the favourite is not favoured");
+  // a ship with far fewer weapons than its enemy: armor alone cannot save it, and the search says so (k null) or needs many tiles
+  const weak = variant(0, " -weapons", (r) => !["Laser", "Missile", "Cannon", "Carrier", "Teleport"].includes(r[4]));
+  const gw = BM.armorFlip(weak, B, { sims: 150, edgesPerArmor: epa, maxAdd: 60 });
+  let xw; while (!(xw = gw.next()).done);
+  ok(xw.value.under.side === "a" && (xw.value.under.k === null || xw.value.under.k > 20), `armorFlip: a ship with no weapons is not saved by a little armor (${xw.value.under.k})`);
+  // one ship against many: one row per opponent, in order, the same as single duels with the same seed
+  const list = ships.slice(0, 6);
+  const rows = [...BM.vsMany(A, list, 100, 3)].map((y) => y.row);
+  ok(rows.length === 6 && rows.every((row, i) => row.id === list[i].id && Math.abs(row.pA - BM.duel(A, list[i], 100, 3).pA) < 1e-12), "vsMany: a row per ship, as single duels");
+  const sm = BM.summarize(rows);
+  ok(sm.n === 6 && sm.wins === rows.filter((r) => r.pA > 0.5).length && sm.worst[0].pA <= sm.best[0].pA && Math.abs(sm.avg - rows.reduce((t, r) => t + r.pA, 0) / 6) < 1e-12, `summarize: average ${pct(sm.avg)}, favoured in ${sm.wins} of 6`);
+  const self = rows[0];
+  ok(Math.abs(self.pA - 0.5) < 0.12, `vsMany includes the ship itself near 50% (${pct(self.pA)})`);
+}
+
 // better-ranked ship win rate (for the README), 80 fights per pair
 if (process.argv.includes("--rank")) {
   let w = 0, n = 0;

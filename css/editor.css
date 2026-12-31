@@ -7,7 +7,7 @@ main.editor { grid-template-columns: minmax(0, 1fr) 400px; }
 @media (max-width: 960px) { .edcanvas { position: static; } }
 
 .edhead { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 16px; }
-.edhead h2 { min-width: 0; overflow-wrap: anywhere; }
+.edhead h2 { min-width: 0; flex: 1 1 14em; overflow-wrap: anywhere; }
 .edscore { display: flex; align-items: baseline; gap: 8px; }
 #scoreBig { font: 600 24px/1 var(--font-body); color: var(--gold); }
 #scoreBig.stale { color: var(--muted); }
@@ -94,3 +94,27 @@ kbd { font: 12px/1 var(--font-mono); background: var(--panel2); padding: 2px 5px
   .history .linkbtn { min-height: 40px; }
   .edwrap { padding: 4px; }
 }
+
+/* shove offer, deck paste bar, What if heatmap, room list */
+.shovebar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; margin: 6px 0 0; padding: 8px 10px; font-size: var(--fs-sm);
+  background: var(--panel2); box-shadow: inset 4px 0 0 var(--warn), inset 0 0 0 1px var(--border); }
+.pastebar { margin: 6px 0 0; gap: 6px; font-size: var(--fs-sm); }
+.pastebar select { min-width: 9em; }
+#canvas .shoveghost { fill: rgba(92, 200, 255, .18); stroke: var(--accent); stroke-width: 2; stroke-dasharray: 5 3; pointer-events: none; }
+#canvas .hc { cursor: pointer; fill-opacity: .9; stroke: #0c111b; stroke-width: 1; }
+#canvas .hc.one { stroke: #fff; stroke-width: 2.5; }
+#canvas .hc:hover { stroke: var(--gold); stroke-width: 3; }
+#canvas .heatfrom { fill: none; stroke: var(--gold); stroke-width: 3; pointer-events: none; }
+#canvas .heatghost { fill: rgba(255, 214, 92, .18); stroke: var(--gold); stroke-width: 3; stroke-dasharray: 6 3; }
+.roomlistwrap { max-height: 300px; }
+.roomlist td { vertical-align: middle; }
+.roomlist .sw { display: inline-block; width: 10px; height: 10px; margin-right: 6px; vertical-align: 0; box-shadow: inset 0 0 0 1px rgba(0, 0, 0, .4); }
+.roomlist .linkbtn { min-height: 0; padding: 0; font-weight: 500; text-align: left; }
+.roomlist small { color: var(--muted); }
+.roomlist td.pm { white-space: nowrap; text-align: right; }
+.roomlist td.pm button { min-width: 30px; }
+.addroom input { flex: 1 1 12em; min-width: 0; }
+#roomMsg { min-height: 1.4em; margin: 4px 0 0; }
+.editlist .gain.down { color: var(--bad); }
+@media (max-width: 600px) { .roomlist td.pm button { min-width: 40px; min-height: 40px; } }
+.editlist .gain.zero { color: var(--muted); }

@@ -50,23 +50,27 @@ const scoreOf = (c) => (c && c.layout ? c.layout.final_score ?? c.layout.score :
 // the last scored layout (for the faded armor while the new score is on its way)
 let lastScored = null;
 
-// ---------------------------------------------------------------- the engine (one worker; js/worker.js)
-const Engine = (() => {
+// ---------------------------------------------------------------- the engine: two workers (js/worker.js)
+// The score worker only scores the shown layout, so the score keeps coming while the tools worker looks for
+// suggested edits or fills the What if heatmap. Cancel stops (restarts) the tools worker only: the score is never
+// left waiting on a cancelled call.
+class Cancelled extends Error {}
+function makeEngine(onStatus) {
   let w = null, seq = 0, ready = false, failed = null;
   const waiting = new Map();
-  class Cancelled extends Error {}
   function start() {
     ready = false; failed = null;
-    try { w = new Worker("js/worker.js"); } catch (e) { failed = "This browser cannot run the engine here (Web Workers blocked)."; engineStatus(); return; }
+    try { w = new Worker("js/worker.js"); } catch (e) { failed = "This browser cannot run the engine here (Web Workers blocked)."; onStatus(); return; }
     const me = w;
     w.onmessage = (e) => {
       if (me !== w) return;
       const m = e.data;
-      if (m.type === "status") { if (!ready) engineStatus(m.msg); return; }
-      if (m.type === "ready") { ready = true; engineStatus(); return; }
-      if (m.id == null) { if (m.type === "error") { failed = friendly(m.message); rejectAll(new Error(failed)); engineStatus(); } return; }
+      if (m.type === "status") { if (!ready) onStatus(m.msg); return; }
+      if (m.type === "ready") { ready = true; onStatus(); return; }
+      if (m.id == null) { if (m.type === "error") { failed = friendly(m.message); rejectAll(new Error(failed)); onStatus(); } return; }
       const p = waiting.get(m.id);
       if (!p) return;
+      if (/_part$/.test(m.type)) { if (p.onPart) p.onPart(m); return; }      // progress of a long call
       waiting.delete(m.id);
       if (m.type === "tool_error" || m.type === "error") p.reject(new Error(friendly(m.message))); else p.resolve(m);
     };
@@ -74,7 +78,7 @@ const Engine = (() => {
       if (e.preventDefault) e.preventDefault();
       if (me !== w) return;
       failed = "Could not load the Python engine (it is downloaded from a CDN). Check your connection and reload the page.";
-      rejectAll(new Error(failed)); engineStatus();
+      rejectAll(new Error(failed)); onStatus();
     };
   }
   function rejectAll(err) { waiting.forEach((p) => p.reject(err)); waiting.clear(); }
@@ -83,10 +87,10 @@ const Engine = (() => {
     if (/Configuration problem|ValueError/.test(msg)) msg = msg.replace(/^.*?(ValueError|Configuration problem):?\s*/s, "");
     return msg.split("\n").filter(Boolean).slice(-1)[0] || "The engine stopped with an error.";
   }
-  function call(type, cfg) {
+  function call(type, cfg, onPart) {
     if (!w) start();
     const id = ++seq;
-    return new Promise((resolve, reject) => { waiting.set(id, { resolve, reject, type }); w.postMessage({ type, id, cfg }); });
+    return new Promise((resolve, reject) => { waiting.set(id, { resolve, reject, type, onPart }); w.postMessage({ type, id, cfg }); });
   }
   function reset(why) {
     if (w) w.terminate();
@@ -95,14 +99,24 @@ const Engine = (() => {
     start();
   }
   const busy = (type) => [...waiting.values()].some((p) => !type || p.type === type);
-  return { start, call, reset, busy, Cancelled, get ready() { return ready; }, get failed() { return failed; } };
-})();
+  return { start, call, reset, busy, Cancelled, get ready() { return ready; }, get failed() { return failed; }, get started() { return !!w; } };
+}
+const Engine = makeEngine((msg) => engineStatus(msg));      // scores the shown layout
+const Tools = makeEngine((msg) => toolsStatus(msg));         // suggested edits and What if
+function toolsStatus(msg) {
+  const t = Tools.failed ? Tools.failed : !Tools.started ? "" : Tools.ready ? "" : (msg || "Loading the second engine") + (msg ? "" : " (about 10 s the first time)...");
+  document.querySelectorAll(".toolsmsg").forEach((n) => { n.textContent = t; n.hidden = !t; });
+  updateButtons();
+}
+// the tools worker starts once the score worker is ready (two Python engines loading at once would slow the first score)
+function warmTools() { if (!Tools.started && Engine.ready) setTimeout(() => { if (!Tools.started) { Tools.start(); toolsStatus(); } }, 1500); }
 function engineStatus(msg) {
   const n = $("engineMsg");
   if (Engine.failed) { n.textContent = Engine.failed; n.className = "note warn"; return; }
   n.className = "muted";
   if (!Engine.ready) { n.textContent = (msg || "Loading the engine") + (msg ? "" : " (about 10 s the first time)..."); return; }
   n.textContent = !doc ? "Engine ready. Open a layout." : scoring ? "Scoring..." : "";
+  warmTools();
   refreshScore();
 }
 const cfgFor = (d) => E.engineConfig(d, base, Top100.analysis);
@@ -125,16 +139,16 @@ async function runScore() {
   scoring = true;
   refreshScore();
   try {
-    const r = await Engine.call("terms", Object.assign(cfgFor(d), { layout: st }));
+    const r = await Engine.call("terms", Object.assign(cfgFor(d), { layout: E.plainState(st) }));
     cache.set(key(st, armor), { layout: r.layout, terms: r.terms, problems: r.problems || [] });
     if (r.layout) lastScored = r.layout;
     trimCache();
   } catch (e) {
-    if (!(e instanceof Engine.Cancelled)) cache.set(key(st, armor), { layout: null, terms: null, problems: [], error: String(e.message || e) });
+    if (!(e instanceof Cancelled)) cache.set(key(st, armor), { layout: null, terms: null, problems: [], error: String(e.message || e) });
   } finally { scoring = false; }
   if (doc !== d) return;
   if (curKey() !== k || !cache.has(k)) { scheduleScore(); }   // edited meanwhile, or cancelled along with a suggestion run
-  render(); refreshScore(); renderHistory();
+  render(); refreshScore(); renderHistory(); renderWhat();
 }
 function trimCache() { while (cache.size > 300) cache.delete(cache.keys().next().value); }
 
@@ -142,12 +156,16 @@ function trimCache() { while (cache.size > 300) cache.delete(cache.keys().next()
 function openDoc(d, label, opts) {
   opts = opts || {};
   doc = Object.assign({ name: label || "Layout" }, d);
-  rs = E.rooms(doc);
-  hist = opts.history || new E.History(doc.state, "Opened " + (label || "layout"), HISTORY_KEEP);
+  // the room list rides in the state (state.rows), so undo / redo also take back room list edits
+  hist = opts.history || new E.History(Object.assign(E.cloneState(doc.state), { rows: doc.rows }), "Opened " + (label || "layout"), HISTORY_KEEP);
   doc.state = E.cloneState(hist.state);
+  syncRows();
   sel = [];
   lastScored = null;
+  clip = null;
   clearSuggest();
+  clearHeat();
+  hideShove();
   $("armorCount").value = doc.armor;
   $("emptyMsg").hidden = true;
   $("docTitle").textContent = doc.name;
@@ -157,12 +175,17 @@ function openDoc(d, label, opts) {
   if (opts.note) say(opts.note);
 }
 // after every change of doc.state (from an edit, undo / redo or opening)
+function syncRows() { if (doc.state.rows) doc.rows = doc.state.rows; else doc.state.rows = E.cloneState({ pos: [], lifts: [], vents: [], rows: doc.rows }).rows; rs = E.rooms(doc); }
 function changed(save) {
+  syncRows();
+  if (heat && heat.key !== curKey()) clearHeat();
   shownProblems = E.problems(doc, E.problemOpts(base));
   render();
   renderProblems();
   updateButtons();
   renderHistory();
+  renderRoomList();
+  renderPaste();
   scheduleScore();
   markSuggestStale();
   if (save !== false) saveSession();
@@ -170,6 +193,8 @@ function changed(save) {
 // one edit: a new state with a label for the history
 function commit(state, label) {
   if (!state || !doc) return false;
+  if (!state.rows) state = Object.assign({}, state, { rows: doc.rows });
+  hideShove();
   if (!hist.push(state, label)) return false;
   doc.state = E.cloneState(hist.state);
   sel = sel.filter((p) => valid(p));
@@ -178,8 +203,17 @@ function commit(state, label) {
   return true;
 }
 const valid = (p) => (p.type === "room" ? !!doc.state.pos[p.i] : p.type === "lift" ? !!doc.state.lifts[p.i] : !!doc.state.vents[p.i]);
-function undo() { if (!hist || !hist.canUndo) return; const lab = hist.items[hist.at].label; doc.state = E.cloneState(hist.undo()); sel = sel.filter(valid); changed(); say("Undone: " + lab + "."); }
-function redo() { if (!hist || !hist.canRedo) return; doc.state = E.cloneState(hist.redo()); sel = sel.filter(valid); changed(); say("Redone: " + hist.items[hist.at].label + "."); }
+// a step that changed the room list renumbers the rooms: the selection is dropped then
+function goTo(state) {
+  const rowsBefore = E.rowsKey(doc.rows);
+  doc.state = E.cloneState(state);
+  hideShove();
+  if (doc.state.rows && E.rowsKey(doc.state.rows) !== rowsBefore) sel = [];
+  sel = sel.filter(valid);
+  changed();
+}
+function undo() { if (!hist || !hist.canUndo) return; const lab = hist.items[hist.at].label; goTo(hist.undo()); say("Undone: " + lab + "."); }
+function redo() { if (!hist || !hist.canRedo) return; goTo(hist.redo()); say("Redone: " + hist.items[hist.at].label + "."); }
 
 // session: the open document and its history survive a reload
 let saveTimer = null;
@@ -199,7 +233,8 @@ function restoreSession() {
   const h = E.History.from(s.history, HISTORY_KEEP);
   if (!h) return false;
   const d = s.doc;
-  if (E.rooms(d).length !== h.state.pos.length) return false;
+  h.items.forEach((it) => { if (!it.state.rows) it.state.rows = d.rows.map((r) => Object.assign({}, r)); });   // (saved before room list edits)
+  if (E.rooms({ rows: h.state.rows }).length !== h.state.pos.length) return false;
   openDoc(d, d.name, { history: h, quiet: true });
   say(`Back to ${d.name} (your edits are kept in this browser).`);
   return true;
@@ -257,6 +292,7 @@ function render() {
       `<rect class="ol" x="${x * T + 2}" y="${y * T + 2}" width="${T - 4}" height="${T - 4}" fill="none"/></g>`);
   });
   p.push("</g>");
+  if (heat && heat.key === curKey() && !liveState) p.push(heatSvg());
   if (ghost) p.push(ghost);
   p.push('<g id="hl" pointer-events="none"></g>');
   svg.innerHTML = p.join("");
@@ -326,11 +362,15 @@ function updateButtons() {
   $("undoBtn").textContent = on && hist.canUndo ? `Undo (${hist.at})` : "Undo";
   const rooms = sel.filter((p) => p.type === "room");
   $("swapBtn").disabled = !(rooms.length === 2 && sel.length === 2);
-  $("delBtn").disabled = !sel.some((p) => p.type !== "room");
+  $("delBtn").disabled = !sel.length;
+  $("copyDeckBtn").disabled = !roomsOf(sel).length;
+  $("roomAdd").disabled = !on;
+  $("roomChange").disabled = !(sel.length === 1 && sel[0].type === "room");
   $("addLiftBtn").disabled = $("addVentBtn").disabled = !on;
   $("liftBar").hidden = !(sel.length === 1 && sel[0].type === "lift");
   ["copyBtn", "dlJsonBtn", "dlPngBtn", "shareBtn"].forEach((id) => { $(id).disabled = !on; });
-  $("suggBtn").disabled = !on || Engine.busy("edits");
+  $("suggBtn").disabled = !on || Tools.busy("edits");
+  renderWhat();
   updateSelInfo();
 }
 function renderProblems() {
@@ -437,7 +477,7 @@ function renderHistory() {
     if (k > 0 && c && c.layout) { const p = cache.get(key(hist.items[k - 1].state, doc.armor)); if (p && p.layout) d = signed(scoreOf(c) - scoreOf(p)); }
     const b = el("button", { type: "button", class: "linkbtn" + (k === hist.at ? " cur" : "") + (k > hist.at ? " redo" : ""), "aria-current": k === hist.at ? "step" : null },
       el("span", { class: "hl", text: it.label }), el("span", { class: "hd" + (d.startsWith("+") ? " up" : d.startsWith("-") ? " down" : ""), text: d }));
-    b.onclick = () => { doc.state = E.cloneState(hist.go(k)); sel = sel.filter(valid); changed(); say(`Back to step ${k}: ${it.label}.`); };
+    b.onclick = () => { goTo(hist.go(k)); say(`Back to step ${k}: ${it.label}.`); };
     return el("li", {}, b);
   });
   ol.replaceChildren(...items);
@@ -484,7 +524,7 @@ function nudge(dx, dy) {
   if (!sel.length) return;
   const [cx, cy] = clampDelta(doc.state, sel, dx, dy);
   if (!cx && !cy) { say("At the edge of the hull grid."); return; }
-  commit(moveSel(doc.state, sel, cx, cy), moveLabel(sel, cx, cy));
+  if (commit(moveSel(doc.state, sel, cx, cy), moveLabel(sel, cx, cy))) offerShove(roomsOf(sel));
 }
 function resizeSelLift(dTop, dBottom) {
   const p = sel[0];
@@ -499,18 +539,22 @@ function swapSel() {
   const rooms = sel.filter((p) => p.type === "room");
   if (rooms.length !== 2) { say("Select two rooms to swap (Shift+click the second one)."); return; }
   const [a, b] = rooms.map((p) => p.i);
-  commit(E.swapRooms(doc.state, rs, a, b), `Swap ${rs[a].name} with ${rs[b].name}`);
+  if (commit(E.swapRooms(doc.state, rs, a, b), `Swap ${rs[a].name} with ${rs[b].name}`)) offerShove([a, b]);
 }
 function removeSel() {
   const lifts = sel.filter((p) => p.type === "lift").map((p) => p.i).sort((a, b) => b - a);
   const vents = sel.filter((p) => p.type === "vent").map((p) => p.i).sort((a, b) => b - a);
-  if (!lifts.length && !vents.length) { say("Rooms stay (the room list is fixed); select a lift or vent to remove it."); return; }
+  const roomsSel = sel.filter((p) => p.type === "room").map((p) => p.i).sort((a, b) => b - a);
+  if (!lifts.length && !vents.length && !roomsSel.length) { say("Select a room, lift or vent to remove it."); return; }
   let s = doc.state;
   const what = [];
   lifts.forEach((i) => { what.push(`the lift at x=${s.lifts[i][0]}`); s = E.removeLift(s, i); });
   vents.forEach((i) => { what.push(`the vent at ${s.vents[i].join(", ")}`); s = E.removeVent(s, i); });
-  sel = sel.filter((p) => p.type === "room");
-  commit(s, "Remove " + what.join(" and "));
+  // rooms leave the room list too (highest index first: removing a room renumbers only the rooms after it)
+  let d = Object.assign({}, doc, { state: s });
+  roomsSel.forEach((i) => { what.push(E.rooms(d)[i].name); const r = E.removeRoom(d, i); d = Object.assign({}, d, { rows: r.state.rows, state: r.state }); });
+  sel = [];
+  commit(d.state, "Remove " + (what.length > 3 ? `${what.length} pieces` : what.join(" and ")));
 }
 function selCenter() {
   if (!sel.length) return [Math.floor(W_() / 2), Math.floor(H_() / 2)];
@@ -553,6 +597,11 @@ function onDown(e) {
   const pt = svgPoint(e), tx = Math.floor(pt.x / TILE), ty = Math.floor(pt.y / TILE);
   const g = e.target.closest ? e.target.closest(".pc") : null;
   const add = e.shiftKey || e.ctrlKey || e.metaKey || multi;
+  // a What if square: move the room there (on release, if the pointer did not wander off)
+  if (e.target.classList && e.target.classList.contains("hc")) {
+    drag = { mode: "heat", q: +e.target.dataset.q, x0: e.clientX, y0: e.clientY, id: e.pointerId };
+    return;
+  }
   // a lift's end bar: make the lift longer or shorter
   if (e.target.classList && e.target.classList.contains("handle")) {
     const i = sel[0].i;
@@ -599,8 +648,10 @@ function onMove(e) {
     if (dx === drag.dx && dy === drag.dy) return;
     drag.dx = dx; drag.dy = dy;
     liveState = moveSel(doc.state, drag.pieces, dx, dy);
+    // rooms in the way: where a shove would put them (offered after the drop)
+    ghost = (dx || dy) ? shovePreview(liveState, drag.pieces) : "";
     render();
-    $("selInfo").textContent = (dx || dy) ? moveLabel(drag.pieces, dx, dy) : "";
+    $("selInfo").textContent = (dx || dy) ? moveLabel(drag.pieces, dx, dy) + (ghost ? " (rooms in the way: drop, then Shove moves them to the dashed spots)" : "") : "";
   } else if (drag.mode === "resize") {
     const y = drag.end === "top" ? Math.round(pt.y / TILE) : Math.round(pt.y / TILE) - 1;
     const [x, y0, y1] = drag.orig;
@@ -629,8 +680,10 @@ function onUp(e) {
   const d = drag;
   drag = null; liveState = null; ghost = "";
   if (d.mode === "move") {
-    if (d.dx || d.dy) commit(moveSel(doc.state, d.pieces, d.dx, d.dy), moveLabel(d.pieces, d.dx, d.dy));
+    if (d.dx || d.dy) { if (commit(moveSel(doc.state, d.pieces, d.dx, d.dy), moveLabel(d.pieces, d.dx, d.dy))) offerShove(roomsOf(d.pieces)); }
     else { render(); updateButtons(); }
+  } else if (d.mode === "heat") {
+    if (Math.hypot(e.clientX - d.x0, e.clientY - d.y0) < 10) heatApply(d.q);
   } else if (d.mode === "resize") {
     const pt = svgPoint(e);
     const y = d.end === "top" ? Math.round(pt.y / TILE) : Math.round(pt.y / TILE) - 1;
@@ -690,12 +743,16 @@ function onKey(e) {
     nudge(dx, dy);
     return;
   }
+  if (mod && (e.key === "c" || e.key === "C") && roomsOf(sel).length) { e.preventDefault(); copyDeck(); return; }
+  if (mod && (e.key === "v" || e.key === "V") && clip) { e.preventDefault(); pasteDeck(); return; }
+  if (e.key === "Enter" && shoveOffer && shoveOffer.state) { e.preventDefault(); doShove(); return; }
   if (mod && (e.key === "a" || e.key === "A")) { e.preventDefault(); sel = doc.state.pos.map((_, i) => ({ type: "room", i })); render(); updateButtons(); say(`Selected all ${sel.length} rooms.`); return; }
   if (mod || e.altKey) return;
   const k = e.key;
   if (k === "]" || k === "n") { e.preventDefault(); cycle(1); }
   else if (k === "[" || k === "p") { e.preventDefault(); cycle(-1); }
-  else if (k === "Escape") { sel = []; render(); updateButtons(); }
+  else if (k === "Escape") { if (shoveOffer) hideShove(); else if (heat) clearHeat(); sel = []; render(); updateButtons(); }
+  else if (k === "h" || k === "H") { e.preventDefault(); runHeat(); }
   else if (k === "s" || k === "S") { e.preventDefault(); swapSel(); }
   else if (k === "Delete" || k === "Backspace") { e.preventDefault(); removeSel(); }
   else if (k === "l" || k === "L") { e.preventDefault(); addPiece("lift"); }
@@ -722,12 +779,12 @@ async function suggest(seconds) {
   suggFor = k;
   $("suggBtn").disabled = true; $("suggCancel").hidden = false;
   showSugg([el("div", { class: "toolbar tight" }, el("span", { class: "spinner", "aria-hidden": "true" }),
-    el("span", { class: "muted", text: `Trying every single hand edit (about ${seconds} s)...` + (Engine.ready ? "" : " (loading the engine first)") }))]);
+    el("span", { class: "muted", text: `Trying every single hand edit (about ${seconds} s)...` + (Tools.ready ? "" : " (loading the second engine first)") }))]);
   $("suggBox").setAttribute("aria-busy", "true");
   let r;
-  try { r = await Engine.call("edits", Object.assign(cfgFor(d), { layout: st, edit_seconds: seconds, top: 5 })); }
+  try { r = await Tools.call("edits", Object.assign(cfgFor(d), { layout: E.plainState(st), edit_seconds: seconds, top: 5 })); }
   catch (e) {
-    if (doc === d) showSugg([el("div", { class: e instanceof Engine.Cancelled ? "muted" : "note warn", text: String(e.message || e) })]);
+    if (doc === d) showSugg([el("div", { class: e instanceof Cancelled ? "muted" : "note warn", text: String(e.message || e) })]);
     return;
   } finally { $("suggBtn").disabled = !doc; $("suggCancel").hidden = true; $("suggBox").removeAttribute("aria-busy"); }
   if (doc !== d || suggFor !== k) return;
@@ -917,7 +974,7 @@ let saveMsgTimer = null;
 function saveMsg(t, keep) { $("saveMsg").textContent = t; clearTimeout(saveMsgTimer); if (!keep) saveMsgTimer = setTimeout(() => { $("saveMsg").textContent = ""; }, 6000); }
 function exportJson() {
   const c = scoredNow();
-  const out = Object.assign({}, c ? c.layout : { state: doc.state }, { state: E.cloneState(doc.state),
+  const out = Object.assign({}, c ? c.layout : { state: E.plainState(doc.state) }, { state: E.plainState(doc.state),
     editor: { hull: doc.hull, rows: doc.rows, armor: doc.armor, name: doc.name, shipId: doc.shipId ?? null } });
   download(fileBase() + (c ? `-score-${Math.round(scoreOf(c))}` : "") + ".json", new Blob([JSON.stringify(out, null, 2)], { type: "application/json" }));
   saveMsg(c ? "Downloaded: the engine's layout JSON (opens in the optimizer's Import a layout) with this editor's hull and room list." : "Downloaded (not scored yet: rooms, lifts and vents only).");
@@ -1061,6 +1118,311 @@ function updateSetupNote() {
   $("setupNote").textContent = opt ? "Scoring settings: the optimizer page's (weights, sweet spots, bonus rooms)." : "Scoring settings: the optimizer's defaults (none saved in this browser yet).";
 }
 
+// ---------------------------------------------------------------- shove: rooms in the way move along their deck
+// After a drag, nudge or swap that lands rooms on others, the bar above the layout offers to shove those others
+// sideways along their deck into free tiles (EditorCore.shove: only when the result is legal).
+let shoveOffer = null;     // {state, label, swap: [a, b] | null}
+const roomsOf = (pieces) => pieces.filter((p) => p.type === "room").map((p) => p.i);
+function baselineProblems() {
+  // problems the layout had before this step (a shove may not add any)
+  if (!hist || hist.at < 1) return 0;
+  const prev = hist.items[hist.at - 1].state;
+  return E.blocking(E.problems(Object.assign({}, doc, { rows: prev.rows || doc.rows, state: prev }), E.problemOpts(base))).length;
+}
+function shoveFor(state, fixed, baseline) {
+  if (!fixed.length) return null;
+  const d = Object.assign({}, doc, { state });
+  if (!E.blocking(E.problems(d, E.problemOpts(base))).some((q) => /overlaps/.test(q.text) && q.rooms.some((i) => fixed.includes(i)))) return null;
+  return E.shove(d, fixed, { problemOpts: E.problemOpts(base), baseline });
+}
+function offerShove(fixed, swapWith) {
+  const r = shoveFor(doc.state, fixed, baselineProblems());
+  const over = E.blocking(shownProblems).filter((q) => /overlaps/.test(q.text) && q.rooms.some((i) => fixed.includes(i)));
+  if (!over.length) { hideShove(); return; }
+  const names = r ? [...new Set(r.moved.map(([i]) => rs[i].name))] : [];
+  shoveOffer = r ? { state: r.state, label: `Shove ${names.length > 2 ? names.length + " rooms" : names.join(" and ")} along the deck`, n: names.length, tiles: r.tiles } : null;
+  const bar = $("shoveBar");
+  bar.hidden = false;
+  $("shoveText").textContent = r ? `Rooms overlap. Shove moves ${names.length > 2 ? names.length + " rooms" : names.join(" and ")} along the deck (${r.tiles} tile${r.tiles > 1 ? "s" : ""}) into free tiles (Enter).`
+    : "Rooms overlap, and there are not enough free tiles on that deck to shove them aside.";
+  $("shoveBtn").hidden = !r;
+  // a single room dropped on exactly one other: swapping the two is the other way out
+  const others = [...new Set(over.flatMap((q) => q.rooms).filter((i) => !fixed.includes(i)))];
+  $("shoveSwap").hidden = !(swapWith !== false && fixed.length === 1 && others.length === 1 && hist.at > 0);
+  shoveOffer = Object.assign(shoveOffer || {}, { swap: fixed.length === 1 && others.length === 1 ? [fixed[0], others[0]] : null });
+}
+function hideShove() { shoveOffer = null; const b = $("shoveBar"); if (b) b.hidden = true; }
+function doShove() {
+  if (!shoveOffer || !shoveOffer.state) return;
+  const o = shoveOffer;
+  if (commit(o.state, o.label)) say(o.label + ` (${o.tiles} tile${o.tiles > 1 ? "s" : ""}).`);
+}
+function swapInstead() {
+  if (!shoveOffer || !shoveOffer.swap || !hist.canUndo) return;
+  const [a, b] = shoveOffer.swap;
+  // back to before the drag, then the swap as the step instead
+  doc.state = E.cloneState(hist.undo());
+  syncRows();
+  const s = E.swapRooms(doc.state, rs, a, b);
+  if (!commit(s, `Swap ${rs[a].name} with ${rs[b].name}`)) changed();
+  offerShove([a, b], false);
+}
+// while dragging: where a shove would put the rooms in the way (dashed outlines)
+function shovePreview(state, pieces) {
+  const fixed = roomsOf(pieces);
+  const r = shoveFor(state, fixed, baselineNow());
+  if (!r) return "";
+  const T = TILE;
+  return r.moved.map(([i, dx]) => { const [x, y] = state.pos[i]; return `<rect class="shoveghost" x="${(x + dx) * T + 3}" y="${y * T + 3}" width="${rs[i].w * T - 6}" height="${rs[i].h * T - 6}"/>`; }).join("");
+}
+const baselineNow = () => E.blocking(shownProblems).length;
+
+// ---------------------------------------------------------------- the room list: add, remove, change rooms
+function specFromName(name) {
+  const n = String(name || "").trim();
+  if (!n) return { error: "Type a room's name (the list offers the game's rooms)." };
+  const g = GameRooms.count ? GameRooms.find(n) : null;
+  if (g && CAT[g.cat]) return { spec: { name: g.name, cat: g.cat, w: g.w, h: g.h, short: g.short || "" } };
+  const row = doc && doc.rows.find((r) => String(r.name).toLowerCase() === n.toLowerCase());
+  if (row) return { spec: E.specOf(row) };
+  return { error: `"${n}" is not a game room: pick a name from the list.` };
+}
+function roomMsg(t) { $("roomMsg").textContent = t; }
+function addRoomSpec(spec, label) {
+  const [nx, ny] = selCenter();
+  const r = E.addRoom(doc, spec, { near: [nx, ny], resourceAnywhere: base.resource_anywhere !== false });
+  if (r.error) { roomMsg(r.error); say(r.error); return false; }
+  if (commit(r.state, label || `Add ${spec.name} (${spec.w}x${spec.h}) at ${r.at.join(", ")}`)) {
+    sel = [{ type: "room", i: r.i }];
+    render(); updateButtons();
+    roomMsg(`Added ${rs[r.i].name} at ${r.at.join(", ")}.`);
+    return true;
+  }
+  return false;
+}
+function addRoomByName() {
+  if (!doc) return;
+  const f = specFromName($("roomName").value);
+  if (f.error) { roomMsg(f.error); return; }
+  addRoomSpec(f.spec);
+}
+function changeSelRoom() {
+  const ids = roomsOf(sel);
+  if (ids.length !== 1) { roomMsg("Select one room to change."); return; }
+  const f = specFromName($("roomName").value);
+  if (f.error) { roomMsg(f.error); return; }
+  const i = ids[0], old = rs[i].name;
+  const r = E.changeRoom(doc, i, f.spec, { resourceAnywhere: base.resource_anywhere !== false });
+  if (r.error) { roomMsg(r.error); return; }
+  if (commit(r.state, `Change ${old} to ${f.spec.name}${r.moved ? ` (at ${r.at.join(", ")})` : ""}`)) {
+    sel = [{ type: "room", i: r.i }];
+    render(); updateButtons();
+    roomMsg(`${old} is now ${rs[r.i].name}${r.moved ? `, moved to ${r.at.join(", ")} (it did not fit in its old spot)` : ""}.`);
+  }
+}
+function removeRowRoom(ri) {
+  // the selected room of that row, else its last room
+  const pick = roomsOf(sel).filter((i) => rs[i].row === ri);
+  const i = pick.length ? pick[pick.length - 1] : rs.map((r, k) => [r, k]).filter(([r]) => r.row === ri).map(([, k]) => k).pop();
+  if (i == null) return;
+  const name = rs[i].name, r = E.removeRoom(doc, i);
+  sel = [];
+  if (commit(r.state, `Remove ${name}`)) roomMsg(`Removed ${name}.`);
+}
+function renderRoomList() {
+  const tbl = $("roomList");
+  if (!tbl) return;
+  if (!doc) { tbl.replaceChildren(); return; }
+  const head = el("tr", {}, el("th", { scope: "col", text: "Room" }), el("th", { scope: "col", class: "num", text: "Size" }), el("th", { scope: "col", class: "num", text: "Count" }), el("th", { scope: "col", text: "", "aria-label": "Add or remove" }));
+  const rows = [el("thead", {}, head)], tb = el("tbody");
+  doc.rows.forEach((r, ri) => {
+    if (!(r.count > 0)) return;
+    const c = catOf(r.cat);
+    const name = el("button", { type: "button", class: "linkbtn", text: r.name || c.label, title: `Select every ${r.name} (${c.label})` });
+    name.onclick = () => { sel = rs.map((x, k) => (x.row === ri ? { type: "room", i: k } : null)).filter(Boolean); render(); updateButtons(); };
+    const minus = el("button", { type: "button", class: "small icon", text: "\u2212", "aria-label": `Remove one ${r.name}`, title: "Remove one (the selected one, else the last)" });
+    minus.onclick = () => removeRowRoom(ri);
+    const plus = el("button", { type: "button", class: "small icon", text: "+", "aria-label": `Add one ${r.name}`, title: "Add one on the nearest free spot" });
+    plus.onclick = () => addRoomSpec(E.specOf(r));
+    tb.append(el("tr", {}, el("td", {}, el("i", { class: "sw", style: `background:${c.color}`, "aria-hidden": "true" }), name, el("small", { text: " " + c.label })),
+      el("td", { class: "num", text: `${r.w}x${r.h}` }), el("td", { class: "num", text: String(r.count) }), el("td", { class: "pm" }, minus, plus)));
+  });
+  rows.push(tb);
+  tbl.replaceChildren(...rows);
+  $("roomCountNote").textContent = `${rs.length} rooms in ${doc.rows.filter((r) => r.count > 0).length} kinds.`;
+}
+
+// ---------------------------------------------------------------- copy a deck, paste it on another of the same width
+let clip = null;
+function copyDeck() {
+  const ids = roomsOf(sel);
+  if (!ids.length) { say("Select a room of the deck to copy (or several: the deck is every row they cover)."); return; }
+  const band = E.roomsBand(doc, ids);
+  clip = E.copyDeck(doc, band[0], band[1]);
+  if (!clip) { say("Nothing to copy there."); return; }
+  clip.targets = E.deckTargets(doc, clip);
+  renderPaste();
+  say(`Copied the deck on rows ${band[0]}-${band[1]}: ${clip.rooms.length} room${clip.rooms.length === 1 ? "" : "s"}, ${clip.vents.length} vent${clip.vents.length === 1 ? "" : "s"}. ` +
+    (clip.targets.length ? `Pick where to paste it (${clip.targets.length} deck${clip.targets.length === 1 ? "" : "s"} of the same width).` : "No other deck has the same width."));
+}
+function renderPaste() {
+  const bar = $("pasteBar");
+  if (!bar) return;
+  if (!doc || !clip) { bar.hidden = true; return; }
+  clip.targets = E.deckTargets(doc, clip);
+  bar.hidden = false;
+  const pick = $("pasteAt"), keep = pick.value;
+  pick.replaceChildren(...clip.targets.map((y) => el("option", { value: String(y), text: `rows ${y}-${y + clip.h - 1}` })));
+  if (clip.targets.map(String).includes(keep)) pick.value = keep;
+  $("pasteGo").disabled = !clip.targets.length;
+  $("pasteInfo").textContent = `Deck rows ${clip.from[0]}-${clip.from[1]} copied (${clip.rooms.length} rooms, ${clip.width} wide).` + (clip.targets.length ? " Paste on:" : " No other deck has the same width.");
+  pick.hidden = !clip.targets.length;
+}
+function previewPaste(on) {
+  if (!on || !clip || !doc) { highlight(null); return; }
+  const y = +$("pasteAt").value, sp = E.bandSpan(doc.hull, y, y + clip.h - 1);
+  if (!sp) return;
+  highlight([{ x: sp.left, y, w: sp.width, h: clip.h, what: "to" }].concat(clip.rooms.map((r) => ({ x: sp.left + r.dx, y: y + r.dy, w: r.spec.w, h: r.spec.h, what: "from" }))));
+}
+function pasteDeck() {
+  if (!clip || !doc || $("pasteAt").hidden) return;
+  const y = +$("pasteAt").value;
+  const r = E.pasteDeck(doc, clip, y);
+  if (r.error) { say(r.error); return; }
+  highlight(null);
+  sel = [];
+  if (commit(r.state, `Paste the deck of rows ${clip.from[0]}-${clip.from[1]} on rows ${y}-${y + clip.h - 1}`)) {
+    const bad = E.blocking(shownProblems).length;
+    say(`Pasted: ${r.added} room${r.added === 1 ? "" : "s"} in, ${r.removed} out (the room list follows).` + (bad ? ` ${bad} problem${bad > 1 ? "s" : ""} to fix (red).` : ""));
+  }
+}
+
+// ---------------------------------------------------------------- What if: the score of every legal spot of one room
+let heat = null;          // {key, room, spots, results: Map k -> score, base, done, total, running}
+const HEAT_NEAR = 6, HEAT_MAX_NEAR = 400, HEAT_MAX_ALL = 1200;
+// stop: also stop the tools worker (Cancel); else a run still going is only no longer shown
+function clearHeat(stop) {
+  if (stop && heat && heat.running) { Tools.reset("Stopped."); toolsStatus(); }
+  heat = null;
+  const g = $("canvas") && $("canvas").querySelector("#heatHover");
+  if (g) g.innerHTML = "";
+  renderWhat();
+}
+async function runHeat() {
+  const ids = roomsOf(sel);
+  if (!doc || ids.length !== 1 || sel.length !== 1) { renderWhat("Select one room first."); return; }
+  if (E.blocking(shownProblems).length) { renderWhat("Fix the problems marked in red first: the engine scores legal layouts only."); return; }
+  const i = ids[0], [x0, y0] = doc.state.pos[i];
+  const near = $("whatNear").checked;
+  let spots = E.legalMoves(doc, i, { resourceAnywhere: base.resource_anywhere !== false });
+  const all = spots.length;
+  if (near) spots = spots.filter(([x, y]) => Math.abs(x - x0) + Math.abs(y - y0) <= HEAT_NEAR);
+  const cap = near ? HEAT_MAX_NEAR : HEAT_MAX_ALL, cut = spots.length > cap;
+  spots = spots.slice(0, cap);
+  const k = curKey(), d = doc;
+  heat = { key: k, room: i, from: [x0, y0], spots, results: new Map(), base: scoreOf(scoredNow()), done: 0, total: spots.length, running: true, all, cut };
+  if (!spots.length) { heat.running = false; renderWhat(); return; }
+  render(); renderWhat();
+  const me = heat;
+  try {
+    const r = await Tools.call("many", Object.assign(cfgFor(d), { layout: E.plainState(d.state), room: i, spots }), (m) => {
+      if (heat !== me) return;
+      m.results.forEach(([q, sc]) => me.results.set(q, sc));
+      me.done = m.done;
+      render(); renderWhat();
+    });
+    if (heat !== me) return;
+    r.results.forEach(([q, sc]) => me.results.set(q, sc));
+    me.base = r.base; me.done = r.done; me.running = false; me.elapsed = r.elapsed;
+  } catch (e) {
+    if (heat !== me) return;
+    me.running = false;
+    me.error = e instanceof Cancelled ? "Stopped." : String(e.message || e);
+  } finally { toolsStatus(); }
+  if (heat === me) { render(); renderWhat(); }
+}
+function heatCells() {
+  if (!heat || heat.key !== curKey() || !doc) return [];
+  const out = [];
+  heat.spots.forEach(([x, y], q) => { if (heat.results.has(q)) { const sc = heat.results.get(q); out.push({ x, y, q, d: sc == null ? null : sc - heat.base }); } });
+  return out;
+}
+function heatSvg() {
+  const cells = heatCells();
+  if (!cells.length) return "";
+  const T = TILE, scale = Math.max(1, ...cells.map((c) => (c.d == null ? 0 : Math.abs(c.d))));
+  const [fx, fy] = heat.from;
+  const p = ['<g class="heat">'];
+  cells.forEach((c) => {
+    const one = Math.abs(c.x - fx) + Math.abs(c.y - fy) === 1;
+    p.push(`<rect class="hc${one ? " one" : ""}" data-q="${c.q}" x="${c.x * T + 2}" y="${c.y * T + 2}" width="${T - 4}" height="${T - 4}" fill="${E.heatColor(c.d, scale)}">` +
+      `<title>${c.d == null ? "Not legal there" : `Move ${esc(rs[heat.room].name)} here (${c.x}, ${c.y}): ${signed(c.d)}`}</title></rect>`);
+  });
+  p.push(`<rect class="heatfrom" x="${fx * T + 1}" y="${fy * T + 1}" width="${rs[heat.room].w * T - 2}" height="${rs[heat.room].h * T - 2}"/></g><g id="heatHover" pointer-events="none"></g>`);
+  return p.join("");
+}
+function heatHover(q) {
+  const g = $("canvas").querySelector("#heatHover");
+  if (!g) return;
+  if (q == null || !heat) { g.innerHTML = ""; return; }
+  const [x, y] = heat.spots[q], r = rs[heat.room], T = TILE;
+  g.innerHTML = `<rect class="heatghost" x="${x * T + 2}" y="${y * T + 2}" width="${r.w * T - 4}" height="${r.h * T - 4}"/>`;
+  const sc = heat.results.get(q);
+  $("selInfo").textContent = sc == null ? `${r.name} cannot go to ${x}, ${y}.` : `Move ${r.name} to ${x}, ${y}: ${signed(sc - heat.base)} (score ${sc.toFixed(1)}). Click to move it there.`;
+}
+function heatApply(q) {
+  if (!heat || heat.key !== curKey()) return;
+  const [x, y] = heat.spots[q], i = heat.room, sc = heat.results.get(q);
+  if (sc == null) return;
+  const [x0, y0] = doc.state.pos[i];
+  const label = `Move ${rs[i].name} ${stepText(x - x0, y - y0)} (What if: ${signed(sc - heat.base)})`;
+  heat = null;
+  commit(E.placeRoom(doc.state, i, x, y), label);
+  renderWhat();
+}
+function renderWhat(note) {
+  const box = $("whatBox");
+  if (!box) return;
+  const one = doc && sel.length === 1 && sel[0].type === "room";
+  $("whatBtn").disabled = !one || !scoredNow();
+  $("whatBtn").textContent = heat && heat.running ? "Scoring spots..." : "Show heatmap";
+  $("whatCancel").hidden = !(heat && heat.running);
+  $("whatClear").hidden = !heat || heat.running;
+  if (note) { box.replaceChildren(el("p", { class: "note warn", text: note })); return; }
+  if (!heat) {
+    box.replaceChildren(el("p", { class: "muted", text: !doc ? "" : !one ? "Select one room to see where it scores better." : !scoredNow() ? "Waiting for the score of this layout..." : `Ready for ${rs[sel[0].i].name}.` }));
+    return;
+  }
+  const kids = [];
+  const r = rs[heat.room];
+  if (heat.error) kids.push(el("p", { class: "muted", text: heat.error }));
+  if (!heat.total) kids.push(el("p", { class: "muted", text: `${r.name} has no other legal spot${$("whatNear").checked ? ` within ${HEAT_NEAR} tiles` : ""}.` }));
+  else {
+    kids.push(el("div", { class: "toolbar tight" }, heat.running ? el("span", { class: "spinner", "aria-hidden": "true" }) : "",
+      el("span", { class: "muted", text: `${r.name}: ${heat.done} of ${heat.total} spots scored` + (heat.running ? (Tools.ready ? "..." : " (loading the second engine first)...") : heat.elapsed != null ? ` in ${heat.elapsed.toFixed(1)} s.` : ".") +
+        (heat.cut ? ` (the ${heat.total} nearest of ${heat.all})` : "") })));
+    const cells = heatCells().filter((c) => c.d != null);
+    if (cells.length) {
+      const [fx, fy] = heat.from;
+      const nb = { right: [1, 0], left: [-1, 0], up: [0, -1], down: [0, 1] };
+      const oneT = Object.entries(nb).map(([n, [dx, dy]]) => { const c = cells.find((c) => c.x === fx + dx && c.y === fy + dy); return `${n} ${c ? signed(c.d) : "not legal"}`; });
+      kids.push(el("p", { class: "muted", text: "One-tile moves: " + oneT.join(", ") + "." }));
+      const best = cells.slice().sort((a, b) => b.d - a.d).slice(0, 5);
+      const ol = el("ol", { class: "editlist" });
+      best.forEach((c) => {
+        const ap = el("button", { type: "button", class: "small", text: "Move", "aria-label": `Move ${r.name} to ${c.x}, ${c.y} (${signed(c.d)})` });
+        ap.onclick = () => heatApply(c.q);
+        const li = el("li", {}, el("span", { class: "gain " + (c.d > 0.05 ? "up" : c.d < -0.05 ? "down" : "zero"), text: signed(c.d) }), el("span", { class: "etext", text: `${c.x}, ${c.y} (${stepText(c.x - fx, c.y - fy)})` }), ap);
+        li.addEventListener("mouseenter", () => heatHover(c.q)); li.addEventListener("mouseleave", () => heatHover(null));
+        li.addEventListener("focusin", () => heatHover(c.q)); li.addEventListener("focusout", () => heatHover(null));
+        ol.append(li);
+      });
+      kids.push(el("p", { class: "muted", text: best[0].d > 0.05 ? "Best spots:" : "No spot scores better; the least bad:" }), ol);
+    }
+  }
+  box.replaceChildren(...kids);
+}
+
 // ---------------------------------------------------------------- wiring
 function setTool(t) {
   tool = t;
@@ -1123,7 +1485,24 @@ function wire() {
     changed();
   };
   $("suggBtn").onclick = () => suggest(SUGGEST_SECONDS);
-  $("suggCancel").onclick = () => { Engine.reset("Stopped. Suggest again to start over."); };
+  // shove, room list, deck copy / paste, What if
+  $("shoveBtn").onclick = doShove; $("shoveSwap").onclick = swapInstead; $("shoveNo").onclick = () => { hideShove(); say("Left as it is (fix the red overlaps by hand, or Undo)."); };
+  $("roomAdd").onclick = addRoomByName; $("roomChange").onclick = changeSelRoom;
+  $("roomName").onkeydown = (e) => { if (e.key === "Enter") { e.preventDefault(); addRoomByName(); } };
+  $("roomName").oninput = () => { const f = specFromName($("roomName").value); roomMsg(f.spec ? `${f.spec.name}: ${f.spec.w}x${f.spec.h}, ${catOf(f.spec.cat).label}.` : ""); };
+  $("copyDeckBtn").onclick = copyDeck;
+  $("pasteGo").onclick = pasteDeck;
+  $("pasteNo").onclick = () => { clip = null; highlight(null); renderPaste(); };
+  ["mouseenter", "focus"].forEach((ev) => { $("pasteAt").addEventListener(ev, () => previewPaste(true)); $("pasteGo").addEventListener(ev, () => previewPaste(true)); });
+  ["mouseleave", "blur"].forEach((ev) => { $("pasteAt").addEventListener(ev, () => previewPaste(false)); $("pasteGo").addEventListener(ev, () => previewPaste(false)); });
+  $("pasteAt").addEventListener("change", () => previewPaste(true));
+  $("whatBtn").onclick = runHeat;
+  $("whatClear").onclick = () => { clearHeat(); render(); };
+  $("whatCancel").onclick = () => { clearHeat(true); render(); renderWhat("Stopped. The score of the layout is not affected."); };
+  $("whatNear").onchange = () => { if (heat && !heat.running) runHeat(); };
+  svg.addEventListener("pointerover", (e) => { if (e.target.classList && e.target.classList.contains("hc")) heatHover(+e.target.dataset.q); });
+  svg.addEventListener("pointerout", (e) => { if (e.target.classList && e.target.classList.contains("hc")) { heatHover(null); updateSelInfo(); } });
+  $("suggCancel").onclick = () => { Tools.reset("Stopped. Suggest again to start over."); toolsStatus(); };
   $("copyBtn").onclick = () => copyText(E.coordsText(doc, scoredNow() && scoredNow().layout), "Coordinates");
   $("dlJsonBtn").onclick = exportJson;
   $("dlPngBtn").onclick = exportPng;
@@ -1154,6 +1533,7 @@ async function boot() {
   const dl = $("shipNames");
   Hulls.search("", 1e6).forEach((s) => dl.append(el("option", { value: s.name })));
   fillTop();
+  GameRooms.fillDatalist($("gameRoomNames"));
   let opened = false;
   if (hash) {
     try {

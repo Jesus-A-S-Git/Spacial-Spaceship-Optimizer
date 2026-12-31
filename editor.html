@@ -38,10 +38,11 @@
         <button type="button" id="undoBtn" class="small" title="Undo (Ctrl+Z)" aria-keyshortcuts="Control+Z" disabled>Undo</button>
         <button type="button" id="redoBtn" class="small" title="Redo (Ctrl+Y or Ctrl+Shift+Z)" aria-keyshortcuts="Control+Y" disabled>Redo</button>
         <button type="button" id="swapBtn" class="small" title="Swap the two selected rooms (S)" aria-keyshortcuts="S" disabled>Swap</button>
-        <button type="button" id="delBtn" class="small" title="Remove the selected lifts and vents (Delete)" aria-keyshortcuts="Delete" disabled>Remove</button>
+        <button type="button" id="delBtn" class="small" title="Remove the selected rooms, lifts and vents (Delete)" aria-keyshortcuts="Delete" disabled>Remove</button>
         <button type="button" id="addLiftBtn" class="small" title="Add a lift on a free spot near the selection (L)" aria-keyshortcuts="L" disabled>+ Lift</button>
         <button type="button" id="addVentBtn" class="small" title="Add a vent on a free spot near the selection (E)" aria-keyshortcuts="E" disabled>+ Vent</button>
         <button type="button" id="multiBtn" class="small" aria-pressed="false" title="Tap adds to the selection (or hold Shift)">Multi-select</button>
+        <button type="button" id="copyDeckBtn" class="small" title="Copy the deck (the rows the selected rooms cover) to paste it on another deck of the same width (Ctrl+C)" aria-keyshortcuts="Control+C" disabled>Copy deck</button>
         <span class="zoom">
           <button type="button" id="zoomOut" class="small icon" title="Zoom out (-)" aria-label="Zoom out">&minus;</button>
           <button type="button" id="zoomFit" class="small" title="Fit to the width">Fit</button>
@@ -55,6 +56,16 @@
         <button type="button" class="small" data-lift="0,-1" title="Shorter at the bottom (Alt+Up)">Bottom &uarr;</button>
         <button type="button" class="small" data-lift="0,1" title="Longer at the bottom (Shift+Down)">Bottom &darr;</button>
       </div>
+      <div class="shovebar" id="shoveBar" hidden role="group" aria-label="Rooms in the way">
+        <span id="shoveText"></span>
+        <span class="toolbar tight"><button type="button" id="shoveBtn" class="small primary" aria-keyshortcuts="Enter">Shove</button><button type="button" id="shoveSwap" class="small" hidden>Swap instead</button><button type="button" id="shoveNo" class="small">Leave</button></span>
+      </div>
+      <div class="pastebar toolbar tight" id="pasteBar" hidden role="group" aria-label="Paste the copied deck">
+        <span id="pasteInfo" class="muted"></span>
+        <select id="pasteAt" aria-label="Deck to paste on"></select>
+        <button type="button" id="pasteGo" class="small primary" aria-keyshortcuts="Control+V">Paste</button>
+        <button type="button" id="pasteNo" class="small" aria-label="Forget the copied deck">&times;</button>
+      </div>
       <div id="canvasWrap" class="edwrap fit">
         <svg id="canvas" tabindex="0" role="application" aria-roledescription="layout editor" aria-describedby="selInfo edHelpShort"
           aria-label="Layout. Arrow keys move the selection, ] and [ pick the next or previous piece." xmlns="http://www.w3.org/2000/svg"></svg>
@@ -63,7 +74,7 @@
         </div>
       </div>
       <p id="selInfo" class="selinfo" aria-live="polite"></p>
-      <p id="edHelpShort" class="muted vh">Select a piece with the mouse, a tap, or the ] and [ keys. Arrow keys move it one tile. S swaps two selected rooms, Delete removes a lift or vent, L and E add a lift or vent, Ctrl+Z and Ctrl+Y undo and redo, Escape clears the selection.</p>
+      <p id="edHelpShort" class="muted vh">Select a piece with the mouse, a tap, or the ] and [ keys. Arrow keys move it one tile. S swaps two selected rooms, Enter shoves rooms in the way, Delete removes the selection, L and E add a lift or vent, H shows the What if heatmap, Ctrl+C and Ctrl+V copy and paste a deck, Ctrl+Z and Ctrl+Y undo and redo, Escape clears the selection.</p>
       <div id="problems" class="problems" aria-live="polite"></div>
       <details class="edhelp">
         <summary>How to edit (mouse, touch, keyboard)</summary>
@@ -72,6 +83,9 @@
           <li><b>Lifts</b>: drag the small bars at the ends of a selected lift to make it longer or shorter, or use the <i>Lift</i> buttons. <i>Draw lift</i>: drag down a free column. <i>+ Lift</i> puts a 3-tile lift on the nearest free spot.</li>
           <li><b>Vents</b>: with <i>Vents</i>, tap a free tile to add one and a vent to remove it; <i>+ Vent</i> adds one near the selection.</li>
           <li><b>Swap</b>: select two rooms and press <i>Swap</i> (S): each takes the other's floor row, left edges lined up, as in the engine's swap.</li>
+          <li><b>Shove</b>: drop a room on others (or swap two rooms of different widths) and the bar above the layout offers <i>Shove</i> (Enter): the rooms in the way move sideways along their deck into free tiles, as far as needed, and the rooms they bump move on too. It is only offered when the result is legal. While you drag, dashed outlines show where they would go. A room dropped on one other room can also <i>Swap instead</i>.</li>
+          <li><b>Rooms</b>: the <i>Rooms</i> panel lists the room list. <i>+</i> adds one more of a kind on the nearest free spot, <i>&minus;</i> removes one, a game room's name and <i>Add</i> adds any room, <i>Change selected</i> turns the selected room into another. Delete removes the selected rooms too. Room list edits are steps of the history like any other.</li>
+          <li><b>Decks</b>: select a room (or several) and press <i>Copy deck</i> (Ctrl+C): the rows they cover are the deck. Pick another deck of the same width in the bar and press <i>Paste</i> (Ctrl+V): its rooms and vents give way to copies of the copied ones (the room list follows), lifts stay.</li>
           <li><b>Keyboard</b> (click the layout or Tab to it): <kbd>]</kbd> / <kbd>[</kbd> next / previous piece, arrows move one tile,
             <kbd>Shift</kbd>+<kbd>&uarr;</kbd>/<kbd>&darr;</kbd> make the selected lift longer at the top / bottom, <kbd>Alt</kbd>+<kbd>&darr;</kbd>/<kbd>&uarr;</kbd> shorter at the top / bottom,
             <kbd>S</kbd> swap, <kbd>Delete</kbd> remove, <kbd>L</kbd> / <kbd>E</kbd> add a lift / vent, <kbd>Ctrl</kbd>+<kbd>A</kbd> all rooms, <kbd>Esc</kbd> clear,
@@ -125,9 +139,33 @@
 
       <section class="panel" aria-labelledby="suggTitle">
         <h2 id="suggTitle">Suggest next edit</h2>
-        <p class="muted">The engine tries every single hand edit (moves, nudges, swaps, lifts, vents) for 5 seconds and lists the best ones.</p>
+        <p class="muted">The engine tries every single hand edit (moves, nudges, swaps, lifts, vents) for 5 seconds and lists the best ones. It runs in a second engine, so the score keeps updating while it looks.</p>
+        <p class="muted toolsmsg" hidden></p>
         <div class="toolbar tight"><button type="button" id="suggBtn" disabled>Suggest next edit</button><button type="button" id="suggCancel" class="small" hidden>Cancel</button></div>
         <div id="suggBox" class="editsbox" hidden aria-live="polite"></div>
+      </section>
+
+      <section class="panel" aria-labelledby="whatTitle">
+        <h2 id="whatTitle">What if</h2>
+        <p class="muted">Select one room: the heatmap shows the score change of every legal spot it could move to, on the layout. Green is better, red is worse. Each square marks where the room's top-left tile would go; the squares with a white edge are its one-tile moves. Click a square to move the room there.</p>
+        <div class="toolbar tight"><button type="button" id="whatBtn" aria-keyshortcuts="H" disabled>Show heatmap</button><button type="button" id="whatCancel" class="small" hidden>Cancel</button><button type="button" id="whatClear" class="small" hidden>Hide</button>
+          <label class="inline"><input type="checkbox" id="whatNear" checked> Only spots within 6 tiles</label></div>
+        <p class="muted toolsmsg" hidden></p>
+        <div id="whatBox" aria-live="polite"></div>
+      </section>
+
+      <section class="panel" aria-labelledby="roomsTitle">
+        <h2 id="roomsTitle">Rooms</h2>
+        <p class="muted"><span id="roomCountNote"></span> Add, remove or change rooms: a new room goes on the nearest free spot (near the selection) and the score updates.</p>
+        <div class="tablewrap free roomlistwrap"><table id="roomList" class="roomlist" aria-label="Room list"></table></div>
+        <div class="toolbar tight addroom">
+          <label for="roomName" class="vh">Game room</label>
+          <input type="text" id="roomName" list="gameRoomNames" placeholder="Game room, e.g. Ion Cannon" autocomplete="off">
+          <datalist id="gameRoomNames"></datalist>
+          <button type="button" id="roomAdd" class="small" disabled>Add</button>
+          <button type="button" id="roomChange" class="small" disabled title="Turn the selected room into this one">Change selected</button>
+        </div>
+        <p id="roomMsg" class="muted" role="status"></p>
       </section>
 
       <section class="panel" aria-labelledby="histTitle">

@@ -31,8 +31,14 @@ const EditorCore = (() => {
     },
   };
   const clone = (o) => JSON.parse(JSON.stringify(o));
-  const cloneState = (s) => ({ pos: s.pos.map((p) => [p[0], p[1]]), lifts: s.lifts.map((l) => [l[0], l[1], l[2]]), vents: s.vents.map((v) => [v[0], v[1]]) });
-  const stateKey = (s) => JSON.stringify([s.pos, s.lifts, s.vents]);
+  // A state may carry its room list (rows): the editor keeps it there, so undo / redo also undo room list edits.
+  const cloneRows = (rows) => rows.map((r) => Object.assign({}, r));
+  const cloneState = (s) => Object.assign({ pos: s.pos.map((p) => [p[0], p[1]]), lifts: s.lifts.map((l) => [l[0], l[1], l[2]]), vents: s.vents.map((v) => [v[0], v[1]]) },
+    s.rows ? { rows: cloneRows(s.rows) } : {});
+  // the layout alone (what the engine and the files get)
+  const plainState = (s) => ({ pos: s.pos.map((p) => [p[0], p[1]]), lifts: s.lifts.map((l) => [l[0], l[1], l[2]]), vents: s.vents.map((v) => [v[0], v[1]]) });
+  const rowsKey = (rows) => rows.map((r) => [r.name, r.cat, r.w, r.h, r.count, r.armor || "", r.short || ""].join("~")).join("|");
+  const stateKey = (s) => JSON.stringify(s.rows ? [s.pos, s.lifts, s.vents, rowsKey(s.rows)] : [s.pos, s.lifts, s.vents]);
 
   // the optimizer's stored settings (localStorage "shipOptimizerSettings.v1", read only) over the defaults
   function baseSettings(stored) {
@@ -52,7 +58,7 @@ const EditorCore = (() => {
       if (c.kind !== k || !((r.count || 0) > 0)) return;
       const name = String(r.name || c.label).trim().slice(0, 40) || "Room";
       for (let j = 0; j < r.count; j++) {
-        out.push({ row: ri, name: r.count > 1 ? `${name} #${j + 1}` : name, label: name, cat: c.id, catLabel: c.label, kind: c.kind,
+        out.push({ row: ri, j, name: r.count > 1 ? `${name} #${j + 1}` : name, label: name, cat: c.id, catLabel: c.label, kind: c.kind,
           w: r.w, h: r.h, short: r.short || "", color: c.color });
       }
     }));
@@ -423,9 +429,297 @@ const EditorCore = (() => {
     return doc;
   }
 
+  // ================================================================ room list edits (add, remove, change a room)
+  // Each returns a new state that carries the new room list (state.rows), so one undo step takes back both, or
+  // {error}. The rooms keep their places; a new room goes on the nearest free spot (or the one asked for).
+  const specOf = (r) => ({ name: String(r.name || catOf(r.cat).label), cat: r.cat, w: r.w, h: r.h, armor: r.armor || "", short: r.short || "" });
+  const specKey = (r) => [String(r.name || "").trim().toLowerCase(), r.cat, r.w, r.h].join("|");
+  // every room as {row, spec, pos}: rows in list order, each row's rooms in order (row null = a new room)
+  function records(doc) {
+    const rs = rooms(doc), out = doc.rows.map(() => []);
+    rs.forEach((r, i) => { out[r.row][r.j] = { row: r.row, spec: specOf(doc.rows[r.row]), pos: doc.state.pos[i].slice(), i }; });
+    return [].concat(...out);
+  }
+  // a room list and positions (engine order) from records; rec.ni = its new room index
+  function rebuild(doc, recs) {
+    const rows = doc.rows.map((r) => Object.assign({}, r, { count: 0 }));
+    const per = rows.map(() => []);
+    recs.forEach((rec) => {
+      let ri = rec.row;
+      if (ri == null) {
+        const k = specKey(rec.spec);
+        ri = rows.findIndex((r, q) => specKey(r) === k && (per[q].length || !(doc.rows[q].count > 0)));
+        if (ri < 0) { rows.push(Object.assign({}, rec.spec, { count: 0 })); per.push([]); ri = rows.length - 1; }
+      }
+      per[ri].push(rec);
+      rows[ri].count++;
+    });
+    // rows emptied by this edit go; rows that had no rooms before stay as they were (count 0)
+    const keep = rows.map((r, q) => r.count > 0 || (q < doc.rows.length && !(doc.rows[q].count > 0)));
+    const newRows = [], newPer = [];
+    rows.forEach((r, q) => { if (keep[q]) { newRows.push(r); newPer.push(per[q]); } });
+    const rs = rooms({ rows: newRows });
+    const pos = rs.map((r, i) => { const rec = newPer[r.row][r.j]; rec.ni = i; return rec.pos.slice(); });
+    return { rows: newRows, pos };
+  }
+  const withRooms = (state, built) => Object.assign(plainState(state), { pos: built.pos, rows: cloneRows(built.rows) });
+  const rectTiles = (x, y, w, h) => { const t = []; for (let yy = y; yy < y + h; yy++) for (let xx = x; xx < x + w; xx++) t.push([xx, yy]); return t; };
+  // can a w x h room of this kind stand at x, y, given occupancy occ (of the other pieces)?
+  function fits(doc, occ, x, y, w, h, kind, opts) {
+    opts = opts || {};
+    const hull = doc.hull, resHull = hull.some((r) => r.includes("r"));
+    let res = 0;
+    for (let yy = y; yy < y + h; yy++) for (let xx = x; xx < x + w; xx++) {
+      if (!onHull(hull, xx, yy)) return false;
+      const k = xx + "," + yy;
+      if (occ.tiles.has(k) || occ.lifts.has(k) || occ.vents.has(k)) return false;
+      if (isRes(hull, xx, yy)) res++;
+    }
+    if (!resHull) return true;
+    if (kind === "resource") return res === w * h || opts.resourceAnywhere !== false;
+    return res === 0;
+  }
+  function occupancyWithout(doc, skip, rs) {
+    rs = rs || rooms(doc);
+    const occ = occupancy(doc, rs);
+    if (skip && skip.size) {
+      occ.tiles.forEach((i, k) => { if (skip.has(i)) occ.tiles.delete(k); });
+      // a tile two rooms share (an illegal layout) still belongs to the one that stays
+      doc.state.pos.forEach(([x, y], i) => { if (skip.has(i) || !rs[i]) return; rectTiles(x, y, rs[i].w, rs[i].h).forEach(([a, b]) => { if (!occ.tiles.has(a + "," + b)) occ.tiles.set(a + "," + b, i); }); });
+    }
+    return occ;
+  }
+  // the floor rows of the rooms (a room's bottom row): a new room is best put on a deck beside another room
+  function floorRows(doc, rs) { const s = new Set(); doc.state.pos.forEach(([, y], i) => { if (rs[i]) s.add(y + rs[i].h - 1); }); return s; }
+  // nearest free spot for a w x h room of this kind to (nx, ny): [x, y] or null
+  function freeRoomSpot(doc, w, h, kind, nx, ny, opts) {
+    const rs = rooms(doc), occ = occupancyWithout(doc, (opts && opts.skip) || null, rs), floors = floorRows(doc, rs);
+    const W = width(doc.hull), H = doc.hull.length, resHull = doc.hull.some((r) => r.includes("r"));
+    if (nx == null) { nx = W / 2; ny = H / 2; }
+    let best = null;
+    for (let y = 0; y + h <= H; y++) for (let x = 0; x + w <= W; x++) {
+      if (!fits(doc, occ, x, y, w, h, kind, opts)) continue;
+      let d = Math.abs(x + w / 2 - nx) + Math.abs(y + h / 2 - ny);
+      if (floors.has(y + h - 1)) d -= 2;                     // on a deck floor
+      if (occ.tiles.has((x - 1) + "," + (y + h - 1)) || occ.tiles.has((x + w) + "," + (y + h - 1))) d -= 1;   // beside a room
+      if (resHull && kind === "resource") { let r = 0; rectTiles(x, y, w, h).forEach(([a, b]) => { r += isRes(doc.hull, a, b); }); if (r < w * h) d += 30; }
+      if (!best || d < best.d) best = { x, y, d };
+    }
+    return best ? [best.x, best.y] : null;
+  }
+  // spec: {name, cat, w, h, short?}; opts.at = [x, y] wanted (used when free), opts.near = [x, y]
+  function addRoom(doc, spec, opts) {
+    opts = opts || {};
+    const sp = specOf(spec), kind = catOf(sp.cat).kind;
+    if (!(sp.w >= 1 && sp.h >= 1 && sp.w <= 20 && sp.h <= 20)) return { error: "A room needs a size from 1x1 to 20x20." };
+    let at = null;
+    if (opts.at) { const occ = occupancy(doc); if (fits(doc, occ, opts.at[0], opts.at[1], sp.w, sp.h, kind, opts)) at = opts.at.slice(); }
+    if (!at) { const n = opts.near || [null, null]; at = freeRoomSpot(doc, sp.w, sp.h, kind, n[0], n[1], opts); }
+    if (!at) return { error: `No free spot for a ${sp.w}x${sp.h} room on this hull.` };
+    const recs = records(doc), rec = { row: null, spec: sp, pos: at };
+    recs.push(rec);
+    const b = rebuild(doc, recs);
+    return { state: withRooms(doc.state, b), i: rec.ni, at };
+  }
+  function removeRoom(doc, i) {
+    if (!doc.state.pos[i]) return { error: "No such room." };
+    const b = rebuild(doc, records(doc).filter((r) => r.i !== i));
+    return { state: withRooms(doc.state, b) };
+  }
+  // room i becomes another room: same floor row and left edge when it fits there, else the nearest free spot
+  function changeRoom(doc, i, spec, opts) {
+    if (!doc.state.pos[i]) return { error: "No such room." };
+    const rs = rooms(doc), old = rs[i], [x, y] = doc.state.pos[i], sp = specOf(spec), kind = catOf(sp.cat).kind;
+    const occ = occupancyWithout(doc, new Set([i]), rs);
+    let at = null;
+    for (const c of [[x, y + old.h - sp.h], [x + old.w - sp.w, y + old.h - sp.h], [x, y]]) if (!at && fits(doc, occ, c[0], c[1], sp.w, sp.h, kind, opts)) at = c;
+    if (!at) at = freeRoomSpot(doc, sp.w, sp.h, kind, x + old.w / 2, y + old.h / 2, Object.assign({}, opts, { skip: new Set([i]) }));
+    if (!at) return { error: `No free spot for a ${sp.w}x${sp.h} room on this hull.` };
+    const recs = records(doc).map((r) => (r.i === i ? { row: null, spec: sp, pos: at } : r));
+    const rec = recs.find((r) => r.row === null);
+    const b = rebuild(doc, recs);
+    return { state: withRooms(doc.state, b), i: rec.ni, at, moved: at[0] !== x || at[1] !== y + old.h - sp.h };
+  }
+
+  // ================================================================ shove: rooms in the way move along their deck
+  // doc.state has the rooms `fixed` (just dragged or swapped) at their new places. Every other room they overlap is
+  // pushed sideways along its deck out of the way, and the rooms it then runs into move on by as much as they are in
+  // the way, as a player shoves a row of rooms into the spare tiles of the deck (the engine's _push_chain). Lifts,
+  // vents, the fixed rooms and the hull edge stop it. Tries each room to the side it is mostly on, then all left,
+  // then all right; the result must be legal (or no worse than `opts.baseline` problems, none on the moved rooms).
+  // Returns {state, moved: [[i, dx]], tiles} (the fewest tiles moved) or null.
+  function shove(doc, fixed, opts) {
+    opts = opts || {};
+    const rs = rooms(doc), st = doc.state, fixedSet = new Set(fixed);
+    const blocked = new Set(), fixedT = new Set();
+    st.lifts.forEach(([x, a, b]) => { for (let y = a; y <= b; y++) blocked.add(x + "," + y); });
+    st.vents.forEach(([x, y]) => blocked.add(x + "," + y));
+    fixed.forEach((f) => { const [x, y] = st.pos[f]; rectTiles(x, y, rs[f].w, rs[f].h).forEach(([a, b]) => fixedT.add(a + "," + b)); });
+    const hit = [];      // [q, side it is mostly on (-1 left / +1 right), tiles to clear it to the left, to the right]
+    st.pos.forEach(([qx, qy], q) => {
+      if (fixedSet.has(q)) return;
+      const r = rs[q];
+      let h = null;
+      fixed.forEach((f) => {
+        const [fx, fy] = st.pos[f], F = rs[f];
+        if (!(qx < fx + F.w && qx + r.w > fx && qy < fy + F.h && qy + r.h > fy)) return;
+        if (!h) { h = [q, qx + r.w / 2 < fx + F.w / 2 ? -1 : 1, 0, 0]; hit.push(h); }
+        h[2] = Math.max(h[2], qx + r.w - fx); h[3] = Math.max(h[3], fx + F.w - qx);
+      });
+    });
+    if (!hit.length) return null;
+    const pOpts = opts.problemOpts || {};
+    const resHull = doc.hull.some((r) => r.includes("r"));
+    const okRect = (q, x, y) => {
+      const r = rs[q];
+      for (let yy = y; yy < y + r.h; yy++) for (let xx = x; xx < x + r.w; xx++) {
+        if (!onHull(doc.hull, xx, yy)) return false;
+        const k = xx + "," + yy;
+        if (blocked.has(k) || fixedT.has(k)) return false;
+        if (resHull && r.kind !== "resource" && isRes(doc.hull, xx, yy)) return false;
+      }
+      return true;
+    };
+    const owner = new Map();
+    st.pos.forEach(([x, y], q) => { if (!fixedSet.has(q)) rectTiles(x, y, rs[q].w, rs[q].h).forEach(([a, b]) => { if (!owner.has(a + "," + b)) owner.set(a + "," + b, q); }); });
+    function push(pos, movers, d) {
+      const out = pos.map((p) => p.slice()), need = new Map(movers), done = new Map();
+      let guard = 0;
+      while (need.size) {
+        if (++guard > 8 * rs.length + 50) return null;
+        let r = null;
+        need.forEach((k, q) => { if (r === null || (d > 0 ? st.pos[q][0] < st.pos[r][0] : st.pos[q][0] > st.pos[r][0])) r = q; });
+        const k = Math.max(need.get(r), done.get(r) || 0);
+        need.delete(r);
+        if ((done.get(r) || 0) >= k && done.has(r)) continue;
+        done.set(r, k);
+        const [x, y] = st.pos[r], w = rs[r].w, h = rs[r].h, nx = x + d * k;
+        if (!okRect(r, nx, y)) return null;
+        out[r] = [nx, y];
+        for (let yy = y; yy < y + h; yy++) for (let xx = nx; xx < nx + w; xx++) {
+          const q = owner.get(xx + "," + yy);
+          if (q == null || q === r) continue;
+          const qx = st.pos[q][0], qw = rs[q].w;
+          const more = d > 0 ? nx + w - qx : qx + qw - nx;
+          if (more > (done.get(q) || 0) && more > (need.get(q) || 0)) need.set(q, more);
+        }
+      }
+      return out;
+    }
+    const tries = [];
+    const split = [new Map(), new Map()];
+    hit.forEach(([q, side, l, r]) => { if (side < 0) split[0].set(q, l); else split[1].set(q, r); });
+    tries.push(split);
+    tries.push([new Map(hit.map((h) => [h[0], h[2]])), new Map()]);
+    tries.push([new Map(), new Map(hit.map((h) => [h[0], h[3]]))]);
+    let best = null;
+    const touched = new Set(fixed);
+    tries.forEach(([L, R]) => {
+      let pos = st.pos.map((p) => p.slice());
+      if (L.size) pos = push(pos, L, -1);
+      if (pos && R.size) {
+        // the right-hand shove starts from the rooms as the left-hand one left them
+        const st2 = pos;
+        const out = push(st.pos, R, 1);
+        if (!out) pos = null;
+        else pos = st2.map((p, q) => (out[q][0] !== st.pos[q][0] ? out[q] : p));
+      }
+      if (!pos) return;
+      const moved = [];
+      pos.forEach((p, q) => { if (p[0] !== st.pos[q][0]) moved.push([q, p[0] - st.pos[q][0]]); });
+      const state = Object.assign(cloneState(st), { pos });
+      const probs = blocking(problems(Object.assign({}, doc, { state }), pOpts));
+      const mine = new Set([...touched, ...moved.map((m) => m[0])]);
+      if (probs.length > (opts.baseline || 0) || probs.some((p) => p.rooms.some((i) => mine.has(i)))) return;
+      const tiles = moved.reduce((a, m) => a + Math.abs(m[1]), 0);
+      if (!best || tiles < best.tiles) best = { state, moved, tiles };
+    });
+    return best;
+  }
+
+  // ================================================================ what if: every legal spot for one room
+  // [[x, y]] where room i alone could stand (legal: on the hull, on no other room, lift or vent), nearest first,
+  // at most max; the room's own spot is left out
+  function legalMoves(doc, i, opts) {
+    opts = opts || {};
+    const rs = rooms(doc), r = rs[i];
+    if (!r) return [];
+    const occ = occupancyWithout(doc, new Set([i]), rs), [x0, y0] = doc.state.pos[i];
+    const W = width(doc.hull), H = doc.hull.length, out = [];
+    for (let y = 0; y + r.h <= H; y++) for (let x = 0; x + r.w <= W; x++) {
+      if (x === x0 && y === y0) continue;
+      if (fits(doc, occ, x, y, r.w, r.h, r.kind, opts)) out.push([x, y]);
+    }
+    out.sort((a, b) => Math.abs(a[0] - x0) + Math.abs(a[1] - y0) - Math.abs(b[0] - x0) - Math.abs(b[1] - y0) || a[1] - b[1] || a[0] - b[0]);
+    return opts.max ? out.slice(0, opts.max) : out;
+  }
+  // heat colour of a score change: green up, red down, grey about the same (scale = the biggest change shown)
+  function heatColor(delta, scale) {
+    if (delta == null) return "#55607a";
+    const t = Math.max(-1, Math.min(1, delta / Math.max(1e-9, scale)));
+    if (Math.abs(delta) < 0.05) return "#8a93a8";
+    const a = Math.pow(Math.abs(t), 0.6);
+    const mix = (c0, c1) => "#" + c0.map((v, k) => Math.round(v + (c1[k] - v) * a).toString(16).padStart(2, "0")).join("");
+    return t > 0 ? mix([120, 140, 120], [60, 220, 110]) : mix([150, 120, 120], [245, 80, 80]);
+  }
+
+  // ================================================================ copy a deck, paste it on another of the same width
+  // A deck = the hull rows y0..y1. Its rooms are the ones wholly inside those rows; lifts stay (they run through
+  // several decks), vents in the rows come along. The width is the hull's: from its first to its last tile on those rows.
+  function bandSpan(hull, y0, y1) {
+    let a = Infinity, b = -1;
+    for (let y = y0; y <= y1; y++) { const row = hull[y] || ""; for (let x = 0; x < row.length; x++) if (row[x] !== ".") { a = Math.min(a, x); b = Math.max(b, x); } }
+    return b < 0 ? null : { left: a, right: b, width: b - a + 1 };
+  }
+  // the rows a set of rooms spans
+  function roomsBand(doc, ids) {
+    const rs = rooms(doc);
+    let a = Infinity, b = -Infinity;
+    ids.forEach((i) => { const [, y] = doc.state.pos[i]; a = Math.min(a, y); b = Math.max(b, y + rs[i].h - 1); });
+    return a <= b ? [Math.max(0, a), Math.min(doc.hull.length - 1, b)] : null;
+  }
+  function copyDeck(doc, y0, y1) {
+    const sp = bandSpan(doc.hull, y0, y1);
+    if (!sp) return null;
+    const rs = rooms(doc), out = { from: [y0, y1], h: y1 - y0 + 1, width: sp.width, left: sp.left, rooms: [], vents: [] };
+    doc.state.pos.forEach(([x, y], i) => { if (y >= y0 && y + rs[i].h - 1 <= y1) out.rooms.push({ spec: specOf(doc.rows[rs[i].row]), dx: x - sp.left, dy: y - y0, name: rs[i].name }); });
+    doc.state.vents.forEach(([x, y]) => { if (y >= y0 && y <= y1) out.vents.push([x - sp.left, y - y0]); });
+    return out;
+  }
+  // top rows where the clip can go: the same height and hull width (first to last hull tile on those rows), not
+  // overlapping its own rows, and every copied room on hull tiles there
+  const clipFits = (doc, clip, sp, y) => clip.rooms.every((c) => rectTiles(sp.left + c.dx, y + c.dy, c.spec.w, c.spec.h).every(([a, b]) => onHull(doc.hull, a, b))) &&
+    clip.vents.every(([dx, dy]) => onHull(doc.hull, sp.left + dx, y + dy));
+  function deckTargets(doc, clip) {
+    const out = [];
+    for (let y = 0; y + clip.h <= doc.hull.length; y++) {
+      if (y <= clip.from[1] && y + clip.h - 1 >= clip.from[0]) continue;
+      const sp = bandSpan(doc.hull, y, y + clip.h - 1);
+      if (sp && sp.width === clip.width && clipFits(doc, clip, sp, y)) out.push(y);
+    }
+    return out;
+  }
+  // the rooms and vents wholly in the target rows give way to copies of the clip's (added to the room list)
+  function pasteDeck(doc, clip, ty) {
+    const sp = bandSpan(doc.hull, ty, ty + clip.h - 1);
+    if (!sp || sp.width !== clip.width) return { error: "That deck is not as wide as the copied one." };
+    if (!clipFits(doc, clip, sp, ty)) return { error: "The copied rooms would stick out of the hull on that deck." };
+    const rs = rooms(doc), y1 = ty + clip.h - 1;
+    const inBand = (i) => doc.state.pos[i][1] >= ty && doc.state.pos[i][1] + rs[i].h - 1 <= y1;
+    const recs = records(doc), kept = recs.filter((r) => !inBand(r.i));
+    const removed = recs.length - kept.length;
+    clip.rooms.forEach((c) => kept.push({ row: null, spec: c.spec, pos: [sp.left + c.dx, ty + c.dy] }));
+    const b = rebuild(doc, kept);
+    const st = withRooms(doc.state, b);
+    st.vents = doc.state.vents.filter(([, y]) => y < ty || y > y1).map((v) => v.slice()).concat(clip.vents.map(([dx, dy]) => [sp.left + dx, ty + dy]));
+    return { state: st, removed, added: clip.rooms.length };
+  }
+
   return { KINDS, DEFAULTS, baseSettings, rooms, roomCount, occupancy, problems, blocking, problemOpts, onHull, freeTile, isRes,
     moveRooms, placeRoom, swapRooms, addLift, moveLift, resizeLift, setLift, removeLift, addVent, moveVent, removeVent, freeSpot, pieceAt,
     History, engineConfig, setupSig, optimizerScoreSig, hullRows, fromOptimizerLayout, fromTop, fromParsed, hullsThatFit, coordsText, roomShort,
-    packDoc, unpackDoc, cloneState, stateKey };
+    packDoc, unpackDoc, cloneState, plainState, stateKey, rowsKey,
+    specOf, specKey, records, rebuild, fits, freeRoomSpot, addRoom, removeRoom, changeRoom, shove, legalMoves, heatColor,
+    bandSpan, roomsBand, copyDeck, deckTargets, pasteDeck };
 })();
 if (typeof module !== "undefined") module.exports = EditorCore;
