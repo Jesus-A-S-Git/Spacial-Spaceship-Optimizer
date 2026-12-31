@@ -1310,7 +1310,10 @@ function toolReset(why, noRestart) {
   if (!noRestart) toolWorker();
 }
 const toolBusy = (type) => [...toolWaiting.values()].some((p) => !type || p.type === type);
-function toolCall(type, extra) {
+async function toolCall(type, extra) {
+  // the score uses the learned top-100 patterns: wait for that data first (Top100.load keeps one request), or a
+  // layout re-scored right after the page opens would be scored without them
+  if (cfgState.learn_top) await Top100.load({ page: true }).catch(() => null);
   const w = toolWorker();
   const id = ++toolSeq;
   const cfg = Object.assign(buildConfig(), extra);
