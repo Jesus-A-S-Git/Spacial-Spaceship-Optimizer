@@ -1740,8 +1740,9 @@ def vent_gap_spots(s):
 
 
 OP_NAMES = ["nudge", "snap", "relocate", "swap", "slide", "reorder",
-            "lift_move", "lift_snap", "lift_fit", "lift_addrem", "vent", "deck"]
-OP_WEIGHTS = [0.13, 0.19, 0.05, 0.10, 0.10, 0.08, 0.08, 0.05, 0.08, 0.06, 0.08, 0.06]   # starting odds, then adapted
+            "lift_move", "lift_snap", "lift_fit", "lift_addrem", "vent", "deck", "lift_open", "lift_split",
+            "vent_gap"]
+OP_WEIGHTS = [0.13, 0.19, 0.05, 0.10, 0.10, 0.08, 0.08, 0.05, 0.08, 0.06, 0.08, 0.06, 0.04, 0.03, 0.04]   # starting odds, then adapted
 NOPS = len(OP_NAMES)
 ROOM_OPS = (0, 1, 2, 3, 4, 5)            # moves that only touch rooms (used in the combat-only phase)
 ROOM_ALL = list(range(NR))
@@ -1774,6 +1775,179 @@ def fit_lift(st, rng):
             if ((x - 1 in floors[a]) or (x + 1 in floors[a])) and ((x - 1 in floors[b]) or (x + 1 in floors[b]))
             and all(free_tile(x, y) and (x, y) not in tiles and (x, y) not in lift_tiles for y in range(a, b + 1))]
     return (rng.choice(cols), a, b) if cols else None
+
+
+def _push_chain(pos, movers, d, blocked):
+    """Shove rooms sideways (d < 0 left, d > 0 right): every room in `movers` {room: tiles to move} moves that far,
+    and every room it then runs into moves on by as much as it is in the way, chain by chain, as a player shoves a
+    row of rooms along a deck into its spare tiles. `blocked` (lift and vent tiles) and the hull edge stop it.
+    Returns the new positions, or None when the shove does not fit."""
+    new = list(pos)
+    need = dict(movers)
+    done = {}
+    owner = {}
+    for q, (qx, qy) in enumerate(pos):
+        for t in rect_tiles(qx, qy, ROOMS[q][2], ROOMS[q][3]):
+            owner[t] = q
+    guard = 0
+    while need:
+        guard += 1
+        if guard > 4 * NR:
+            return None
+        r = min(need, key=lambda q: pos[q][0] * (-1 if d > 0 else 1))     # nearest the cut first
+        k = need.pop(r)
+        if done.get(r, 0) >= k:
+            continue
+        k = max(k, done.get(r, 0))
+        done[r] = k
+        x, y = pos[r]
+        w, h = ROOMS[r][2], ROOMS[r][3]
+        nx = x + (k if d > 0 else -k)
+        if not rect_ok(nx, y, w, h, r):
+            return None
+        new[r] = (nx, y)
+        for t in rect_tiles(nx, y, w, h):
+            if t in blocked:
+                return None
+            q = owner.get(t)
+            if q is not None and q != r and q not in movers:
+                qx = pos[q][0]
+                qw = ROOMS[q][2]
+                more = (nx + w - qx) if d > 0 else (qx + qw - nx)      # how far q is in the way
+                if more > done.get(q, 0) and more > need.get(q, 0):
+                    need[q] = more
+    return new
+
+
+def _open_col(st, x, a, b, rng, lifts, vents, side=0):
+    """Shove the rooms that overlap column x on rows a..b out of it: each to the side its larger part is on
+    (side 0), or all to the left (-1) / right (+1); the rooms beyond them on their rows move along as far as they
+    are in the way. New room positions, or None when the shove does not fit."""
+    pos = st["pos"]
+    left, right = {}, {}
+    for r, (rx, ry) in enumerate(pos):
+        w, h = ROOMS[r][2], ROOMS[r][3]
+        if rx <= x < rx + w and ry <= b and ry + h - 1 >= a:
+            lpart, rpart = x - rx, rx + w - 1 - x
+            if side < 0 or (side == 0 and (lpart > rpart or (lpart == rpart and rng.random() < 0.5))):
+                left[r] = rx + w - x                  # its right edge to x - 1
+            else:
+                right[r] = x + 1 - rx                 # its left edge to x + 1
+    col = {(x, y) for y in range(a, b + 1)}
+    blocked = {(lx, y) for lx, y0, y1 in lifts for y in range(y0, y1 + 1)} | {tuple(v) for v in vents} | col
+    new = list(pos)
+    for movers, d in ((left, -1), (right, 1)):
+        if movers:
+            new = _push_chain(new, movers, d, blocked)
+            if new is None:
+                return None
+    return new
+
+
+def open_column(st, x, a, b, rng, extra=None, side=None):
+    """A lift at column x from row a to b in a full hull, as a player makes room for one: the rooms the column runs
+    through are shoved aside, each to the side its larger part is on (left part left, right part right), and the
+    rooms beyond them on their rows move along as far as they are in the way (into the spare tiles of the deck).
+    When one side has no spare tiles, everything is shoved to the other side. side: only that way (0 = split).
+    `extra` = lifts to put in place of the layout's (e.g. a lift cut short when splitting). Returns the new layout
+    (legal, lift ends trimmed) or None."""
+    if b - a < 1 or not all(free_tile(x, y) for y in range(a, b + 1)):
+        return None
+    lifts = list(st["lifts"] if extra is None else extra)
+    for lx, y0, y1 in lifts:
+        if lx == x and y0 <= b + 1 and y1 >= a - 1:
+            return None                               # (on or right next to a lift of the same column)
+    col = {(x, y) for y in range(a, b + 1)}
+    vents = [v for v in st["vents"] if tuple(v) not in col]
+    for sd in ((0, -1, 1) if rng.random() < 0.5 else (0, 1, -1)) if side is None else (side,):
+        new = _open_col(st, x, a, b, rng, lifts, vents, sd)
+        if new is None:
+            continue
+        s = trim_lifts(dict(pos=new, lifts=lifts + [(x, a, b)], vents=vents))
+        if s and occupancy(s) is not None:
+            return s
+    return None
+
+
+def open_vent_gap(st, r, d, rng):
+    """A 1-tile gap beside room r (d = -1 left, +1 right) with a vent on r's floor row, as top players set
+    side-by-side rooms apart: the rooms beyond r on its rows are shoved one tile further, the vent keeps the floor
+    walkable, and the tiles above it (between the two rooms) are free for armor that touches both."""
+    if VENT_COUNT <= 0 or len(st["vents"]) >= VENT_COUNT:
+        return None
+    x, y = st["pos"][r]
+    w, h = ROOMS[r][2], ROOMS[r][3]
+    gx = x + w if d > 0 else x - 1
+    fy = y + h - 1
+    if not free_tile(gx, fy):
+        return None
+    new = _open_col(st, gx, y, fy, rng, st["lifts"], st["vents"], d)
+    if new is None:
+        return None
+    s = trim_lifts(dict(pos=new, lifts=st["lifts"], vents=list(st["vents"]) + [(gx, fy)]))
+    return s if s and occupancy(s) is not None else None
+
+
+def _floor_rows(pos):
+    """Floor rows of the combat rooms (walking model: of every room), sorted."""
+    return sorted({pos[r][1] + ROOMS[r][3] - 1 for r in range(NR if WALK_NONCOMBAT else NC)})
+
+
+def open_column_cand(st, rng, x=None):
+    """A random open_column: a column (x, or one far from the lifts there are), spanning 2-3 neighbouring floor
+    rows (top ships: a lift serves ~3 floors over ~64% of the hull height)."""
+    rows = _floor_rows(st["pos"])
+    if len(rows) < 2:
+        return None
+    if x is None:
+        xs = sorted({t[0] for t in ALL_TILES})
+        cols = sorted({lx for lx, _, _ in st["lifts"]})
+        if cols and rng.random() < 0.7:               # in the widest stretch between lift columns / hull ends
+            cuts = [xs[0] - 1] + cols + [xs[-1] + 1]
+            i = max(range(len(cuts) - 1), key=lambda k: cuts[k + 1] - cuts[k] + rng.random())
+            lo, hi = cuts[i] + 2, cuts[i + 1] - 2
+            if lo > hi:
+                return None
+            x = rng.randint(lo, hi)
+        else:
+            x = rng.choice(xs)
+    i = rng.randrange(len(rows) - 1)
+    j = min(len(rows) - 1, i + rng.choice((1, 1, 2, 2, 3)))
+    return open_column(st, x, rows[i], rows[j], rng)
+
+
+def split_lift_cand(st, rng, i=None):
+    """Split a tall lift into two shorter ones, as top players run them: keep the lift from one end to a floor row
+    in its middle, and open a new column a few tiles to the side from that floor row to the other end (the two
+    meet on that deck)."""
+    if not st["lifts"]:
+        return None
+    i = rng.randrange(len(st["lifts"])) if i is None else i
+    x, y0, y1 = st["lifts"][i]
+    mids = [y for y in _floor_rows(st["pos"]) if y0 < y < y1]
+    if not mids:
+        return None
+    m = rng.choice(mids)
+    keep_top = rng.random() < 0.5
+    rest = [l for j, l in enumerate(st["lifts"]) if j != i]
+    kept = (x, y0, m) if keep_top else (x, m, y1)
+    a, b = (m, y1) if keep_top else (y0, m)
+    nx = x + rng.choice((-1, 1)) * rng.randint(3, max(3, HULL_WIDTH // 3))
+    return open_column(st, nx, a, b, rng, extra=rest + [kept])
+
+
+def merge_lift_cand(st, rng):
+    """The reverse of split_lift_cand: two lifts that meet on (or near) a deck become one column at the first's
+    x, over both spans; rooms in its way are shoved aside, the second lift's tiles are freed."""
+    if len(st["lifts"]) < 2 or len(st["lifts"]) <= MIN_LIFTS:
+        return None
+    i, j = rng.sample(range(len(st["lifts"])), 2)
+    x, a0, a1 = st["lifts"][i]
+    _, b0, b1 = st["lifts"][j]
+    rest = [l for k, l in enumerate(st["lifts"]) if k not in (i, j)]
+    lo, hi = min(a0, b0), max(a1, b1)
+    s = dict(pos=st["pos"], lifts=rest, vents=st["vents"])
+    return open_column(s, x, lo, hi, rng)
 
 
 def apply_op(st, rng, op, combat_only=False, node=None):
@@ -1908,6 +2082,23 @@ def apply_op(st, rng, op, combat_only=False, node=None):
             ext = stretch_lifts(s, d)
             if ext is not None:
                 s = dict(pos=s["pos"], lifts=list(ext["lifts"]), vents=s["vents"])
+    elif op == 12:                    # open a lift column through a full deck (rooms shoved aside), or move one there
+        base = s
+        if len(s["lifts"]) >= MAX_LIFTS or (len(s["lifts"]) > MIN_LIFTS and rng.random() < 0.3):
+            k = nl if nl is not None else rng.randrange(len(s["lifts"]))
+            base = dict(pos=s["pos"], lifts=[l for j, l in enumerate(s["lifts"]) if j != k], vents=s["vents"])
+        cand = open_column_cand(base, rng)
+        return cand if cand is not None else st
+    elif op == 13:                    # split a tall lift into two shorter columns, or merge two into one
+        if len(s["lifts"]) > max(1, MIN_LIFTS) and (len(s["lifts"]) >= MAX_LIFTS or rng.random() < 0.3):
+            cand = merge_lift_cand(s, rng)
+        else:
+            cand = split_lift_cand(s, rng, nl)
+        return cand if cand is not None else st
+    elif op == 14:                    # set two side-by-side rooms one tile apart, with a vent on the floor between
+        r = nr if nr is not None else rng.choice(pool)
+        cand = open_vent_gap(s, r, rng.choice((-1, 1)), rng)
+        return cand if cand is not None else st
     else:                             # vents: add / move / remove
         if VENT_COUNT <= 0:
             return st
@@ -2755,7 +2946,7 @@ GNN_F = 20                       # features per node
 GNN_D = 48                       # hidden width
 GNN_L = 3                        # message-passing layers
 NN = NR + MAX_LIFTS              # node slots: every room, then every possible lift
-NEEDS_NODE = [True] * 9 + [False, False, False]          # moves 0-8 act on one room/lift; add/remove lift, vent and deck (room optional) do not need one
+NEEDS_NODE = [True] * 9 + [False] * 6          # moves 0-8 act on one room/lift; add/remove lift, vent, deck (room optional), open / split a lift column (lift optional), vent gap (room optional) do not need one
 REWARD_SCALE = 20.0              # a 20-point score change = reward 1.0
 NOOP_REWARD = -0.05              # wasted proposal (no legal change)
 BAD_REWARD = -0.3                # proposal that produced an illegal layout
@@ -2853,9 +3044,9 @@ def masks_for(ntype, combat_only):
     node_valid = np.zeros((NOPS, NN), bool)
     rooms = (ntype == 1) if combat_only else ((ntype == 1) | (ntype == 2))
     for o in range(NOPS):
-        if o in ROOM_OPS:
+        if o in ROOM_OPS or o == 14:
             node_valid[o] = rooms
-        elif o in (6, 7, 8):
+        elif o in (6, 7, 8, 12, 13):
             node_valid[o] = ntype == 3
     op_valid = np.ones(NOPS, bool)
     for o in range(NOPS):
@@ -2866,7 +3057,7 @@ def masks_for(ntype, combat_only):
         keep[list(ROOM_OPS)] = True
         op_valid &= keep
     if VENT_COUNT <= 0:
-        op_valid[10] = False
+        op_valid[10] = op_valid[14] = False
     return op_valid, node_valid
 
 
@@ -3566,7 +3757,8 @@ def room_tweaks(st, r, rng, kinds=("free", "nudge", "swap")):
 
 def lift_tweaks(st, rng):
     """Every small hand edit of the lifts: move a lift 1-2 columns, make it 1-2 tiles longer or shorter at
-    either end, remove it (above MIN_LIFTS), or add one placed straight between two decks (below MAX_LIFTS)."""
+    either end, remove it (above MIN_LIFTS), or add one placed straight between two decks (below MAX_LIFTS); also
+    a new lift column opened through full decks (rooms shoved aside) and a tall lift split into two."""
     out = []
     lifts = st["lifts"]
     for i, (x, y0, y1) in enumerate(lifts):
@@ -3595,6 +3787,47 @@ def lift_tweaks(st, rng):
                 c = _with(st, lifts=list(lifts) + [lf])
                 if c:
                     out.append(c)
+    out += lift_open_cands(st, rng)
+    return out
+
+
+LIFT_OPEN_FLOORS = 3       # lift_open_cands: new lift columns span up to this many floor rows past the first
+
+
+def lift_open_cands(st, rng):
+    """Every new lift column a player could open through full decks (open_column at every hull column, from each
+    floor row up to LIFT_OPEN_FLOORS floor rows further down; below MAX_LIFTS), every split of a tall lift into two
+    (each middle floor row, either half kept, the new half 2 to a third of the hull width to either side) and every
+    merge of two lifts into one column; distinct legal layouts only. Most fail at once (no spare tiles on the deck to
+    shove the rooms into), so this is cheap: ~0.1 s on a top-100 hull."""
+    out, seen = [], set()
+
+    def add(c):
+        if c is not None:
+            k = (tuple(c["pos"]), tuple(c["lifts"]))
+            if k not in seen:
+                seen.add(k)
+                out.append(c)
+    lifts = st["lifts"]
+    rows = _floor_rows(st["pos"])
+    if len(lifts) < MAX_LIFTS:
+        for x in sorted({t[0] for t in ALL_TILES}):
+            for i in range(len(rows) - 1):
+                for j in range(i + 1, min(len(rows), i + 1 + LIFT_OPEN_FLOORS)):
+                    add(open_column(st, x, rows[i], rows[j], rng))
+        for i, (x, y0, y1) in enumerate(lifts):
+            rest = [l for k, l in enumerate(lifts) if k != i]
+            for m in (y for y in rows if y0 < y < y1):
+                for kept, (a, b) in (((x, y0, m), (m, y1)), ((x, m, y1), (y0, m))):
+                    for off in range(2, max(3, HULL_WIDTH // 3) + 1):
+                        for nx in (x - off, x + off):
+                            add(open_column(st, nx, a, b, rng, extra=rest + [kept]))
+    if len(lifts) >= 2 and len(lifts) > MIN_LIFTS:
+        for i, (x, a0, a1) in enumerate(lifts):
+            for j, (_, b0, b1) in enumerate(lifts):
+                if i != j:
+                    rest = [l for k, l in enumerate(lifts) if k not in (i, j)]
+                    add(open_column(dict(st, lifts=rest), x, min(a0, b0), max(a1, b1), rng))
     return out
 
 
@@ -3619,8 +3852,9 @@ def lift_shove_cands(st, rng, reach=4):
     return out
 
 
-def vent_tweaks(st):
-    """Every small hand edit of the vents: remove one, move one to another gap, or add one (up to VENT_COUNT)."""
+def vent_tweaks(st, rng=None):
+    """Every small hand edit of the vents: remove one, move one to another gap, or add one (up to VENT_COUNT); also
+    two side-by-side rooms set one tile apart with a vent between them (open_vent_gap, every room and side)."""
     if VENT_COUNT <= 0:
         return []
     out = []
@@ -3634,6 +3868,8 @@ def vent_tweaks(st):
             out.append(_with(st, vents=vs))
     if len(vents) < VENT_COUNT:
         out += [_with(st, vents=vents + [sp]) for sp in spots]
+        rng = rng or random.Random(0)
+        out += [open_vent_gap(st, r, d, rng) for r in range(NR) for d in (-1, 1)]
     return [c for c in out if c]
 
 
@@ -3665,7 +3901,7 @@ def tweak_polish(st, res, rng, deadline=None, passes=10, kinds=TWEAK_KINDS):
             elif kind == "lifts":
                 cands = lift_tweaks(cur, rng)
             else:
-                cands = vent_tweaks(cur)
+                cands = vent_tweaks(cur, rng)
             top = None
             for cand in cands:
                 if deadline and time.time() > deadline:

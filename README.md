@@ -209,7 +209,8 @@ every clean-up pass until none gains, then kick and repolish); both show their r
 *Find better edits* asks the engine for the best single hand edits of the layout shown
 (`web_driver.suggest_edits`, in its own Web Worker so the page never freezes): every edit the clean-up's small-edit
 pass tries (`room_tweaks`: move a room to a free spot, nudge it 1-3 tiles and shove what is in the way, swap it with
-another room; `lift_tweaks`: move, stretch, shorten, add or remove a lift; `vent_tweaks`: move, add or remove a vent),
+another room; `lift_tweaks`: move, stretch, shorten, add or remove a lift, open a new lift column through full decks,
+split a tall lift or merge two; `vent_tweaks`: move, add or remove a vent, set two rooms apart with a vent between them),
 each scored in full, never one that cuts off more combat rooms. It stops after 5 seconds and lists the best five, one
 per room, best first, with the score gain and a short description ("Swap Shield Generator with Small Reactor #2",
 "Move Bridge 2 right (shoves Car Garage 3 left)", "Remove the lift at x=6"). Cheap edits (moves, nudges, lifts,
@@ -413,7 +414,9 @@ optimizer learned:
   nudge it 1-3 tiles and shove what is in the way, swap it with a room of another size (floor rows lined up), or
   swap it with a room of the same size but another type (`TWEAK_SAME_SWAP`);
   move a lift 1-2 columns, make it longer or shorter at either end, remove or add one; stretch a lift 1-4 tiles or
-  move it a column through rooms, shoving them aside; remove, move or add a vent.
+  move it a column through rooms, shoving them aside; open a new lift column through full decks, split a tall lift
+  in two or merge two (see *Lift columns and vent gaps in a full hull* below); remove, move or add a vent, or set two
+  side-by-side rooms one tile apart with a vent between them.
   This repeats until a whole pass finds nothing.
   On 4 benchmark layouts the old engine had already cleaned up, this still found +19 to +308 points (about 20-30 s
   each). It always gets at least 60% of the clean-up time (`TOUCH_TAIL_SHARE`, was 40%).
@@ -431,6 +434,39 @@ optimizer learned:
   further edit kinds found nothing (0 of 4 layouts): a room moved 4-10 tiles onto taken space with the others
   shoved aside, 3-way rotations of same-size rooms, swaps of different-size rooms lined up at the top or centred
   (one +6). What short runs miss is clean-up time, not a kind of edit.
+* **Lift columns and vent gaps in a full hull** (search moves 12-14 `lift_open`, `lift_split`, `vent_gap`; clean-up
+  edits in `lift_tweaks` / `vent_tweaks`): the search could remove a lift but not add one back once every deck was
+  full, because a new lift needs a free column through every deck it serves. `open_column` makes one the way a
+  player does: the rooms the column runs through are shoved aside, each to the side its larger part is on, and the
+  rooms beyond them on their rows move along as far as they are in the way (`_push_chain`, into the deck's spare
+  tiles); when one side has no spare tiles everything goes the other way. `lift_open` opens a column over 2-4 floor
+  rows (or moves a lift there at the lift limit), `lift_split` cuts a tall lift at a floor row in its middle and
+  opens the other half a few columns to the side (the two meet on that deck), or merges two lifts into one column.
+  `open_vent_gap` (`vent_gap`) sets two side-by-side rooms one tile apart with a vent on their floor row, as top
+  players do (27% of their vents link two rooms on their floor row): the floor stays walkable and the tiles above the
+  vent take armor that touches both rooms. The clean-up tries every such edit: every column and span of 1-3 decks,
+  every split and merge (`lift_open_cands`, ~0.1 s, most fail at once for lack of spare tiles: about 1% of
+  column/span pairs open on the engine's layouts) and every room and side for a vent gap.
+  `tools/test_engine_moves.py` checks that all of them keep layouts legal.
+  Measured: on 32 layouts the old clean-up had already finished (no lift or vent edit left to gain), the new edits
+  still gain on 7 (+3 to +39 points). Timed benchmark (16 ships x 40 s, seeds 1-4, 64 runs per config, the limit in
+  CPU seconds of each process): `top` mean score -95 -> -172 (better on 28, worse on 36; by seed -8, -59, +56,
+  -296), `top+templates` -172 -> -80 (better on 28, worse on 33; +180, -221, +67, +342); armor value 185.1 -> 187.6
+  and 186.0 -> 187.4; runs with a combat room cut off 3 -> 2 and 4 -> 2. Single runs move by hundreds of points
+  either way, so the score change is within the noise. Clean-up alone (the 64 final layouts of the old engine,
+  8 CPU seconds more clean-up with each engine): +0.8 on average (better on 20, worse on 12). Toward the players
+  (means, `top`; players in brackets): vents 1.1 -> 1.6 (4.6; median 0 -> 1), armor in belts 55% -> 57% (75%),
+  armor touching 2+ rooms 76% -> 77% (86%), lift columns 1.41 -> 1.48 (2.1).
+  Fixed-work benchmark (8 ships, 6 restarts, seeds 1-3): mean 337.0 -> 335.9 (better on 12, worse on 12), armor value
+  192.8 -> 193.6, vents 1.7 -> 2.2, cut-off pairs 304 -> 45 (one run each).
+  *Why the engine still runs one tall lift*: it is the score, not the search any more. On the 30 converged layouts
+  where a new column can be opened, the best one scores 181 points worse on average (better on 3): it does not
+  shorten crew trips (the average combat-room trip gets 0.1 tiles longer, the average detour 1 tile: walking a deck
+  costs 1 per tile, a lift step 3, one central lift already serves every deck, and the shoved rooms break floors),
+  while the shoved rooms cost armor (-65: rooms out of their armor range or left without armor, less armor value,
+  armor touching no combat room), lift placement (-54: the new lift's ends seldom have a combat floor beside them),
+  detours (-22), spare tiles split into short runs (-22) and the lift itself (-18). What top players get from a
+  second lift (a way round when one is blocked, crew starting near both ends) is not in the walking model.
 * **Repeat the clean-up** (`search.touch_passes`, default 3): the whole clean-up runs again on each cleaned candidate
   (the best first, then the two runners-up, which can overtake it) until a pass gains almost nothing (at most 3 more
   passes each, within the clean-up time). Repeating it on the runners-up too raised the benchmark mean from -207 to
@@ -599,9 +635,16 @@ optimizer learned:
   traffic (`W_LIFT_BALANCE` 50 -> 0; in the game crew do not queue for a lift, and players' second lifts carry a
   quarter of the trips or less) or travel weighted 2.5 instead of 0.75, the engine still ends with one lift column
   (mean 1.3-1.4 columns each). The starts have two lifts in two of three cases; the search removes one (that frees a
-  column and saves the lift cost) but cannot add one back in a full hull without moving many rooms at once.
+  column and saves the lift cost) but could not add one back in a full hull without moving many rooms at once. The
+  search and clean-up can now open a column through full decks (*Lift columns and vent gaps in a full hull* above);
+  the engine still ends with 1.5 columns, because in the walking model a second column does not shorten trips and
+  the rooms it shoves aside cost armor (see there).
   *Vents*: a vent only scores by shortening crew paths, and with the low travel weight a vent tile rarely earns its
-  place; the hull-edge vents players use have no effect in the walking model, so nothing was changed for them.
+  place. In the engine's packed decks side-by-side rooms touch, so their floors already join and a vent between them
+  adds nothing; the vent-gap move (rooms set one tile apart, vent on the floor, armor above it) gains where a deck has
+  a spare tile and the armor tile above the vent replaces a hull-edge one (4 of 17 converged layouts, mean vents 1.1
+  -> 1.6 per ship). The hull-edge vents players use (31% of theirs) have no effect in the walking model (a vent
+  links only the rooms or lift on its left and right), so nothing was changed for them.
 
 ## Builds (Top 100 page)
 
@@ -653,6 +696,8 @@ than the baseline`, or `RESULT: REGRESSION` and exit status 1 when the mean scor
   A pure speed-up must give exactly the same numbers.
 - `--jobs 4` runs that many ships at once (one process each, same results as one at a time).
 - `--only 8,14` runs only those ranks (for looking into one ship).
+- `python3 tools/test_engine_moves.py` (a few seconds) checks that the moves that reshape a full hull (open a lift
+  column, split or merge lifts, vent gaps) and every other search move keep real top-100 layouts legal.
 - Unused open tiles and the longest empty run are reported per ship and compared too. Top-100 ships fill their hull,
   so the standard benchmark leaves only ~2.6 unused tiles per run; to measure layouts with spare space, set
   `BENCH_DROP=6` (drop every 6th non-priority room) and `BENCH_BONUS=1` (bonus fillers on, as on the page).
