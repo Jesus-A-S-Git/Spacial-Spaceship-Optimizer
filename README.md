@@ -9,8 +9,14 @@ A static website that runs the Python ship layout optimizer in your browser usin
 ship-optimizer-site/
 ├── index.html                   optimizer page
 ├── analyze.html                 Top 100 analysis page
+├── battle.html                  Ship vs ship page
+├── editor.html                  Layout editor (hand edits with the engine's live score)
 ├── css/
-│   └── style.css                styling
+│   ├── theme.css                shared design system (all pages)
+│   ├── style.css                styling
+│   ├── analyze.css              Top 100 page
+│   ├── battle.css               Ship vs ship page
+│   └── editor.css               Layout editor page
 ├── js/
 │   ├── app.js                   settings forms, start/stop, SVG layout drawing, downloads
 │   ├── hulls.js                 "Find a ship hull" box (browser version of tools/grab_hull.py)
@@ -22,6 +28,9 @@ ship-optimizer-site/
 │   ├── analyze.js               Top 100 page charts and layout gallery
 │   ├── analyzeguides.js         Top 100 page: Room guide, Hull guide and Trends tabs (line charts)
 │   ├── shipmeasures.js          per-layout measures of one ship (Top 100 page, Compare your ship)
+│   ├── battle.js                Ship vs ship page and its mock battle model
+│   ├── editorcore.js            Layout editor logic: rooms in engine order, edits, legality checks, undo / redo, setup signatures
+│   ├── editor.js                Layout editor page: drawing, mouse / touch / keyboard, live score, suggestions, save / send
 │   └── worker.js                Web Worker: loads Pyodide and runs the optimizer off the main thread
 ├── python/
 │   ├── ship_layout_finder.py    YOUR optimizer, unmodified
@@ -50,7 +59,8 @@ ship-optimizer-site/
 │   ├── test_shipmeasures.js     checks js/shipmeasures.js against the Python measures on every top layout
 │   ├── test_recommend.js        checks the room recommender
 │   ├── test_history_guides.py   checks the Trends, Room guide and Hull guide data against the main analysis
-│   └── test_battle.js           checks the Ship vs ship mock model
+│   ├── test_battle.js           checks the Ship vs ship mock model
+│   └── test_editor.js           checks the Layout editor logic (moves, swaps, lifts, vents, undo / redo, legality vs the engine, score terms)
 ├── .github/workflows/refresh-ships.yml   rebuilds all data every two weeks (ships, rooms, top 100)
 ├── .nojekyll                    tells GitHub Pages to serve files as-is
 └── README.md
@@ -96,6 +106,63 @@ gates, hull edge, neighbours, armor and lifts), **Room guide** (a card per room 
 card per hull flown, with its typical layout), **Trends** (the top 100 over time) and **Optimizer check** (benchmark). Each tab starts with one line on
 what it shows; long tabs have quick links to their sections. Links can point at a tab (`analyze.html#builds`) or a
 section (`analyze.html#secGates`).
+
+**Layout editor page** (`editor.html`, in the top menu of every page): small hand tweaks to a finished layout with
+the engine's score after every edit. See [Layout editor](#layout-editor).
+
+## Layout editor
+
+`editor.html` opens a layout from one of three places (*Open a layout*):
+
+* **Optimizer**: the search results and own tabs (Imported, Edited, ...) the optimizer page saved in this browser
+  (`shipOptimizerResults.v1`, `shipOptimizerMine.v1`, read only). A layout of the optimizer's current hull and room
+  list opens with that list (armor sweet spots included); an older one with the hull drawn in it and its own rooms.
+* **Top 100**: any top-100 ship (search by rank, player or hull) on its hull from `data/ships.json` (Extended hulls
+  with their added tiles as resource space when the layout keeps to that), with its own rooms and armor count.
+  `editor.html?rank=5` opens rank 5 directly.
+* **Paste**: the *Copy coordinates* text or a layout JSON (`LayoutIO.parse`), matched to the optimizer's room list or,
+  when it does not match, a room list made from the layout (`LayoutIO.roomListFrom`). The hull is the one typed, else
+  the optimizer's if every tile fits on it, else the ship hull it fills best. This editor's own *Download JSON* opens
+  with its hull and room list as they were.
+
+Editing (mouse, touch and keyboard): drag a room, lift or vent (snaps to whole tiles); Shift+click (or *Multi-select*)
+and a box drag on an empty spot select several, which move together; *Swap* (S) swaps two rooms the way the engine
+does (each takes the other's floor row, left edges lined up); a selected lift has end bars to drag longer or shorter
+(or Shift/Alt+arrows, or the *Lift* buttons); *Draw lift* drags a new lift down a free column, *+ Lift* / *+ Vent* (L / E)
+add one on the nearest free spot, *Vents* adds and removes vents by tapping, Delete removes the selected lifts and
+vents (rooms stay: the room list is fixed). On the layout, `]` / `[` select the next / previous piece and the arrows move
+it; Ctrl+Z / Ctrl+Y (or Ctrl+Shift+Z) undo and redo without limit (the last 150 steps are kept with the document in this
+browser, `shipEditorSession.v1`, so a reload goes on where you were). *History* lists every step with its score change;
+picking one goes back to it. Zoom with - / Fit / + (or Ctrl+wheel); on a phone the zoomed layout scrolls with one finger
+on an empty spot while a finger on a piece drags it.
+
+Legality is checked at once in the page (`EditorCore.problems`, a port of `web_driver.layout_problems` with the same
+wording: rooms off the grid or sticking out of the hull, other rooms on resource space, resource rooms off it when not
+allowed, overlaps, one-tile lifts, lifts leaving the hull or running through rooms, vents on rooms, lifts or each other,
+touching vents, more vents than allowed). Problem pieces get a red outline and a list with *select* links. A legal layout
+is scored a moment after each edit by the engine in a Web Worker (js/worker.js message **`terms`** ->
+`web_driver.score_breakdown`, added for the editor: `score_layout` plus the score split into its terms, which always
+add up to it; anything not listed is "Other"), with the optimizer page's scoring settings from this browser (weights,
+sweet spots, bonus rooms, learning from the top 100) and the document's armor count. The panel shows the score, its
+change since the step before and per term, and a few numbers; results are kept per layout, so undo and redo show their
+score at once. **Armor and bonus rooms are always placed by the engine**: drawn as it placed them for the layout shown,
+faded while a new score is on its way. *Suggest next edit* asks the engine for the best single hand edits
+(js/worker.js `edits`, 5 s, *Look longer* 20 s); pointing at one outlines it, *Apply* makes it a step and looks for the
+next one. Suggestions for an earlier layout are greyed out.
+
+Saving: *Copy coordinates* (the optimizer's Copy coordinates text, with the engine's armor), *Download JSON* (the engine's
+layout JSON, which the optimizer's Import reads, plus the hull and room list for this editor), *Download picture* (PNG
+for sharing), *Copy share link* (the document packed into the link's `#l=`: deflated, the hull by ship id when it is a
+plain ship hull; about 1.5 KB for a top-100 ship) and **Send to optimizer**: the scored layout becomes an own tab
+**Editor** on the optimizer page (`shipOptimizerMine.v1`, in its format, checked with `LayoutIO.layoutProblem`; the
+optimizer keeps the last four own tabs). When the optimizer's hull, room list or armor count are not the layout's,
+the ticked box sets them to the layout's (the old ones are kept and *Put the optimizer's previous hull and room list
+back* restores them); the tab then carries the optimizer's score signature, so it shows there with the same score.
+
+`node tools/test_editor.js` checks the editor's logic: its defaults and `setupSig` against `js/app.js`, top-100
+layouts read in the engine's room order, moves, swaps, lifts and vents, undo / redo, every legality check, the instant
+check against `layout_problems` on random edits (python3), that the score terms add up to the score, share links and
+that the copied text reads back (`--quick` skips the python part).
 
 ## Import a layout
 

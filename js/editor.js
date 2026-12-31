@@ -1,0 +1,1159 @@
+"use strict";
+// Layout editor page (editor.html). The pure part (rooms, edits, legality, undo / redo) is js/editorcore.js; this
+// file draws the layout, handles mouse / touch / keyboard, talks to the engine (js/worker.js "terms" = score with
+// its terms, "edits" = suggested edits) and saves. The optimizer page's storage is read, and written only by
+// "Send to optimizer" (an own tab, and with the box ticked its hull, room list and armor count).
+const $ = (id) => document.getElementById(id);
+const E = EditorCore;
+const OPT_SETTINGS = "shipOptimizerSettings.v1", OPT_RESULTS = "shipOptimizerResults.v1", OPT_MINE = "shipOptimizerMine.v1";
+const OPT_MINE_MAX = 4;                       // the optimizer keeps four own tabs (MINE_MAX in js/app.js)
+const SESSION_KEY = "shipEditorSession.v1", BACKUP_KEY = "shipEditorOptimizerBackup.v1";
+const TILE = 26, SCORE_DELAY = 300, SUGGEST_SECONDS = 5, SUGGEST_LONG = 20, HISTORY_KEEP = 150;
+const SVGNS = "http://www.w3.org/2000/svg";
+
+function el(tag, attrs, ...kids) {
+  const n = document.createElement(tag);
+  Object.entries(attrs || {}).forEach(([k, v]) => {
+    if (v == null || v === false) return;
+    if (k === "text") n.textContent = v; else if (k === "class") n.className = v; else n.setAttribute(k, v === true ? "" : v);
+  });
+  kids.forEach((k) => n.append(k));
+  return n;
+}
+const esc = (t) => String(t).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
+const fmt = (v) => (Math.abs(v) < 0.05 ? "0" : v.toFixed(1));
+const signed = (v) => (Math.abs(v) < 0.05 ? "±0" : (v > 0 ? "+" : "") + v.toFixed(1));
+const readJson = (k) => { try { return JSON.parse(localStorage.getItem(k) || "null"); } catch (e) { return null; } };
+const writeJson = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); return true; } catch (e) { return false; } };
+function inkOn(hex) {
+  const m = /^#([0-9a-f]{6})$/i.exec(String(hex).trim());
+  if (!m) return "#fff";
+  const lin = [0, 2, 4].map((i) => { const c = parseInt(m[1].slice(i, i + 2), 16) / 255; return c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4; });
+  const L = 0.2126 * lin[0] + 0.7152 * lin[1] + 0.0722 * lin[2];
+  return (L + 0.05) / 0.05 > 1.05 / (L + 0.05) ? "#0c111b" : "#fff";
+}
+
+// ---------------------------------------------------------------- state
+let doc = null;            // {hull, rows, state, armor, name, shipId}
+let hist = null;           // EditorCore.History
+let rs = [];               // rooms of doc (engine order)
+let sel = [];              // selected pieces [{type: "room" | "lift" | "vent", i}]
+let tool = "select", multi = false, zoom = 0;   // zoom 0 = fit to the width
+let base = E.baseSettings(readJson(OPT_SETTINGS));
+const cache = new Map();   // stateKey|armor -> {layout, terms, problems} from the engine (null layout = not legal)
+let shownProblems = [];
+
+const key = (state, armor) => E.stateKey(state) + "|" + armor;
+const curKey = () => key(doc.state, doc.armor);
+const scoredNow = () => { const c = doc && cache.get(curKey()); return c && c.layout ? c : null; };
+const scoreOf = (c) => (c && c.layout ? c.layout.final_score ?? c.layout.score : null);
+// the last scored layout (for the faded armor while the new score is on its way)
+let lastScored = null;
+
+// ---------------------------------------------------------------- the engine (one worker; js/worker.js)
+const Engine = (() => {
+  let w = null, seq = 0, ready = false, failed = null;
+  const waiting = new Map();
+  class Cancelled extends Error {}
+  function start() {
+    ready = false; failed = null;
+    try { w = new Worker("js/worker.js"); } catch (e) { failed = "This browser cannot run the engine here (Web Workers blocked)."; engineStatus(); return; }
+    const me = w;
+    w.onmessage = (e) => {
+      if (me !== w) return;
+      const m = e.data;
+      if (m.type === "status") { if (!ready) engineStatus(m.msg); return; }
+      if (m.type === "ready") { ready = true; engineStatus(); return; }
+      if (m.id == null) { if (m.type === "error") { failed = friendly(m.message); rejectAll(new Error(failed)); engineStatus(); } return; }
+      const p = waiting.get(m.id);
+      if (!p) return;
+      waiting.delete(m.id);
+      if (m.type === "tool_error" || m.type === "error") p.reject(new Error(friendly(m.message))); else p.resolve(m);
+    };
+    w.onerror = (e) => {
+      if (e.preventDefault) e.preventDefault();
+      if (me !== w) return;
+      failed = "Could not load the Python engine (it is downloaded from a CDN). Check your connection and reload the page.";
+      rejectAll(new Error(failed)); engineStatus();
+    };
+  }
+  function rejectAll(err) { waiting.forEach((p) => p.reject(err)); waiting.clear(); }
+  function friendly(msg) {
+    msg = String(msg || "");
+    if (/Configuration problem|ValueError/.test(msg)) msg = msg.replace(/^.*?(ValueError|Configuration problem):?\s*/s, "");
+    return msg.split("\n").filter(Boolean).slice(-1)[0] || "The engine stopped with an error.";
+  }
+  function call(type, cfg) {
+    if (!w) start();
+    const id = ++seq;
+    return new Promise((resolve, reject) => { waiting.set(id, { resolve, reject, type }); w.postMessage({ type, id, cfg }); });
+  }
+  function reset(why) {
+    if (w) w.terminate();
+    w = null;
+    rejectAll(new Cancelled(why || "Cancelled."));
+    start();
+  }
+  const busy = (type) => [...waiting.values()].some((p) => !type || p.type === type);
+  return { start, call, reset, busy, Cancelled, get ready() { return ready; }, get failed() { return failed; } };
+})();
+function engineStatus(msg) {
+  const n = $("engineMsg");
+  if (Engine.failed) { n.textContent = Engine.failed; n.className = "note warn"; return; }
+  n.className = "muted";
+  if (!Engine.ready) { n.textContent = (msg || "Loading the engine") + (msg ? "" : " (about 10 s the first time)..."); return; }
+  n.textContent = !doc ? "Engine ready. Open a layout." : scoring ? "Scoring..." : "";
+  refreshScore();
+}
+const cfgFor = (d) => E.engineConfig(d, base, Top100.analysis);
+
+// Scoring: the shown layout is scored a moment after the last edit (one call at a time; the newest layout wins)
+let scoreTimer = null, scoring = false;
+function scheduleScore() {
+  clearTimeout(scoreTimer);
+  if (!doc) return;
+  if (cache.has(curKey())) { refreshScore(); return; }
+  scoreTimer = setTimeout(runScore, SCORE_DELAY);
+  refreshScore();
+}
+async function runScore() {
+  if (!doc || scoring) return;
+  const k = curKey();
+  if (cache.has(k)) { refreshScore(); return; }
+  if (E.blocking(shownProblems).length) { refreshScore(); return; }   // not legal: the engine would only say so too
+  const d = doc, st = E.cloneState(doc.state), armor = doc.armor;
+  scoring = true;
+  refreshScore();
+  try {
+    const r = await Engine.call("terms", Object.assign(cfgFor(d), { layout: st }));
+    cache.set(key(st, armor), { layout: r.layout, terms: r.terms, problems: r.problems || [] });
+    if (r.layout) lastScored = r.layout;
+    trimCache();
+  } catch (e) {
+    if (!(e instanceof Engine.Cancelled)) cache.set(key(st, armor), { layout: null, terms: null, problems: [], error: String(e.message || e) });
+  } finally { scoring = false; }
+  if (doc !== d) return;
+  if (curKey() !== k) { scheduleScore(); }
+  render(); refreshScore(); renderHistory();
+}
+function trimCache() { while (cache.size > 300) cache.delete(cache.keys().next().value); }
+
+// ---------------------------------------------------------------- opening a document
+function openDoc(d, label, opts) {
+  opts = opts || {};
+  doc = Object.assign({ name: label || "Layout" }, d);
+  rs = E.rooms(doc);
+  hist = opts.history || new E.History(doc.state, "Opened " + (label || "layout"), HISTORY_KEEP);
+  doc.state = E.cloneState(hist.state);
+  sel = [];
+  lastScored = null;
+  clearSuggest();
+  $("armorCount").value = doc.armor;
+  $("emptyMsg").hidden = true;
+  $("docTitle").textContent = doc.name;
+  updateSetupNote();
+  changed(false);
+  if (!opts.quiet) say(`Opened ${doc.name}: ${rs.length} rooms, ${doc.state.lifts.length} lifts, ${doc.state.vents.length} vents.`);
+  if (opts.note) say(opts.note);
+}
+// after every change of doc.state (from an edit, undo / redo or opening)
+function changed(save) {
+  shownProblems = E.problems(doc, E.problemOpts(base));
+  render();
+  renderProblems();
+  updateButtons();
+  renderHistory();
+  scheduleScore();
+  markSuggestStale();
+  if (save !== false) saveSession();
+}
+// one edit: a new state with a label for the history
+function commit(state, label) {
+  if (!state || !doc) return false;
+  if (!hist.push(state, label)) return false;
+  doc.state = E.cloneState(hist.state);
+  sel = sel.filter((p) => valid(p));
+  changed();
+  say(label + ".");
+  return true;
+}
+const valid = (p) => (p.type === "room" ? !!doc.state.pos[p.i] : p.type === "lift" ? !!doc.state.lifts[p.i] : !!doc.state.vents[p.i]);
+function undo() { if (!hist || !hist.canUndo) return; const lab = hist.items[hist.at].label; doc.state = E.cloneState(hist.undo()); sel = sel.filter(valid); changed(); say("Undone: " + lab + "."); }
+function redo() { if (!hist || !hist.canRedo) return; doc.state = E.cloneState(hist.redo()); sel = sel.filter(valid); changed(); say("Redone: " + hist.items[hist.at].label + "."); }
+
+// session: the open document and its history survive a reload
+let saveTimer = null;
+function saveSession() {
+  clearTimeout(saveTimer);
+  saveTimer = setTimeout(() => {
+    if (!doc) return;
+    const h = hist.toJSON();
+    if (h.items.length > HISTORY_KEEP) { const cut = h.items.length - HISTORY_KEEP; h.items = h.items.slice(cut); h.at = Math.max(0, h.at - cut); }
+    const d = Object.assign({}, doc);
+    if (!writeJson(SESSION_KEY, { doc: d, history: h })) writeJson(SESSION_KEY, { doc: d, history: { items: [{ state: doc.state, label: "Opened" }], at: 0 } });
+  }, 250);
+}
+function restoreSession() {
+  const s = readJson(SESSION_KEY);
+  if (!s || !s.doc || !Array.isArray(s.doc.hull) || !Array.isArray(s.doc.rows)) return false;
+  const h = E.History.from(s.history, HISTORY_KEEP);
+  if (!h) return false;
+  const d = s.doc;
+  if (E.rooms(d).length !== h.state.pos.length) return false;
+  openDoc(d, d.name, { history: h, quiet: true });
+  say(`Back to ${d.name} (your edits are kept in this browser).`);
+  return true;
+}
+
+// ---------------------------------------------------------------- drawing
+let liveState = null;      // the state shown while dragging (null = doc.state)
+function render() {
+  const svg = $("canvas");
+  if (!doc) { svg.innerHTML = ""; return; }
+  const st = liveState || doc.state, W = doc.hull[0].length, H = doc.hull.length, T = TILE;
+  svg.setAttribute("viewBox", `0 0 ${W * T} ${H * T}`);
+  applyZoom();
+  const p = [];
+  p.push(`<rect width="${W * T}" height="${H * T}" fill="#060912"/>`);
+  if (svg.dataset.hull !== doc.hull.join("/")) hullLayer = hullSvg(doc.hull);
+  svg.dataset.hull = doc.hull.join("/");
+  p.push(hullLayer);
+  // armor and bonus rooms: the engine's, for this very layout; else faded from the last score (on free tiles only)
+  const now = scoredNow(), lay = now ? now.layout : lastScored;
+  if (lay && lay.width === W && lay.height === H) {
+    const occ = E.occupancy(Object.assign({}, doc, { state: st }), rs);
+    const free = (x, y) => now || (!occ.tiles.has(x + "," + y) && !occ.lifts.has(x + "," + y) && !occ.vents.has(x + "," + y));
+    p.push(`<g class="engine${now ? "" : " stale"}" pointer-events="none">`);
+    lay.bonus.forEach((b) => { if (now) p.push(`<rect x="${b.x * T + 1}" y="${b.y * T + 1}" width="${b.w * T - 2}" height="${b.h * T - 2}" fill="${b.w === 2 && b.h === 2 ? "#7cc576" : "#3f9b57"}" fill-opacity=".55"><title>${esc(b.name)} (placed by the engine)</title></rect>`); });
+    lay.armor.forEach(([x, y]) => { if (free(x, y)) p.push(`<rect x="${x * T + 2}" y="${y * T + 2}" width="${T - 4}" height="${T - 4}" fill="#e6b93c" stroke="#8a6a14" stroke-width="2"/>`); });
+    p.push("</g>");
+  }
+  const bad = new Set();
+  const probs = liveState ? E.problems(Object.assign({}, doc, { state: st }), E.problemOpts(base)) : shownProblems;
+  E.blocking(probs).forEach((q) => { q.rooms.forEach((i) => bad.add("room" + i)); q.lifts.forEach((i) => bad.add("lift" + i)); q.vents.forEach((i) => bad.add("vent" + i)); });
+  const isSel = (t, i) => sel.some((s) => s.type === t && s.i === i);
+  p.push('<g class="rooms">');
+  st.pos.forEach(([x, y], i) => {
+    const r = rs[i], fill = r.color, rx = x * T + 1, ry = y * T + 1, w = r.w * T - 2, h = r.h * T - 2;
+    const cls = "pc room" + (isSel("room", i) ? " sel" : "") + (bad.has("room" + i) ? " bad" : "");
+    p.push(`<g class="${cls}" data-t="room" data-i="${i}"><title>${esc(r.name)} [${esc(r.catLabel)}] (${r.w}x${r.h}) at ${x}, ${y}</title>` +
+      `<rect x="${rx}" y="${ry}" width="${w}" height="${h}" fill="${fill}"/>` +
+      `<rect x="${rx}" y="${ry}" width="${w}" height="3" fill="#fff" fill-opacity=".28"/><rect x="${rx}" y="${ry + h - 3}" width="${w}" height="3" fill="#000" fill-opacity=".35"/>` +
+      `<text x="${(x + r.w / 2) * T}" y="${(y + r.h / 2) * T + 5}" text-anchor="middle" fill="${inkOn(fill)}" font-size="13" font-weight="600">${esc(E.roomShort(r))}</text>` +
+      `<rect class="ol" x="${rx + 1}" y="${ry + 1}" width="${w - 2}" height="${h - 2}" fill="none"/></g>`);
+  });
+  p.push("</g><g class=\"lifts\">");
+  st.lifts.forEach(([x, y0, y1], i) => {
+    const cls = "pc lift" + (isSel("lift", i) ? " sel" : "") + (bad.has("lift" + i) ? " bad" : "");
+    p.push(`<g class="${cls}" data-t="lift" data-i="${i}"><title>Lift x=${x}, y ${y0}-${y1}</title>` +
+      `<rect x="${x * T + 3}" y="${y0 * T}" width="${T - 6}" height="${(y1 - y0 + 1) * T}" fill="#38c6d9"/>` +
+      `<rect class="ol" x="${x * T + 2}" y="${y0 * T + 1}" width="${T - 4}" height="${(y1 - y0 + 1) * T - 2}" fill="none"/>` +
+      (isSel("lift", i) && sel.length === 1 ? `<rect class="handle" data-end="top" x="${x * T + 4}" y="${y0 * T - 5}" width="${T - 8}" height="10"/><rect class="handle" data-end="bottom" x="${x * T + 4}" y="${(y1 + 1) * T - 5}" width="${T - 8}" height="10"/>` : "") + "</g>");
+  });
+  p.push("</g><g class=\"vents\">");
+  st.vents.forEach(([x, y], i) => {
+    const cls = "pc vent" + (isSel("vent", i) ? " sel" : "") + (bad.has("vent" + i) ? " bad" : "");
+    p.push(`<g class="${cls}" data-t="vent" data-i="${i}"><title>Vent ${x}, ${y}</title><rect x="${x * T + 4}" y="${y * T + 4}" width="${T - 8}" height="${T - 8}" fill="#f5f5f5"/>` +
+      `<rect class="ol" x="${x * T + 2}" y="${y * T + 2}" width="${T - 4}" height="${T - 4}" fill="none"/></g>`);
+  });
+  p.push("</g>");
+  if (ghost) p.push(ghost);
+  p.push('<g id="hl" pointer-events="none"></g>');
+  svg.innerHTML = p.join("");
+  if (hlMarks) highlight(hlMarks);
+}
+let hullLayer = "", ghost = "";
+function hullSvg(hull) {
+  const T = TILE, p = ['<g class="hull" pointer-events="none">'];
+  hull.forEach((row, y) => [...row].forEach((c, x) => {
+    if (c === ".") return;
+    p.push(`<rect x="${x * T}" y="${y * T}" width="${T}" height="${T}" fill="${c === "r" ? "#3a6db5" : "#2a3560"}" stroke="#10172b" stroke-width="1"/>`);
+  }));
+  p.push("</g>");
+  return p.join("");
+}
+function applyZoom() {
+  const svg = $("canvas"), wrap = $("canvasWrap");
+  if (!doc) return;
+  const W = doc.hull[0].length * TILE, H = doc.hull.length * TILE;
+  wrap.classList.toggle("fit", !zoom);
+  if (!zoom) { svg.removeAttribute("width"); svg.removeAttribute("height"); svg.style.width = ""; }
+  else { svg.setAttribute("width", Math.round(W * zoom)); svg.setAttribute("height", Math.round(H * zoom)); svg.style.width = Math.round(W * zoom) + "px"; }
+  $("zoomFit").setAttribute("aria-pressed", String(!zoom));
+}
+function setZoom(z) {
+  if (!doc) return;
+  const wrap = $("canvasWrap"), W = doc.hull[0].length * TILE;
+  const fitZ = Math.max(0.2, (wrap.clientWidth - 4) / W);
+  const cur = zoom || fitZ;
+  if (z === "in") z = cur * 1.25; else if (z === "out") z = cur / 1.25;
+  zoom = z === 0 ? 0 : Math.max(Math.min(fitZ, 0.4), Math.min(4, z));
+  if (zoom && Math.abs(zoom - fitZ) < 0.02) zoom = 0;
+  applyZoom();
+}
+// outline what a suggested edit moves (js/app.js highlight): dashed gold where it is, blue where it goes
+let hlMarks = null;
+function highlight(marks) {
+  hlMarks = marks;
+  const g = $("canvas").querySelector("#hl");
+  if (!g) return;
+  g.innerHTML = "";
+  if (!marks || !marks.length) return;
+  const T = TILE, p = [`<rect width="${doc.hull[0].length * T}" height="${doc.hull.length * T}" fill="#000" fill-opacity=".45"/>`];
+  marks.forEach((m) => {
+    const to = m.what === "to";
+    p.push(`<rect x="${m.x * T + 2}" y="${m.y * T + 2}" width="${m.w * T - 4}" height="${m.h * T - 4}" fill="${to ? "#5cc8ff" : "#ffd65c"}" fill-opacity="${to ? ".35" : ".12"}" stroke="${to ? "#5cc8ff" : "#ffd65c"}" stroke-width="4"${to ? "" : ' stroke-dasharray="7 5"'}/>`);
+  });
+  g.innerHTML = p.join("");
+}
+
+// ---------------------------------------------------------------- the panels
+function pieceName(p) {
+  if (p.type === "room") { const r = rs[p.i], [x, y] = doc.state.pos[p.i]; return `${r.name} (${r.w}x${r.h}) at ${x}, ${y}`; }
+  if (p.type === "lift") { const [x, y0, y1] = doc.state.lifts[p.i]; return `Lift at x=${x}, y ${y0}-${y1}`; }
+  const [x, y] = doc.state.vents[p.i]; return `Vent at ${x}, ${y}`;
+}
+function updateSelInfo() {
+  const n = $("selInfo");
+  if (!doc) { n.textContent = ""; return; }
+  n.textContent = !sel.length ? "Nothing selected. Click or tap a room, lift or vent (or press ] on the layout)." :
+    sel.length === 1 ? "Selected: " + pieceName(sel[0]) + "." : `Selected: ${sel.length} pieces (${sel.slice(0, 3).map(pieceName).join("; ")}${sel.length > 3 ? "; ..." : ""}).`;
+}
+function updateButtons() {
+  const on = !!doc;
+  $("undoBtn").disabled = !on || !hist.canUndo;
+  $("redoBtn").disabled = !on || !hist.canRedo;
+  $("undoBtn").textContent = on && hist.canUndo ? `Undo (${hist.at})` : "Undo";
+  const rooms = sel.filter((p) => p.type === "room");
+  $("swapBtn").disabled = !(rooms.length === 2 && sel.length === 2);
+  $("delBtn").disabled = !sel.some((p) => p.type !== "room");
+  $("addLiftBtn").disabled = $("addVentBtn").disabled = !on;
+  $("liftBar").hidden = !(sel.length === 1 && sel[0].type === "lift");
+  ["copyBtn", "dlJsonBtn", "dlPngBtn", "shareBtn"].forEach((id) => { $(id).disabled = !on; });
+  $("suggBtn").disabled = !on || Engine.busy("edits");
+  updateSelInfo();
+}
+function renderProblems() {
+  const box = $("problems");
+  box.replaceChildren();
+  if (!doc || !shownProblems.length) return;
+  const block = E.blocking(shownProblems);
+  const n = el("div", { class: block.length ? "note bad" : "note warn" });
+  n.append(el("div", { text: block.length ? `Not legal (${block.length} problem${block.length > 1 ? "s" : ""}), so the engine cannot score it yet:` : "Note:" }));
+  const ul = el("ul");
+  shownProblems.slice(0, 8).forEach((q) => {
+    const li = el("li", { text: q.text });
+    const target = q.rooms.length ? { type: "room", i: q.rooms[0] } : q.lifts.length ? { type: "lift", i: q.lifts[0] } : q.vents.length ? { type: "vent", i: q.vents[0] } : null;
+    if (target) {
+      const b = el("button", { type: "button", class: "linkbtn", text: "select" });
+      b.onclick = () => { sel = [target]; render(); updateButtons(); $("canvas").focus({ preventScroll: true }); };
+      li.append(" ", b);
+    }
+    ul.append(li);
+  });
+  if (shownProblems.length > 8) ul.append(el("li", { text: `... and ${shownProblems.length - 8} more.` }));
+  n.append(ul);
+  box.append(n);
+}
+// score, its change since the step before, the terms and a few numbers
+function prevScored() {
+  // the nearest earlier history step with a known score
+  for (let k = hist.at - 1; k >= 0; k--) { const c = cache.get(key(hist.items[k].state, doc.armor)); if (c && c.layout) return c; }
+  return null;
+}
+function refreshScore() {
+  const big = $("scoreBig"), dl = $("scoreDelta");
+  const tbl = $("terms"), stats = $("edStats");
+  if (!doc) { big.textContent = "-"; dl.textContent = ""; tbl.replaceChildren(); stats.replaceChildren(); updateSend(); return; }
+  const c = cache.get(curKey());
+  const block = E.blocking(shownProblems);
+  const msg = $("engineMsg");
+  if (!Engine.failed && Engine.ready) {
+    msg.className = "muted";
+    msg.textContent = c && c.error ? c.error : block.length ? "Not legal: fix the problems marked in red to score it." : c && !c.layout ? "The engine says this layout is not legal (see the problems below the layout)." :
+      c ? "" : "Scoring...";
+    if (c && c.error) msg.className = "note warn";
+  }
+  if (c && c.layout) {
+    const s = scoreOf(c), pv = prevScored();
+    big.textContent = s.toFixed(1);
+    big.classList.remove("stale");
+    const d = pv ? s - scoreOf(pv) : null;
+    dl.textContent = d == null ? "" : signed(d) + " since the step before";
+    dl.className = "delta" + (d == null || Math.abs(d) < 0.05 ? "" : d > 0 ? " up" : " down");
+    renderTerms(c, pv);
+    renderStats(c.layout);
+  } else {
+    big.classList.add("stale");
+    dl.textContent = block.length || (c && !c.layout) ? "not legal" : "scoring...";
+    dl.className = "delta";
+    if (!(c && c.layout)) tbl.querySelectorAll("td").forEach((td) => td.classList.add("stale"));
+  }
+  // engine problems the instant check did not see (it should not happen; the engine's word counts)
+  if (c && c.problems && c.problems.length) {
+    const known = new Set(shownProblems.map((q) => q.text));
+    const extra = c.problems.filter((t) => !known.has(t));
+    if (extra.length) {
+      const n = el("div", { class: c.layout ? "note warn" : "note bad" }, el("div", { text: "The engine says:" }), el("ul", {}, ...extra.map((t) => el("li", { text: t }))));
+      $("problems").append(n);
+    }
+  }
+  updateSend();
+}
+function renderTerms(c, pv) {
+  const tbl = $("terms");
+  const before = new Map(((pv && pv.terms) || []).map((t) => [t[0], t[2]]));
+  const head = el("tr", {}, el("th", { text: "Term", scope: "col" }), el("th", { class: "num", text: "Points", scope: "col" }), el("th", { class: "num", text: "Change", scope: "col" }));
+  const rows = [head];
+  (c.terms || []).forEach(([k, label, v]) => {
+    const b = before.get(k);
+    if (Math.abs(v) < 0.005 && !(b && Math.abs(b) >= 0.005)) return;
+    const d = b == null ? null : v - b;
+    rows.push(el("tr", {}, el("td", { text: label }), el("td", { class: "num", text: fmt(v) }),
+      el("td", { class: "num " + (d == null || Math.abs(d) < 0.05 ? "" : d > 0 ? "up" : "down"), text: d == null ? "" : signed(d) })));
+  });
+  const s = scoreOf(c);
+  rows.push(el("tr", { class: "total" }, el("th", { text: "Score", scope: "row" }), el("td", { class: "num", text: s.toFixed(1) }), el("td", { class: "num", text: pv ? signed(s - scoreOf(pv)) : "" })));
+  tbl.replaceChildren(...rows);
+}
+function renderStats(l) {
+  const s = l.stats, box = $("edStats");
+  const items = [
+    ["Armor placed", s.armor_wanted ? `${s.armor_tiles} / ${s.armor_wanted}` : s.armor_tiles, s.armor_wanted > s.armor_tiles],
+    ["Combat rooms with no armor", s.combat_rooms_without_armor, s.combat_rooms_without_armor > 0],
+    ["Unreachable room pairs", s.unreachable_pairs, s.unreachable_pairs > 0],
+    ["Average travel", s.avg_travel.toFixed(1)],
+    ["Lifts / vents (unlinked)", `${s.lifts} / ${s.vents} (${s.vents_unlinked})`, s.vents_unlinked > 0],
+    ["Bonus rooms", `${s.bonus_3x2 || 0} 3x2, ${s.bonus_2x2 || 0} 2x2`],
+  ];
+  box.replaceChildren(...items.map(([k, v, w]) => el("div", { class: "stat" + (w ? " warn" : "") }, el("b", { text: String(v) }), document.createTextNode(k))));
+}
+function renderHistory() {
+  const ol = $("history");
+  if (!doc) { ol.replaceChildren(); return; }
+  const items = hist.items.map((it, k) => {
+    const c = cache.get(key(it.state, doc.armor));
+    let d = "";
+    if (k > 0 && c && c.layout) { const p = cache.get(key(hist.items[k - 1].state, doc.armor)); if (p && p.layout) d = signed(scoreOf(c) - scoreOf(p)); }
+    const b = el("button", { type: "button", class: "linkbtn" + (k === hist.at ? " cur" : "") + (k > hist.at ? " redo" : ""), "aria-current": k === hist.at ? "step" : null },
+      el("span", { class: "hl", text: it.label }), el("span", { class: "hd" + (d.startsWith("+") ? " up" : d.startsWith("-") ? " down" : ""), text: d }));
+    b.onclick = () => { doc.state = E.cloneState(hist.go(k)); sel = sel.filter(valid); changed(); say(`Back to step ${k}: ${it.label}.`); };
+    return el("li", {}, b);
+  });
+  ol.replaceChildren(...items);
+  const cur = ol.querySelector(".cur");
+  if (cur && ol.scrollHeight > ol.clientHeight) ol.scrollTop = Math.max(0, cur.parentElement.offsetTop - ol.clientHeight / 2);
+}
+let sayTimer = null;
+function say(t) {
+  const n = $("selInfo");
+  n.textContent = t;
+  clearTimeout(sayTimer);
+  sayTimer = setTimeout(updateSelInfo, 5000);
+}
+
+// ---------------------------------------------------------------- editing helpers
+const W_ = () => doc.hull[0].length, H_ = () => doc.hull.length;
+// move the selection by whole tiles, kept inside the hull grid
+function clampDelta(state, pieces, dx, dy) {
+  let lo = -Infinity, hi = Infinity, lo2 = -Infinity, hi2 = Infinity;
+  pieces.forEach((p) => {
+    let x, y, w, h;
+    if (p.type === "room") { [x, y] = state.pos[p.i]; w = rs[p.i].w; h = rs[p.i].h; }
+    else if (p.type === "lift") { const l = state.lifts[p.i]; x = l[0]; y = l[1]; w = 1; h = l[2] - l[1] + 1; }
+    else { [x, y] = state.vents[p.i]; w = h = 1; }
+    lo = Math.max(lo, -x); hi = Math.min(hi, W_() - w - x); lo2 = Math.max(lo2, -y); hi2 = Math.min(hi2, H_() - h - y);
+  });
+  return [Math.max(lo, Math.min(hi, dx)), Math.max(lo2, Math.min(hi2, dy))];
+}
+function moveSel(state, pieces, dx, dy) {
+  let s = E.cloneState(state);
+  pieces.forEach((p) => {
+    if (p.type === "room") s = E.moveRooms(s, [p.i], dx, dy);
+    else if (p.type === "lift") s = E.moveLift(s, p.i, dx, dy);
+    else s = E.moveVent(s, p.i, dx, dy);
+  });
+  return s;
+}
+const stepText = (dx, dy) => [dx ? `${Math.abs(dx)} ${dx > 0 ? "right" : "left"}` : "", dy ? `${Math.abs(dy)} ${dy > 0 ? "down" : "up"}` : ""].filter(Boolean).join(", ");
+function moveLabel(pieces, dx, dy) {
+  const what = pieces.length === 1 ? (pieces[0].type === "room" ? rs[pieces[0].i].name : pieces[0].type === "lift" ? `the lift at x=${doc.state.lifts[pieces[0].i][0]}` : `the vent at ${doc.state.vents[pieces[0].i].join(", ")}`) : `${pieces.length} pieces`;
+  return `Move ${what} ${stepText(dx, dy)}`;
+}
+function nudge(dx, dy) {
+  if (!sel.length) return;
+  const [cx, cy] = clampDelta(doc.state, sel, dx, dy);
+  if (!cx && !cy) { say("At the edge of the hull grid."); return; }
+  commit(moveSel(doc.state, sel, cx, cy), moveLabel(sel, cx, cy));
+}
+function resizeSelLift(dTop, dBottom) {
+  const p = sel[0];
+  if (!p || p.type !== "lift") return;
+  const [x, y0, y1] = doc.state.lifts[p.i];
+  const n0 = y0 + dTop, n1 = y1 + dBottom;
+  if (n0 < 0 || n1 >= H_()) { say("At the edge of the hull grid."); return; }
+  if (n1 - n0 < 1) { say("A lift needs at least 2 tiles (Remove takes it away)."); return; }
+  commit(E.setLift(doc.state, p.i, x, n0, n1), `${n1 - n0 > y1 - y0 ? "Lengthen" : "Shorten"} the lift at x=${x} (y ${n0}-${n1})`);
+}
+function swapSel() {
+  const rooms = sel.filter((p) => p.type === "room");
+  if (rooms.length !== 2) { say("Select two rooms to swap (Shift+click the second one)."); return; }
+  const [a, b] = rooms.map((p) => p.i);
+  commit(E.swapRooms(doc.state, rs, a, b), `Swap ${rs[a].name} with ${rs[b].name}`);
+}
+function removeSel() {
+  const lifts = sel.filter((p) => p.type === "lift").map((p) => p.i).sort((a, b) => b - a);
+  const vents = sel.filter((p) => p.type === "vent").map((p) => p.i).sort((a, b) => b - a);
+  if (!lifts.length && !vents.length) { say("Rooms stay (the room list is fixed); select a lift or vent to remove it."); return; }
+  let s = doc.state;
+  const what = [];
+  lifts.forEach((i) => { what.push(`the lift at x=${s.lifts[i][0]}`); s = E.removeLift(s, i); });
+  vents.forEach((i) => { what.push(`the vent at ${s.vents[i].join(", ")}`); s = E.removeVent(s, i); });
+  sel = sel.filter((p) => p.type === "room");
+  commit(s, "Remove " + what.join(" and "));
+}
+function selCenter() {
+  if (!sel.length) return [Math.floor(W_() / 2), Math.floor(H_() / 2)];
+  const p = sel[0];
+  if (p.type === "room") { const [x, y] = doc.state.pos[p.i]; return [x + rs[p.i].w, y]; }
+  if (p.type === "lift") return [doc.state.lifts[p.i][0] + 2, doc.state.lifts[p.i][1]];
+  return [doc.state.vents[p.i][0] + 2, doc.state.vents[p.i][1]];
+}
+function addPiece(what) {
+  if (!doc) return;
+  const [nx, ny] = selCenter();
+  const spot = E.freeSpot(doc, what, nx, ny, 3) || (what === "lift" ? E.freeSpot(doc, what, nx, ny, 2) : null);
+  if (!spot) { say(`No free spot for a ${what} on this hull.`); return; }
+  if (what === "lift") {
+    if (commit(E.addLift(doc.state, spot[0], spot[1], spot[2]), `Add a lift at x=${spot[0]}, y ${spot[1]}-${spot[2]}`)) { sel = [{ type: "lift", i: doc.state.lifts.length - 1 }]; render(); updateButtons(); }
+  } else if (commit(E.addVent(doc.state, spot[0], spot[1]), `Add a vent at ${spot[0]}, ${spot[1]}`)) { sel = [{ type: "vent", i: doc.state.vents.length - 1 }]; render(); updateButtons(); }
+}
+// ] / [ : the next / previous piece (rooms, then lifts, then vents)
+function cycle(dir) {
+  const all = [...doc.state.pos.map((_, i) => ({ type: "room", i })), ...doc.state.lifts.map((_, i) => ({ type: "lift", i })), ...doc.state.vents.map((_, i) => ({ type: "vent", i }))];
+  if (!all.length) return;
+  const k = sel.length ? all.findIndex((p) => p.type === sel[sel.length - 1].type && p.i === sel[sel.length - 1].i) : -1;
+  const n = all[(k + dir + all.length) % all.length];
+  sel = [n];
+  render(); updateButtons();
+  say("Selected: " + pieceName(n) + ".");
+}
+
+// ---------------------------------------------------------------- mouse / touch
+let drag = null;
+function svgPoint(e) {
+  const svg = $("canvas"), pt = svg.createSVGPoint();
+  pt.x = e.clientX; pt.y = e.clientY;
+  const m = svg.getScreenCTM();
+  return m ? pt.matrixTransform(m.inverse()) : { x: 0, y: 0 };
+}
+function onDown(e) {
+  if (!doc || (e.button != null && e.button !== 0)) return;
+  const svg = $("canvas");
+  const pt = svgPoint(e), tx = Math.floor(pt.x / TILE), ty = Math.floor(pt.y / TILE);
+  const g = e.target.closest ? e.target.closest(".pc") : null;
+  const add = e.shiftKey || e.ctrlKey || e.metaKey || multi;
+  // a lift's end bar: make the lift longer or shorter
+  if (e.target.classList && e.target.classList.contains("handle")) {
+    const i = sel[0].i;
+    drag = { mode: "resize", end: e.target.dataset.end, i, orig: doc.state.lifts[i].slice(), id: e.pointerId };
+    svg.setPointerCapture(e.pointerId); e.preventDefault(); return;
+  }
+  if (tool === "vent") {
+    drag = { mode: "tap-vent", tx, ty, x0: e.clientX, y0: e.clientY, id: e.pointerId };
+    return;
+  }
+  if (tool === "lift" && !g) {
+    if (!E.freeTile(doc.hull, tx, ty)) { say("A lift goes on a free hull tile (not on resource space)."); return; }
+    drag = { mode: "draw-lift", x: tx, y0: ty, y1: ty, id: e.pointerId };
+    svg.setPointerCapture(e.pointerId); e.preventDefault(); showDrawLift(); return;
+  }
+  if (g) {
+    const p = { type: g.dataset.t, i: +g.dataset.i };
+    const inSel = sel.some((s) => s.type === p.type && s.i === p.i);
+    if (add) {
+      sel = inSel ? sel.filter((s) => !(s.type === p.type && s.i === p.i)) : sel.concat([p]);
+      render(); updateButtons(); return;
+    }
+    if (!inSel) sel = [p];
+    drag = { mode: "move", pieces: sel.slice(), sx: pt.x, sy: pt.y, dx: 0, dy: 0, id: e.pointerId };
+    svg.setPointerCapture(e.pointerId);
+    e.preventDefault();
+    render(); updateButtons();
+    $("canvas").focus({ preventScroll: true });
+    return;
+  }
+  // empty spot: a box selection with the mouse (touch scrolls the picture instead)
+  if (e.pointerType === "mouse" || e.pointerType === "pen") {
+    drag = { mode: "box", sx: pt.x, sy: pt.y, ex: pt.x, ey: pt.y, add, id: e.pointerId };
+    svg.setPointerCapture(e.pointerId);
+    e.preventDefault();
+  } else drag = { mode: "tap-empty", x0: e.clientX, y0: e.clientY, id: e.pointerId };
+}
+function onMove(e) {
+  if (!drag || e.pointerId !== drag.id) return;
+  const pt = svgPoint(e);
+  if (drag.mode === "move") {
+    let dx = Math.round((pt.x - drag.sx) / TILE), dy = Math.round((pt.y - drag.sy) / TILE);
+    [dx, dy] = clampDelta(doc.state, drag.pieces, dx, dy);
+    if (dx === drag.dx && dy === drag.dy) return;
+    drag.dx = dx; drag.dy = dy;
+    liveState = moveSel(doc.state, drag.pieces, dx, dy);
+    render();
+    $("selInfo").textContent = (dx || dy) ? moveLabel(drag.pieces, dx, dy) : "";
+  } else if (drag.mode === "resize") {
+    const y = drag.end === "top" ? Math.round(pt.y / TILE) : Math.round(pt.y / TILE) - 1;
+    const [x, y0, y1] = drag.orig;
+    const n0 = drag.end === "top" ? Math.max(0, Math.min(y1 - 1, y)) : y0, n1 = drag.end === "bottom" ? Math.min(H_() - 1, Math.max(y0 + 1, y)) : y1;
+    liveState = E.setLift(doc.state, drag.i, x, n0, n1);
+    render();
+    $("selInfo").textContent = `Lift at x=${x}, y ${n0}-${n1}`;
+  } else if (drag.mode === "draw-lift") {
+    drag.y1 = Math.max(0, Math.min(H_() - 1, Math.floor(pt.y / TILE)));
+    showDrawLift();
+  } else if (drag.mode === "box") {
+    drag.ex = pt.x; drag.ey = pt.y;
+    const [x, y, w, h] = [Math.min(drag.sx, drag.ex), Math.min(drag.sy, drag.ey), Math.abs(drag.ex - drag.sx), Math.abs(drag.ey - drag.sy)];
+    ghost = `<rect class="marquee" x="${x}" y="${y}" width="${w}" height="${h}"/>`;
+    render();
+  }
+}
+function showDrawLift() {
+  const a = Math.min(drag.y0, drag.y1), b = Math.max(drag.y0, drag.y1, a + 1);
+  ghost = `<rect class="ghostlift" x="${drag.x * TILE + 3}" y="${a * TILE}" width="${TILE - 6}" height="${(b - a + 1) * TILE}"/>`;
+  render();
+  $("selInfo").textContent = `New lift at x=${drag.x}, y ${a}-${b}`;
+}
+function onUp(e) {
+  if (!drag || e.pointerId !== drag.id) return;
+  const d = drag;
+  drag = null; liveState = null; ghost = "";
+  if (d.mode === "move") {
+    if (d.dx || d.dy) commit(moveSel(doc.state, d.pieces, d.dx, d.dy), moveLabel(d.pieces, d.dx, d.dy));
+    else { render(); updateButtons(); }
+  } else if (d.mode === "resize") {
+    const pt = svgPoint(e);
+    const y = d.end === "top" ? Math.round(pt.y / TILE) : Math.round(pt.y / TILE) - 1;
+    const [x, y0, y1] = d.orig;
+    const n0 = d.end === "top" ? Math.max(0, Math.min(y1 - 1, y)) : y0, n1 = d.end === "bottom" ? Math.min(H_() - 1, Math.max(y0 + 1, y)) : y1;
+    if (!commit(E.setLift(doc.state, d.i, x, n0, n1), `${n1 - n0 > y1 - y0 ? "Lengthen" : "Shorten"} the lift at x=${x} (y ${n0}-${n1})`)) render();
+  } else if (d.mode === "draw-lift") {
+    const a = Math.min(d.y0, d.y1), b = Math.max(d.y0, d.y1, a + 1);
+    if (commit(E.addLift(doc.state, d.x, a, b), `Add a lift at x=${d.x}, y ${a}-${b}`)) { sel = [{ type: "lift", i: doc.state.lifts.length - 1 }]; render(); updateButtons(); } else render();
+  } else if (d.mode === "box") {
+    const x0 = Math.min(d.sx, d.ex) / TILE, x1 = Math.max(d.sx, d.ex) / TILE, y0 = Math.min(d.sy, d.ey) / TILE, y1 = Math.max(d.sy, d.ey) / TILE;
+    const hit = (x, y, w, h) => x < x1 && x + w > x0 && y < y1 && y + h > y0;
+    const box = (x1 - x0) * (y1 - y0) > 0.05;
+    const got = !box ? [] : [
+      ...doc.state.pos.map(([x, y], i) => (hit(x, y, rs[i].w, rs[i].h) ? { type: "room", i } : null)),
+      ...doc.state.lifts.map(([x, a, b], i) => (hit(x, a, 1, b - a + 1) ? { type: "lift", i } : null)),
+      ...doc.state.vents.map(([x, y], i) => (hit(x, y, 1, 1) ? { type: "vent", i } : null))].filter(Boolean);
+    sel = d.add ? sel.concat(got.filter((g) => !sel.some((s) => s.type === g.type && s.i === g.i))) : got;
+    render(); updateButtons();
+    if (got.length) say(`Selected ${got.length} piece${got.length > 1 ? "s" : ""}.`);
+    $("canvas").focus({ preventScroll: true });
+  } else if (d.mode === "tap-empty") {
+    if (Math.hypot(e.clientX - d.x0, e.clientY - d.y0) < 8 && !multi) { sel = []; render(); updateButtons(); }
+  } else if (d.mode === "tap-vent") {
+    if (Math.hypot(e.clientX - d.x0, e.clientY - d.y0) > 10) return;
+    const k = doc.state.vents.findIndex(([x, y]) => x === d.tx && y === d.ty);
+    if (k >= 0) { sel = []; commit(E.removeVent(doc.state, k), `Remove the vent at ${d.tx}, ${d.ty}`); }
+    else if (!E.freeTile(doc.hull, d.tx, d.ty)) say("A vent goes on a free hull tile (not on resource space).");
+    else commit(E.addVent(doc.state, d.tx, d.ty), `Add a vent at ${d.tx}, ${d.ty}`);
+  }
+}
+function onCancel(e) {
+  if (!drag || e.pointerId !== drag.id) return;
+  drag = null; liveState = null; ghost = "";
+  render();
+}
+
+// ---------------------------------------------------------------- keyboard
+function onKey(e) {
+  const t = e.target, typing = t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.tagName === "SELECT" || t.isContentEditable);
+  const mod = e.ctrlKey || e.metaKey;
+  if (!doc) return;
+  if (mod && !e.altKey && (e.key === "z" || e.key === "Z") && !typing) { e.preventDefault(); if (e.shiftKey) redo(); else undo(); return; }
+  if (mod && !e.altKey && (e.key === "y" || e.key === "Y") && !typing) { e.preventDefault(); redo(); return; }
+  if (t !== $("canvas")) return;
+  if (drag && e.key === "Escape") { drag = null; liveState = null; ghost = ""; render(); say("Drag cancelled."); return; }
+  const arrows = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] };
+  if (arrows[e.key]) {
+    e.preventDefault();
+    const lift = sel.length === 1 && sel[0].type === "lift";
+    if (lift && e.shiftKey && e.key === "ArrowUp") return resizeSelLift(-1, 0);
+    if (lift && e.shiftKey && e.key === "ArrowDown") return resizeSelLift(0, 1);
+    if (lift && e.altKey && e.key === "ArrowDown") return resizeSelLift(1, 0);
+    if (lift && e.altKey && e.key === "ArrowUp") return resizeSelLift(0, -1);
+    if (!sel.length) { cycle(1); return; }
+    const [dx, dy] = arrows[e.key];
+    nudge(dx, dy);
+    return;
+  }
+  if (mod && (e.key === "a" || e.key === "A")) { e.preventDefault(); sel = doc.state.pos.map((_, i) => ({ type: "room", i })); render(); updateButtons(); say(`Selected all ${sel.length} rooms.`); return; }
+  if (mod || e.altKey) return;
+  const k = e.key;
+  if (k === "]" || k === "n") { e.preventDefault(); cycle(1); }
+  else if (k === "[" || k === "p") { e.preventDefault(); cycle(-1); }
+  else if (k === "Escape") { sel = []; render(); updateButtons(); }
+  else if (k === "s" || k === "S") { e.preventDefault(); swapSel(); }
+  else if (k === "Delete" || k === "Backspace") { e.preventDefault(); removeSel(); }
+  else if (k === "l" || k === "L") { e.preventDefault(); addPiece("lift"); }
+  else if (k === "e" || k === "E") { e.preventDefault(); addPiece("vent"); }
+  else if (k === "+" || k === "=") { e.preventDefault(); setZoom("in"); }
+  else if (k === "-") { e.preventDefault(); setZoom("out"); }
+}
+
+// ---------------------------------------------------------------- suggested edits (worker "edits")
+let suggFor = null;
+function clearSuggest() { suggFor = null; $("suggBox").hidden = true; $("suggBox").replaceChildren(); highlight(null); }
+function markSuggestStale() {
+  if (!suggFor || !doc) return;
+  const stale = suggFor !== curKey();
+  $("suggBox").classList.toggle("stale", stale);
+  $("suggBox").querySelectorAll("button[data-apply]").forEach((b) => { b.disabled = stale; });
+  const n = $("suggBox").querySelector(".stalenote");
+  if (n) n.hidden = !stale;
+}
+async function suggest(seconds) {
+  if (!doc) return;
+  if (E.blocking(shownProblems).length) { showSugg([el("div", { class: "note warn", text: "Fix the problems marked in red first: the engine only suggests edits for a legal layout." })]); return; }
+  const k = curKey(), st = E.cloneState(doc.state), d = doc;
+  suggFor = k;
+  $("suggBtn").disabled = true; $("suggCancel").hidden = false;
+  showSugg([el("div", { class: "toolbar tight" }, el("span", { class: "spinner", "aria-hidden": "true" }),
+    el("span", { class: "muted", text: `Trying every single hand edit (about ${seconds} s)...` + (Engine.ready ? "" : " (loading the engine first)") }))]);
+  $("suggBox").setAttribute("aria-busy", "true");
+  let r;
+  try { r = await Engine.call("edits", Object.assign(cfgFor(d), { layout: st, edit_seconds: seconds, top: 5 })); }
+  catch (e) {
+    if (doc === d) showSugg([el("div", { class: e instanceof Engine.Cancelled ? "muted" : "note warn", text: String(e.message || e) })]);
+    return;
+  } finally { $("suggBtn").disabled = !doc; $("suggCancel").hidden = true; $("suggBox").removeAttribute("aria-busy"); }
+  if (doc !== d || suggFor !== k) return;
+  const kids = [];
+  const secs = (r.elapsed_total ?? r.elapsed).toFixed(1);
+  const cover = r.complete ? `every single edit tried (${r.checked.toLocaleString()} in ${secs} s)` : `${r.checked.toLocaleString()} edits tried in ${secs} s, about ${Math.round((100 * r.jobs_done) / r.jobs)}% of all`;
+  kids.push(el("div", { class: "muted stalenote", text: "These are for the layout before your last edit: suggest again.", hidden: true }));
+  if (!r.edits.length) kids.push(el("div", { class: "muted", text: (r.complete ? "No single edit improves this layout: " : "No better edit found so far: ") + cover + "." }));
+  else {
+    kids.push(el("div", { class: "muted", text: `Best single edits, ${cover}. Point at one to see it on the layout.` }));
+    const ol = el("ol", { class: "editlist" });
+    r.edits.forEach((ed) => {
+      const ap = el("button", { type: "button", class: "small", text: "Apply", "data-apply": "1", "aria-label": `Apply: ${ed.text} (+${ed.gain.toFixed(1)})` });
+      ap.onclick = () => applySuggestion(ed, k);
+      const li = el("li", {}, el("span", { class: "gain", text: "+" + ed.gain.toFixed(1), title: "Score gain" }), el("span", { class: "etext", text: ed.text }), ap);
+      li.addEventListener("mouseenter", () => highlight(ed.marks));
+      li.addEventListener("mouseleave", () => highlight(null));
+      li.addEventListener("focusin", () => highlight(ed.marks));
+      li.addEventListener("focusout", () => highlight(null));
+      ol.append(li);
+    });
+    kids.push(ol);
+  }
+  if (!r.complete) {
+    const more = el("button", { type: "button", class: "small", text: `Look longer (${SUGGEST_LONG} s)` });
+    more.onclick = () => suggest(SUGGEST_LONG);
+    kids.push(el("div", { class: "toolbar tight" }, more));
+  }
+  showSugg(kids);
+  markSuggestStale();
+}
+function showSugg(kids) { $("suggBox").hidden = false; $("suggBox").classList.remove("stale"); $("suggBox").replaceChildren(...kids); }
+function applySuggestion(ed, k) {
+  if (curKey() !== k) return;
+  const kb = $("suggBox").contains(document.activeElement);
+  highlight(null);
+  const st = ed.layout.state;     // (scored again for its terms: the edit's layout has none)
+  if (commit({ pos: st.pos, lifts: st.lifts, vents: st.vents }, `Suggested: ${ed.text}`)) {
+    say(`Applied: ${ed.text} (+${ed.gain.toFixed(1)}). Looking for the next edit...`);
+    suggest(SUGGEST_SECONDS).then(() => { if (kb) { const b = $("suggBox").querySelector("button:not([disabled])") || $("suggBtn"); b.focus({ preventScroll: true }); } });
+    if (kb) $("suggBox").focus({ preventScroll: true });
+  }
+}
+
+// ---------------------------------------------------------------- open: the optimizer's layouts, top 100, pasted text
+const optEntries = [];
+function fillOptimizer() {
+  base = E.baseSettings(readJson(OPT_SETTINGS));
+  optEntries.length = 0;
+  const res = readJson(OPT_RESULTS);
+  if (res && Array.isArray(res.layouts)) {
+    res.layouts.forEach((l, i) => { if (!LayoutIO.layoutProblem(l) && l.state) optEntries.push({ l, sig: res.sig, label: `Search result: ${i ? "Alt " + i : "Best"} (score ${(l.final_score ?? l.score).toFixed(0)})`, name: i ? `Optimizer Alt ${i}` : "Optimizer Best" }); });
+  }
+  const mine = readJson(OPT_MINE);
+  if (Array.isArray(mine)) {
+    mine.forEach((l) => {
+      if (LayoutIO.layoutProblem(l) || !l.state || typeof l.origin !== "string") return;
+      const tab = l.origin + (l.edits ? ` +${l.edits} edit${l.edits > 1 ? "s" : ""}` : "");
+      optEntries.push({ l, sig: l.sig, label: `Your tab: ${tab} (score ${(l.final_score ?? l.score).toFixed(0)})`, name: `Optimizer tab ${tab}` });
+    });
+  }
+  const pick = $("optPick");
+  pick.replaceChildren(...optEntries.map((o, i) => el("option", { value: String(i), text: o.label })));
+  if (optEntries.length) pick.selectedIndex = 0;
+  $("optOpen").disabled = !optEntries.length;
+  $("optMsg").textContent = optEntries.length ? "" : "No layouts from the optimizer page in this browser yet: run a search there, or open a top-100 ship.";
+}
+function openOptimizer() {
+  const o = optEntries[+$("optPick").value];
+  if (!o) return;
+  const opt = readJson(OPT_SETTINGS);
+  const d = E.fromOptimizerLayout(o.l, o.sig, opt ? Object.assign({ hull: "", rooms: [] }, opt) : null);
+  if (!d) { $("optMsg").textContent = "That layout cannot be opened (no saved state)."; return; }
+  if (E.rooms(d).length !== d.state.pos.length) { $("optMsg").textContent = "That layout does not match its room list."; return; }
+  const shipList = Hulls.count ? Hulls.byRows(d.hull) : [];
+  d.shipId = shipList[0] ? shipList[0].id : null;
+  // its armor is shown (faded) at once, until the engine has scored it here
+  openDoc(d, o.name + (shipList[0] ? ` (${shipList[0].name})` : ""));
+  lastScored = o.l;
+  render();
+}
+let topList = [];
+function fillTop() {
+  const q = $("topFind").value.trim().toLowerCase();
+  const list = Top100.layouts.slice().sort((a, b) => a.rank - b.rank)
+    .filter((l) => !q || String(l.rank) === q || (l.name || "").toLowerCase().includes(q) || (l.ship_name || "").toLowerCase().includes(q));
+  topList = list.slice(0, 200);
+  $("topPick").replaceChildren(...topList.map((l, i) => el("option", { value: String(i), text: `#${l.rank} ${l.name} - ${l.ship_name}` })));
+  if (topList.length) $("topPick").selectedIndex = 0;
+  $("topMsg").textContent = Top100.layouts.length ? (list.length > topList.length ? `${list.length} ships, first 200 shown.` : "") : "Top-100 layouts are not loaded (data/top_layouts.json).";
+}
+function topDoc(l) {
+  const ship = Hulls.byId(l.ship_id);
+  if (!ship) return { error: `The hull ${l.ship_name} is not in the ship list.` };
+  const p = Top100.parse(l);
+  let note = "";
+  // Extended hulls: their added tiles are resource space in the game; if the layout breaks that, the plain hull
+  const ext = Hulls.isExtended(ship.name) ? Hulls.extendedResources(ship) : null;
+  let d = ext && ext.rows ? E.fromTop(p, ext.rows) : null;
+  if (d && E.problems(d, E.problemOpts(base)).some((q) => /resource space/.test(q.text))) { d = null; note = "Its Extended tiles are drawn as normal tiles (the layout has other rooms on them)."; }
+  if (!d) d = E.fromTop(p, ship.rows);
+  if (!d) return { error: "The rooms of that layout could not be read." };
+  d.shipId = ext && ext.rows && d.hull.join("/") === ext.rows.join("/") ? null : ship.id;
+  return { doc: d, name: `#${l.rank} ${l.name} (${ship.name})`, note };
+}
+function openTop(l) {
+  if (!l) return;
+  const r = topDoc(l);
+  if (r.error) { $("topMsg").textContent = r.error; return; }
+  openDoc(r.doc, r.name, { note: r.note ? `Opened ${r.name}. ${r.note}` : "" });
+  $("topMsg").textContent = `Room list and ${r.doc.armor} armor tiles taken from the ship.`;
+}
+const catFromLabel = (t, isId) => {
+  const n = String(t || "").trim().toLowerCase();
+  if (isId) return CAT[n] ? n : null;
+  const c = ROOM_CATEGORIES.find((c) => c.label.toLowerCase() === n || c.id === n);
+  return c ? c.id : null;
+};
+const catForName = (name) => { const g = GameRooms.count ? GameRooms.find(name) : null; return g && CAT[g.cat] ? g.cat : null; };
+async function openPasted() {
+  const text = $("pasteText").value, msg = $("pasteMsg");
+  if (!text.trim()) { msg.textContent = "Paste a layout first (or Load file)."; return; }
+  msg.textContent = "";
+  await GameRooms.load();
+  await Hulls.load(false).catch(() => null);
+  const opt = readJson(OPT_SETTINGS);
+  let j = null;
+  if (text.trim().startsWith("{")) { try { j = JSON.parse(text); } catch (e) { j = null; } }
+  // this editor's own JSON (Download JSON): hull, room list and state as they were
+  if (j && j.editor && Array.isArray(j.editor.hull) && Array.isArray(j.editor.rows) && j.state) {
+    const d = { hull: j.editor.hull, rows: j.editor.rows, state: E.cloneState(j.state), armor: +j.editor.armor || 0, shipId: j.editor.shipId ?? null };
+    if (E.rooms(d).length === d.state.pos.length) { openDoc(d, j.editor.name || "Downloaded layout"); msg.textContent = "Opened with its hull and room list."; return; }
+  }
+  // a layout JSON of the optimizer (Download layout): its hull from the drawn grid
+  if (j && j.grid && j.state && Array.isArray(j.rooms) && !$("pasteHull").value.trim()) {
+    const d = E.fromOptimizerLayout(j, null, null);
+    if (d && E.rooms(d).length === d.state.pos.length) {
+      const sh = Hulls.count ? Hulls.byRows(d.hull)[0] : null;
+      d.shipId = sh ? sh.id : null;
+      openDoc(d, "Downloaded layout" + (sh ? ` (${sh.name})` : ""));
+      msg.textContent = "Opened with the hull drawn in the file.";
+      return;
+    }
+  }
+  const parsed = LayoutIO.parse(text);
+  if (!parsed.rooms.length) { msg.textContent = "No rooms found. Paste the text Copy coordinates gives (one room per line, e.g. \"Small Reactor #1 [Reactor] (3x2) -> 4, 7\")."; return; }
+  const optHull = opt && opt.hull ? E.hullRows(opt.hull) : null;
+  const r = E.fromParsed(parsed, optHull || ["x"], opt && opt.rooms, (opt && opt.settings && opt.settings.ARMOR_COUNT) || 45, catFromLabel, catForName);
+  if (r.error) { msg.textContent = r.error; return; }
+  const d = r.doc, rooms = E.rooms(d);
+  // the hull: typed, else the optimizer's when everything fits on it, else the best fit of the ship list
+  const typed = $("pasteHull").value.trim().toLowerCase();
+  let hull = null, hullName = "";
+  if (typed) {
+    const s = Hulls.search(typed, 1)[0];
+    if (!s) { msg.textContent = `No hull named "${$("pasteHull").value.trim()}" in the ship list.`; return; }
+    hull = s.rows; hullName = s.name; d.shipId = s.id;
+  } else if (optHull && E.hullsThatFit(d.state, rooms, [{ rows: optHull }]).length) {
+    hull = optHull; hullName = "the optimizer's hull";
+    const sh = Hulls.count ? Hulls.byRows(optHull)[0] : null; d.shipId = sh && sh.rows.join("/") === optHull.join("/") ? sh.id : null;
+  } else {
+    const fits = E.hullsThatFit(d.state, rooms, Hulls.search("", 1e6));
+    if (!fits.length) { msg.textContent = "No hull in the ship list fits every tile of this layout: type its hull's name."; return; }
+    hull = fits[0].s.rows; hullName = fits[0].s.name + ` (a guess: the layout fills ${Math.round(100 * Math.min(1, fits[0].fill))}% of it)`; d.shipId = fits[0].s.id;
+  }
+  d.hull = hull.slice();
+  const skipped = parsed.skipped.length ? ` ${parsed.skipped.length} line${parsed.skipped.length > 1 ? "s" : ""} not understood (first: line ${parsed.skipped[0].line}).` : "";
+  openDoc(d, "Pasted layout" + (hullName && !/optimizer/.test(hullName) ? ` (${hullName.replace(/ \(a guess.*$/, "")})` : ""));
+  msg.textContent = `Opened on ${hullName}. ${r.note || "Room list: the optimizer's."}${skipped}` + (parsed.armor.length ? ` Armor count from the text (${parsed.armor.length}); the engine places the armor.` : "");
+}
+
+// ---------------------------------------------------------------- save
+function fileBase() {
+  return (doc.name || "layout").replace(/[^\w-]+/g, "-").replace(/^-+|-+$/g, "").toLowerCase().slice(0, 60) || "layout";
+}
+function download(name, blob) {
+  const url = URL.createObjectURL(blob);
+  const a = el("a", { href: url, download: name });
+  document.body.append(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+async function copyText(text, what) {
+  try { await navigator.clipboard.writeText(text); saveMsg(`${what} copied.`); }
+  catch (e) { prompt("Your browser blocked copying. Select all and copy:", text); saveMsg("Copy by hand."); }
+}
+let saveMsgTimer = null;
+function saveMsg(t, keep) { $("saveMsg").textContent = t; clearTimeout(saveMsgTimer); if (!keep) saveMsgTimer = setTimeout(() => { $("saveMsg").textContent = ""; }, 6000); }
+function exportJson() {
+  const c = scoredNow();
+  const out = Object.assign({}, c ? c.layout : { state: doc.state }, { state: E.cloneState(doc.state),
+    editor: { hull: doc.hull, rows: doc.rows, armor: doc.armor, name: doc.name, shipId: doc.shipId ?? null } });
+  download(fileBase() + (c ? `-score-${Math.round(scoreOf(c))}` : "") + ".json", new Blob([JSON.stringify(out, null, 2)], { type: "application/json" }));
+  saveMsg(c ? "Downloaded: the engine's layout JSON (opens in the optimizer's Import a layout) with this editor's hull and room list." : "Downloaded (not scored yet: rooms, lifts and vents only).");
+}
+// a picture for sharing: the layout as drawn here (with the engine's armor when scored), as PNG
+async function exportPng() {
+  const svg = $("canvas").cloneNode(true);
+  svg.querySelectorAll(".handle, #hl, .marquee, .ghostlift").forEach((n) => n.remove());
+  svg.querySelectorAll(".pc").forEach((n) => n.classList.remove("sel"));
+  const W = doc.hull[0].length * TILE, H = doc.hull.length * TILE, sc = 2;
+  svg.setAttribute("width", W); svg.setAttribute("height", H); svg.removeAttribute("style");
+  // the page's CSS does not come with the picture: the outlines it draws are left out, label font set here
+  svg.querySelectorAll(".ol").forEach((n) => n.remove());
+  svg.setAttribute("font-family", "IBM Plex Sans, system-ui, sans-serif");
+  const c = scoredNow();
+  const text = new XMLSerializer().serializeToString(svg);
+  const img = new Image();
+  const url = URL.createObjectURL(new Blob([text], { type: "image/svg+xml" }));
+  try {
+    await new Promise((res, rej) => { img.onload = res; img.onerror = rej; img.src = url; });
+    const cv = document.createElement("canvas");
+    const pad = 36;
+    cv.width = W * sc; cv.height = (H + pad) * sc;
+    const g = cv.getContext("2d");
+    g.fillStyle = "#0a0d18"; g.fillRect(0, 0, cv.width, cv.height);
+    g.drawImage(img, 0, 0, W * sc, H * sc);
+    g.fillStyle = "#e9edf9"; g.font = `${14 * sc}px IBM Plex Sans, system-ui, sans-serif`;
+    g.fillText(`${doc.name}${c ? ` | score ${scoreOf(c).toFixed(1)}` : ""} | ${rs.length} rooms, ${doc.state.lifts.length} lifts, ${doc.state.vents.length} vents${c ? `, ${c.layout.armor.length} armor` : ""}`, 8 * sc, (H + 23) * sc);
+    const blob = await new Promise((res) => cv.toBlob(res, "image/png"));
+    download(fileBase() + ".png", blob);
+    saveMsg("Picture downloaded.");
+  } catch (e) { saveMsg("Could not draw the picture in this browser."); }
+  finally { URL.revokeObjectURL(url); }
+}
+// share link: the document packed into the address (#l=...), deflated when the browser can
+const b64u = (bytes) => { let s = ""; bytes.forEach((b) => { s += String.fromCharCode(b); }); return btoa(s).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, ""); };
+const unb64u = (t) => Uint8Array.from(atob(t.replace(/-/g, "+").replace(/_/g, "/")), (c) => c.charCodeAt(0));
+async function packLink() {
+  const sh = doc.shipId != null && Hulls.byId(doc.shipId);
+  const o = E.packDoc(doc, sh && sh.rows.join("/") === doc.hull.join("/") ? doc.shipId : null);
+  const raw = new TextEncoder().encode(JSON.stringify(o));
+  if (typeof CompressionStream === "function") {
+    const buf = await new Response(new Blob([raw]).stream().pipeThrough(new CompressionStream("deflate-raw"))).arrayBuffer();
+    return "z" + b64u(new Uint8Array(buf));
+  }
+  return "j" + b64u(raw);
+}
+async function unpackLink(t) {
+  const bytes = unb64u(t.slice(1));
+  let raw = bytes;
+  if (t[0] === "z") raw = new Uint8Array(await new Response(new Blob([bytes]).stream().pipeThrough(new DecompressionStream("deflate-raw"))).arrayBuffer());
+  return JSON.parse(new TextDecoder().decode(raw));
+}
+async function shareLink() {
+  try {
+    const t = await packLink();
+    const url = location.href.split("#")[0].split("?")[0] + "#l=" + t;
+    await copyText(url, `Share link (${url.length} characters)`);
+  } catch (e) { saveMsg("Could not make a link in this browser."); }
+}
+// Send to optimizer: an own tab in its storage (js/app.js MINE_KEY format; LayoutIO.layoutProblem must pass), and
+// with the box ticked its hull, room list and armor count, so the tab belongs to its setup there
+function optimizerSetupDiffers() {
+  const opt = readJson(OPT_SETTINGS);
+  if (!opt || typeof opt.hull !== "string" || !Array.isArray(opt.rooms)) return true;
+  return E.setupSig(E.hullRows(opt.hull), opt.rooms) !== E.setupSig(doc.hull, doc.rows) || +((opt.settings || {}).ARMOR_COUNT) !== +doc.armor;
+}
+function updateSend() {
+  const btn = $("sendBtn"), note = $("sendNote");
+  if (!doc) { btn.disabled = true; note.textContent = "Open a layout first."; $("switchRow").hidden = true; return; }
+  const c = scoredNow();
+  btn.disabled = !c;
+  const differs = optimizerSetupDiffers();
+  $("switchRow").hidden = !differs;
+  note.textContent = !c ? "The layout needs a score (and to be legal) to be sent." :
+    differs ? "The optimizer's hull, room list or armor count is not this layout's: with the box ticked they are replaced (the old ones can be put back here)." :
+      "It shows up as the tab \"Editor\" on the optimizer page (which keeps your last four own tabs).";
+  $("restoreBtn") && ($("restoreBtn").hidden = !readJson(BACKUP_KEY));
+}
+function sendToOptimizer() {
+  const c = scoredNow();
+  if (!c) return;
+  const l = Object.assign(JSON.parse(JSON.stringify(c.layout)), { origin: "Editor", edits: 0, sig: E.setupSig(doc.hull, doc.rows), scoreSig: "", undo: [] });
+  const bad = LayoutIO.layoutProblem(l);
+  if (bad) { saveMsg("Not sent: the optimizer could not show this layout (" + bad + ")."); return; }
+  const switchIt = optimizerSetupDiffers() && $("switchSetup").checked;
+  if (switchIt) {
+    const opt = readJson(OPT_SETTINGS);
+    if (opt && typeof opt.hull === "string") writeJson(BACKUP_KEY, { t: Date.now(), hull: opt.hull, rooms: opt.rooms, armor: (opt.settings || {}).ARMOR_COUNT });
+    const next = opt && typeof opt === "object" ? opt : Object.assign(JSON.parse(JSON.stringify(E.DEFAULTS)), { style_v2: true, style_v3: true, style_v4: true, style_v5: true });
+    next.hull = doc.hull.join("\n");
+    next.rooms = JSON.parse(JSON.stringify(doc.rows));
+    next.settings = Object.assign({}, next.settings || E.DEFAULTS.settings, { ARMOR_COUNT: doc.armor });
+    if (!writeJson(OPT_SETTINGS, next)) { saveMsg("Not sent: this browser's storage is full or blocked."); return; }
+    base = E.baseSettings(next);
+  }
+  // scored here with the optimizer's settings for its own setup: marked so (js/app.js scoreSig), it is not scored again there
+  if (!optimizerSetupDiffers()) l.scoreSig = E.optimizerScoreSig(readJson(OPT_SETTINGS));
+  let mine = readJson(OPT_MINE);
+  if (!Array.isArray(mine)) mine = [];
+  mine.push(l);
+  mine = mine.slice(-OPT_MINE_MAX);
+  if (!writeJson(OPT_MINE, mine) && !writeJson(OPT_MINE, mine.map((x) => Object.assign({}, x, { undo: [] })))) { saveMsg("Not sent: this browser's storage is full or blocked."); return; }
+  const n = $("saveMsg");
+  n.replaceChildren(document.createTextNode(`Sent (score ${scoreOf(c).toFixed(1)})${switchIt ? ", with its hull, room list and armor count" : ""}. `),
+    el("a", { href: "index.html", text: "Open the optimizer" }), document.createTextNode(": it is the tab \"Editor\"" + (switchIt ? "." : " (scored there with its settings when they match this layout's hull and rooms).")));
+  clearTimeout(saveMsgTimer);
+  fillOptimizer();
+  updateSend();
+}
+function restoreOptimizer() {
+  const b = readJson(BACKUP_KEY), opt = readJson(OPT_SETTINGS);
+  if (!b || !opt) return;
+  opt.hull = b.hull; opt.rooms = b.rooms;
+  if (b.armor != null) opt.settings = Object.assign({}, opt.settings, { ARMOR_COUNT: b.armor });
+  writeJson(OPT_SETTINGS, opt);
+  try { localStorage.removeItem(BACKUP_KEY); } catch (e) { /* ignore */ }
+  base = E.baseSettings(opt);
+  saveMsg("The optimizer's previous hull, room list and armor count are back.");
+  updateSend();
+}
+function updateSetupNote() {
+  const opt = readJson(OPT_SETTINGS);
+  $("setupNote").textContent = opt ? "Scoring settings: the optimizer page's (weights, sweet spots, bonus rooms)." : "Scoring settings: the optimizer's defaults (none saved in this browser yet).";
+}
+
+// ---------------------------------------------------------------- wiring
+function setTool(t) {
+  tool = t;
+  document.querySelectorAll("[data-tool]").forEach((b) => b.setAttribute("aria-checked", String(b.dataset.tool === t)));
+  $("canvasWrap").dataset.tool = t;
+  say({ select: "Move: drag rooms, lifts and vents.", lift: "Draw lift: drag down a free column.", vent: "Vents: tap a free tile to add a vent, a vent to remove it." }[t]);
+}
+function setOpenTab(id) {
+  ["tabOpt", "tabTop", "tabPaste"].forEach((t) => {
+    const on = t === id, b = $(t);
+    b.setAttribute("aria-selected", String(on)); b.tabIndex = on ? 0 : -1;
+    $(b.getAttribute("aria-controls")).hidden = !on;
+  });
+}
+function wire() {
+  const svg = $("canvas");
+  svg.addEventListener("pointerdown", onDown);
+  svg.addEventListener("pointermove", onMove);
+  svg.addEventListener("pointerup", onUp);
+  svg.addEventListener("pointercancel", onCancel);
+  svg.addEventListener("lostpointercapture", (e) => { if (drag && drag.id === e.pointerId && drag.mode !== "tap-empty" && drag.mode !== "tap-vent") onCancel(e); });
+  $("canvasWrap").addEventListener("wheel", (e) => { if (!doc || !(e.ctrlKey || e.metaKey)) return; e.preventDefault(); setZoom(e.deltaY < 0 ? "in" : "out"); }, { passive: false });
+  document.addEventListener("keydown", onKey);
+  document.querySelectorAll("[data-tool]").forEach((b) => { b.onclick = () => setTool(b.dataset.tool); });
+  document.querySelectorAll("[data-lift]").forEach((b) => { b.onclick = () => { const [a, c] = b.dataset.lift.split(",").map(Number); resizeSelLift(a, c); }; });
+  $("undoBtn").onclick = undo; $("redoBtn").onclick = redo;
+  $("swapBtn").onclick = swapSel; $("delBtn").onclick = removeSel;
+  $("addLiftBtn").onclick = () => addPiece("lift"); $("addVentBtn").onclick = () => addPiece("vent");
+  $("multiBtn").onclick = () => { multi = !multi; $("multiBtn").setAttribute("aria-pressed", String(multi)); say(multi ? "Multi-select on: taps add to the selection." : "Multi-select off."); };
+  $("zoomIn").onclick = () => setZoom("in"); $("zoomOut").onclick = () => setZoom("out"); $("zoomFit").onclick = () => setZoom(0);
+  ["tabOpt", "tabTop", "tabPaste"].forEach((t, k, all) => {
+    $(t).onclick = () => setOpenTab(t);
+    $(t).onkeydown = (e) => {
+      const d = e.key === "ArrowRight" ? 1 : e.key === "ArrowLeft" ? -1 : 0;
+      if (!d) return;
+      e.preventDefault();
+      const n = all[(k + d + all.length) % all.length];
+      setOpenTab(n); $(n).focus();
+    };
+  });
+  $("optOpen").onclick = openOptimizer;
+  $("optPick").ondblclick = openOptimizer;
+  $("optPick").onkeydown = (e) => { if (e.key === "Enter") openOptimizer(); };
+  $("topFind").oninput = fillTop;
+  $("topFind").onkeydown = (e) => { if (e.key === "Enter") { e.preventDefault(); openTop(topList[+$("topPick").value]); } else if (e.key === "ArrowDown") { e.preventDefault(); $("topPick").focus(); } };
+  $("topOpen").onclick = () => openTop(topList[+$("topPick").value]);
+  $("topPick").ondblclick = () => openTop(topList[+$("topPick").value]);
+  $("topPick").onkeydown = (e) => { if (e.key === "Enter") openTop(topList[+$("topPick").value]); };
+  $("pasteOpen").onclick = openPasted;
+  $("pasteText").onkeydown = (e) => { if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) { e.preventDefault(); openPasted(); } };
+  $("pasteFileBtn").onclick = () => $("pasteFile").click();
+  $("pasteFile").onchange = async (e) => { const f = e.target.files[0]; e.target.value = ""; if (f) { $("pasteText").value = await f.text(); openPasted(); } };
+  $("armorCount").onchange = () => {
+    if (!doc) return;
+    const v = Math.max(0, Math.min(999, Math.round(+$("armorCount").value || 0)));
+    $("armorCount").value = v;
+    if (v === doc.armor) return;
+    doc.armor = v;
+    say(`Armor tiles: ${v} (the engine places them).`);
+    changed();
+  };
+  $("suggBtn").onclick = () => suggest(SUGGEST_SECONDS);
+  $("suggCancel").onclick = () => { Engine.reset("Stopped. Suggest again to start over."); };
+  $("copyBtn").onclick = () => copyText(E.coordsText(doc, scoredNow() && scoredNow().layout), "Coordinates");
+  $("dlJsonBtn").onclick = exportJson;
+  $("dlPngBtn").onclick = exportPng;
+  $("shareBtn").onclick = shareLink;
+  $("sendBtn").onclick = sendToOptimizer;
+  const rb = el("button", { type: "button", id: "restoreBtn", class: "linkbtn", text: "Put the optimizer's previous hull and room list back", hidden: true });
+  rb.onclick = restoreOptimizer;
+  document.querySelector(".sendbox").append(rb);
+  window.addEventListener("resize", () => { if (doc && !zoom) applyZoom(); });
+  // the optimizer page saved something meanwhile (another tab): its layouts and settings again
+  window.addEventListener("storage", (e) => {
+    if (e.key === OPT_RESULTS || e.key === OPT_MINE) fillOptimizer();
+    if (e.key === OPT_SETTINGS) { base = E.baseSettings(readJson(OPT_SETTINGS)); updateSetupNote(); if (doc) { cache.clear(); changed(false); } }
+  });
+}
+
+async function boot() {
+  wire();
+  fillOptimizer();
+  updateButtons();
+  refreshScore();
+  Engine.start();
+  engineStatus();
+  const loads = Promise.all([Hulls.load(false).catch(() => null), Top100.load({ page: true }), GameRooms.load()]);
+  // a share link opens first; else ?rank=N (a top-100 ship); else the last session
+  const hash = /[#&]l=([\w-]+)/.exec(location.hash);
+  await loads;
+  const dl = $("shipNames");
+  Hulls.search("", 1e6).forEach((s) => dl.append(el("option", { value: s.name })));
+  fillTop();
+  let opened = false;
+  if (hash) {
+    try {
+      const d = E.unpackDoc(await unpackLink(hash[1]), (id) => { const s = Hulls.byId(id); return s ? s.rows : null; });
+      if (d) { openDoc(d, d.name || "Shared layout"); say(`Opened a shared layout: ${doc.name}.`); opened = true; }
+      else say("That share link could not be read.");
+    } catch (e) { say("That share link could not be read."); }
+    history.replaceState(null, "", location.pathname + location.search);
+  }
+  const q = new URLSearchParams(location.search);
+  if (!opened && q.get("rank")) {
+    const l = Top100.layouts.find((x) => String(x.rank) === q.get("rank"));
+    if (l) { openTop(l); opened = true; setOpenTab("tabTop"); }
+  }
+  if (!opened) opened = restoreSession();
+  if (!opened && !optEntries.length) setOpenTab("tabTop");
+  $("suggBtn").disabled = !doc;
+  engineStatus();
+}
+boot();

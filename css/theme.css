@@ -252,7 +252,7 @@ summary:hover { color: var(--text); }
   button.small, button.icon { min-height: 40px; min-width: 40px; }
   summary { display: flex; align-items: center; }
   input[type=number], input[type=text], input[type=search] { min-height: 40px; }
-  .topnav { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+  .topnav { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
   .topnav a {
     justify-content: center; text-align: center; padding: 4px 6px;
     font: 600 14px/1.2 var(--font-display); text-transform: none; letter-spacing: 0; white-space: nowrap;

@@ -1375,3 +1375,66 @@ def suggest_edits(cfg_json, source_path, emit_fn):
     emit(dict(type="edits", id=rid, base_score=base[0], base_final_score=base_final_score, edits=edits,
               checked=checked, total=total, jobs=len(jobs), jobs_done=done_jobs, complete=done_jobs == len(jobs),
               elapsed=time.time() - t0, elapsed_total=prog["elapsed"], resumed=resumed))
+
+
+# ---- Layout editor (editor.html): one layout scored with its score split into terms (read only; js/worker.js "terms")
+def _score_terms(m, res, final):
+    """[[key, label, points]] of one finalize() result: each part of the engine's score (ship_layout_finder.finalize)
+    with its weight, so the editor can show what an edit changed. Anything not listed (side preference, a term a
+    newer engine adds) is the "other" entry, so the points always add up to the score."""
+    score, _g, info = res
+    G = lambda k: float(getattr(m, k, 0) or 0)
+    I = lambda k: float(info.get(k, 0) or 0)
+    reach = info.get("unreach", 0) == 0
+    terms = [
+        ["armor", "Armor touching combat rooms", G("W_ARMOR") * I("arm_sum")],
+        ["unarmored", "Combat rooms with no armor", -G("W_UNARMORED") * I("unarmored_rooms") - G("W_PRIORITY_UNARMORED") * I("unarmored_priority")],
+        ["sweet", "Armor sweet spots (short / over)", -G("W_ARMOR_UNDER") * I("range_under") - G("W_ARMOR_OVER") * I("range_over")],
+        ["floating", "Armor touching no room", -G("W_FLOAT") * I("floating")],
+        ["travel", "Crew travel (average, corners, detours)", -G("W_TRAVEL") * I("avg") - G("W_CORNER") * 0.5 * (I("cmax") + I("cavg"))
+         - G("W_REACH") * I("reach_avg") - G("W_REACH_MAX") * I("reach_max") - G("W_DETOUR") * I("detour_avg") - G("W_DETOUR_MAX") * I("detour_max")],
+        ["unreach", "Room pairs that cannot reach each other", -G("W_DISC") * I("unreach")],
+        ["corridor", "Corridor tiles", -G("W_GAP") * I("corridor")],
+        ["lifts", "Lifts (weak, touching nothing, traffic, count)", -G("W_LIFT") * I("lift_pen") - G("W_LTOUCH") * I("lift_touch_bad")
+         - G("W_LIFT_BALANCE") * I("lift_balance_pen") - G("W_LIFT_COUNT") * len(info["state"]["lifts"])],
+        ["space", "Unused space (empty tiles, long runs)", -G("W_EMPTY") * I("empty_unused") - G("W_POCKET") * I("pockets") - G("W_RUN") * I("long_extra")],
+        ["iso", "Non-combat rooms by a lift", -G("W_ISO") * I("iso")],
+        ["vents", "Unlinked vents", -G("W_VENT") * I("vent_pen")],
+        ["spread", "Priority rooms spread out", G("W_SPREAD") * I("spread")],
+        ["center", "Anti-air away from the combat middle", -G("W_CENTER") * I("center_dist")],
+        ["boost", "Boosters touching their rooms", G("W_BOOST") * I("boosted")],
+        ["pattern", "Neighbours and gates like top ships", G("W_PATTERN") * I("pattern") + G("W_GATE") * I("gate")],
+        ["resource", "Resource rooms off resource space", -G("W_RES_OFF") * I("res_off")],
+        ["bonus", "Bonus rooms", G("W_BONUS_3X2") * I("bonus_3x2") + G("W_BONUS_2X2") * I("bonus_2x2") if final and reach else 0.0],
+        ["style", "Top-100 habits (hull edge, grouping, lift count)",
+         G("W_SHELL") * I("shell") - G("W_NC_CLUSTER") * I("nc_alone") - G("W_LIFT_DENSITY") * I("lift_density_pen") if reach else 0.0],
+    ]
+    other = score - sum(t[2] for t in terms)
+    if abs(other) > 1e-6:
+        terms.append(["other", "Other", other])
+    return terms
+
+
+def score_breakdown(cfg_json, source_path, emit_fn):
+    """score_layout plus the score split into terms (layout editor). Emits {type: "scored", id, layout, problems,
+    terms: [[key, label, points]]} (terms of the shown score, final_score); layout None when not legal."""
+    emit = _tool_emit(emit_fn)
+    cfg = json.loads(cfg_json)
+    rid = cfg.get("id")
+    try:
+        m = _tool_module(cfg, source_path)
+        st = _state_from(m, cfg.get("layout") or {})
+    except (ValueError, KeyError, TypeError) as e:
+        emit(dict(type="tool_error", id=rid, message=str(e)))
+        return
+    probs = layout_problems(m, st)
+    if probs and not (len(probs) == 1 and "more than the" in probs[0]):
+        emit(dict(type="scored", id=rid, layout=None, problems=probs, terms=None))
+        return
+    res = m.finalize(st)
+    if not res:
+        emit(dict(type="scored", id=rid, layout=None, problems=probs or ["The engine could not score this layout."], terms=None))
+        return
+    final = "final" in m.finalize.__code__.co_varnames
+    fin = (m.finalize(st, final=True) if final else None) or res
+    emit(dict(type="scored", id=rid, layout=layout_json(m, res), problems=probs, terms=_score_terms(m, fin, final)))
