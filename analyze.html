@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="description" content="How the top 100 Pixel Starships ladder players build their ships: builds, rooms, power, gate placement and layouts.">
+  <meta name="description" content="How the top 100 Pixel Starships ladder players build their ships: builds, rooms, power, gate placement, layouts, room and hull guides, and trends over time.">
   <meta name="color-scheme" content="dark">
   <title>Top 100 Analysis</title>
   <meta name="theme-color" content="#0a0d18">
@@ -29,6 +29,9 @@
       <a href="#builds" role="tab" data-tab="builds">Builds</a>
       <a href="#ships" role="tab" data-tab="ships">Ships & layouts</a>
       <a href="#placement" role="tab" data-tab="placement">Room placement</a>
+      <a href="#rooms" role="tab" data-tab="rooms">Room guide</a>
+      <a href="#hullguide" role="tab" data-tab="hullguide">Hull guide</a>
+      <a href="#trends" role="tab" data-tab="trends">Trends</a>
       <a href="#optimizer" role="tab" data-tab="optimizer">Optimizer check</a>
     </nav>
     <div class="tabpane" data-tab="overview" hidden>
@@ -240,6 +243,78 @@
       <div id="structVents" class="hbars"></div>
     </section>
     </div>
+    <div class="tabpane" data-tab="rooms" hidden>
+      <p class="tabintro">Every room type and room design the top 100 run: how many ships have it, how many per ship, where on the hull it sits, what it sits next to, how much armor it gets, which builds use it, and top players' layouts with it.</p>
+    <section class="panel" id="secRoomGuide">
+      <h2>Room guide</h2>
+      <div id="rgMsg" class="muted" role="status" aria-live="polite"></div>
+      <div class="guide">
+        <div class="guidelist">
+          <label class="muted" for="rgSearch">Find a room</label>
+          <input type="search" id="rgSearch" placeholder="e.g. Laser, Interdictor, Hangar" autocomplete="off" aria-controls="rgList">
+          <ul id="rgList" class="pick" aria-label="Room types and designs"></ul>
+        </div>
+        <div id="rgCard" class="guidecard" aria-live="polite"></div>
+      </div>
+    </section>
+    </div>
+    <div class="tabpane" data-tab="hullguide" hidden>
+      <p class="tabintro">Every hull flown in the top 100: how many players fly it, how they lay it out compared with the whole top 100, their room mix, a typical layout of the hull, and its best-ranked layouts.</p>
+    <section class="panel" id="secHullGuide">
+      <h2>Hull guide</h2>
+      <div id="hgMsg" class="muted" role="status" aria-live="polite"></div>
+      <div class="toolbar"><label for="hgPick" class="muted">Hull</label><select id="hgPick"></select>
+        <a id="hgOpen" class="btnlink" href="#">Open this hull in the optimizer</a></div>
+      <div id="hgCard"></div>
+    </section>
+    </div>
+    <div class="tabpane" data-tab="trends" hidden>
+      <p class="tabintro">How the top 100 change from one refresh to the next: rooms, builds, hulls, layout structure, and who entered and left the ladder's top 100. Every refresh of the data is a snapshot.</p>
+    <section class="panel" id="secTrendSum">
+      <h2>Snapshots</h2>
+      <div id="trMsg" class="muted" role="status" aria-live="polite"></div>
+      <div id="trTiles" class="tiles"></div>
+    </section>
+    <section class="panel" id="secTrendMeta">
+      <h2>The meta over time</h2>
+      <p class="muted">Rooms per ship (average over the top ships), ships per build and per main weapon, players per hull. Hover or
+        tab into a chart and use the arrow keys to read every value; <i>Show as a table</i> lists them all.</p>
+      <div class="toolbar"><label class="muted" for="trView">Show</label><select id="trView"></select></div>
+      <div id="trChart" class="chart"></div>
+      <h3>One layout measure</h3>
+      <p class="muted">The per-layout measures of the <i>Room placement</i> and <i>Compare your ship</i> tabs (without the crew
+        path), average and median over the ships of each snapshot.</p>
+      <div class="toolbar"><select id="trMeasure" aria-label="Layout measure"></select></div>
+      <div id="trMeasureChart" class="chart"></div>
+    </section>
+    <section class="panel" id="secTrendMovers">
+      <h2>Biggest risers and fallers</h2>
+      <div class="toolbar"><label class="muted" for="trFrom">From</label><select id="trFrom"></select>
+        <label class="muted" for="trTo">to</label><select id="trTo"></select></div>
+      <div id="trMoveText" class="muted"></div>
+      <div class="grid2col">
+        <div><h3>Room types</h3><p class="muted">Change in rooms per ship.</p><div id="trMoveCats" class="dbars"></div></div>
+        <div><h3>Room designs</h3><p class="muted">Change in ships that run the design.</p><div id="trMoveDesigns" class="dbars"></div></div>
+        <div><h3>Builds</h3><p class="muted">Change in ships with the build.</p><div id="trMoveBuilds" class="dbars"></div></div>
+        <div><h3>Hulls</h3><p class="muted">Change in players flying the hull.</p><div id="trMoveHulls" class="dbars"></div></div>
+      </div>
+      <h3>Layout measures that moved most</h3>
+      <p class="muted">Change in the average over the ships, in units of the measure's spread between ships (bar to the end = 0.5).</p>
+      <div id="trMoveMeasures" class="dbars"></div>
+    </section>
+    <section class="panel" id="secTrendPlayers">
+      <h2>Who entered and left the top 100</h2>
+      <div id="trChurn" class="hbars"></div>
+      <div id="trPlayersText" class="muted"></div>
+      <div class="grid2col">
+        <div><h3 id="trInHead">Entered</h3><div class="tablewrap tall"><table id="trIn"></table></div></div>
+        <div><h3 id="trOutHead">Left</h3><div class="tablewrap tall"><table id="trOut"></table></div></div>
+      </div>
+      <h3>Biggest rank moves among players in both</h3>
+      <p class="muted">Players in the top 100 on both dates, by how far their rank moved (up first).</p>
+      <div class="tablewrap tall"><table id="trClimb"></table></div>
+    </section>
+    </div>
     <div class="tabpane" data-tab="optimizer" hidden>
       <p class="tabintro">How close the optimizer gets to the real top ships with the same hull and rooms.</p>
       <nav class="inpage" aria-label="Optimizer check sections"><a href="#secCalib">How close the optimizer gets</a><a href="#secEngine">Engine vs top 100: where layouts still differ</a></nav>
@@ -296,5 +371,6 @@
   <script src="js/layoutio.js"></script>
   <script src="js/shipmeasures.js"></script>
   <script src="js/analyze.js"></script>
+  <script src="js/analyzeguides.js"></script>
 </body>
 </html>

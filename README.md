@@ -20,6 +20,7 @@ ship-optimizer-site/
 │   ├── recommend.js             room recommender: rooms for a build, scaled to the hull, limited to its ship level
 │   ├── layoutio.js              layout text: Copy coordinates and its inverse (Import a layout), room-list matching
 │   ├── analyze.js               Top 100 page charts and layout gallery
+│   ├── analyzeguides.js         Top 100 page: Room guide, Hull guide and Trends tabs (line charts)
 │   ├── shipmeasures.js          per-layout measures of one ship (Top 100 page, Compare your ship)
 │   └── worker.js                Web Worker: loads Pyodide and runs the optimizer off the main thread
 ├── python/
@@ -32,18 +33,23 @@ ship-optimizer-site/
 │   ├── top_analysis.json        top-100 statistics, learned patterns and calibrated weights (Top 100 page)
 │   ├── top_page.json            the part of top_analysis.json the optimizer and Ship vs ship pages use (~60 KB)
 │   ├── top_ships.json           every top ship's per-layout measures (Compare your ship tab, loaded on open)
-│   └── top_engine.json          Engine vs top 100 (Optimizer check tab, loaded on open)
+│   ├── top_engine.json          Engine vs top 100 (Optimizer check tab, loaded on open)
+│   ├── top_rooms.json           room guide per room type and design (Room guide tab, loaded on open)
+│   ├── top_hulls.json           hull guide per hull flown (Hull guide tab, loaded on open)
+│   └── top_history.json         every saved top-100 snapshot, measured (Trends tab, loaded on open)
 ├── tools/
 │   ├── grab_hull.py             command-line hull grabber
 │   ├── build_ship_list.py       writes data/ships.json (reuses grab_hull.py)
 │   ├── build_room_list.py       writes data/rooms.json
 │   ├── pixyship_fetch_layouts.py   fetches the top-100 ladder layouts from PixyShip
-│   ├── analyze_top.py           analyses them (patterns, priors)
+│   ├── analyze_top.py           analyses them (patterns, priors, room and hull guides)
+│   ├── history_top.py           measures every top-100 snapshot in the git history (Trends tab)
 │   ├── benchmark_top.py         measures how close the optimizer gets to real top ships (16 ships, 4 setups); --save / --compare check engine changes
 │   ├── test_layout_tools.py     checks the layout tools (score an imported layout, suggested edits, clean-up only)
 │   ├── test_layoutio.js         checks that Import a layout reads Copy coordinates (and variations) back exactly
 │   ├── test_shipmeasures.js     checks js/shipmeasures.js against the Python measures on every top layout
 │   ├── test_recommend.js        checks the room recommender
+│   ├── test_history_guides.py   checks the Trends, Room guide and Hull guide data against the main analysis
 │   └── test_battle.js           checks the Ship vs ship mock model
 ├── .github/workflows/refresh-ships.yml   rebuilds all data every two weeks (ships, rooms, top 100)
 ├── .nojekyll                    tells GitHub Pages to serve files as-is
@@ -83,10 +89,11 @@ for the sample hull. The optimizer page loads `data/top_page.json` (patterns, pr
 benchmark's armor totals), not the whole `top_analysis.json`; it falls back to that file when `top_page.json` is
 missing.
 
-**Top 100 page.** Six tabs: **Overview** (key numbers, top 10 vs the rest, trophies), **Compare your ship** (paste
+**Top 100 page.** Nine tabs: **Overview** (key numbers, top 10 vs the rest, trophies), **Compare your ship** (paste
 your layout or pick a top one and see where it differs from the top 100), **Builds** (build explorer,
 offense/defense builds, power), **Ships & layouts** (hulls and the layout gallery), **Room placement** (rooms per ship,
-gates, hull edge, neighbours, armor and lifts) and **Optimizer check** (benchmark). Each tab starts with one line on
+gates, hull edge, neighbours, armor and lifts), **Room guide** (a card per room type and design), **Hull guide** (a
+card per hull flown, with its typical layout), **Trends** (the top 100 over time) and **Optimizer check** (benchmark). Each tab starts with one line on
 what it shows; long tabs have quick links to their sections. Links can point at a tab (`analyze.html#builds`) or a
 section (`analyze.html#secGates`).
 
@@ -369,8 +376,39 @@ optimizer learned:
   those. The top ships' numbers are `data/top_ships.json` (`analyze_top.py` `ship_measures`, the same
   `layout_measures` as Engine vs top 100); `node tools/test_shipmeasures.js` checks that the JavaScript gives the
   Python numbers on all 99 top layouts (4356 values, none different).
+* **Room guide** (tab, `data/top_rooms.json`, `analyze_top.py` `room_guide`): a searchable list of the 18 room types
+  and 101 room designs in the top 100 (the number beside each = ships that run it). Each card: ships with it, how many
+  per ship (median and middle half), the size most used, the lowest ship level seen with it, armor tiles and hull edge
+  on its outline (against the average room), the share beside a lift and off the crew path, the median rank of its
+  ships; a heat map of where it sits (every hull stretched to the same 12 x 6 box, plus the left / middle / right and
+  top / middle / bottom thirds); what it touches; which builds run it (share of each build's ships); the designs of a
+  type; and the three best-ranked layouts with it, its rooms outlined and the rest dimmed.
+* **Hull guide** (tab, `data/top_hulls.json`, `analyze_top.py` `hull_guide`): per hull flown in the top 100
+  (27 now), players, best and median rank, trophies, ship levels and builds; the **typical layout**: all its players'
+  layouts on top of each other, each tile coloured by what most of them put there (stronger = more agree; hover for
+  the counts) or by one room type's share of players; median layout measures against the whole top 100 (clear
+  differences highlighted: on Fleetbreaker's Wrath Extended, 23 players, 6.5 decks per column against 4 and 11 combat
+  rooms off the crew path against 3); rooms per ship by type against the top 100; its three best-ranked layouts.
+  `python3 tools/analyze_top.py --guides` rewrites only these two files from the saved data (a second).
+* **Trends** (tab, `data/top_history.json`, `tools/history_top.py`): the Action commits every refresh, so the git
+  history of `data/top_layouts.json` holds the earlier top 100s. `history_top.py` reads each version
+  (`git show <rev>:data/top_layouts.json`) and the working-tree file, keeps one per day (the day's last; the first
+  day had several test fetches), measures it like the other tabs (rooms per type, builds, main weapon, hulls, room
+  designs, the per-layout measures of *Compare your ship* without the crew path, trophies) and keeps the players.
+  Snapshots already in the file are kept even if git no longer has them, so the history only grows; the Action runs
+  it after every refresh (with the full git history, `fetch-depth: 0`). The tab shows: line charts (rooms per ship by
+  type, ships per build and per main weapon, players per hull, any layout measure: average and median, trophies)
+  with a crosshair tooltip, arrow-key reading and a table view; the biggest risers and fallers between any two
+  snapshots (room types, room designs, builds, hulls, and the layout measures that moved most in units of their
+  spread between ships); new players per refresh, who entered and left, and the biggest rank moves. With 4
+  snapshots (9 Nov - 16 Dec 2026): 24 new players per refresh on average (10, 37, 25), 56 players in all four;
+  Laser builds 23 -> 26 ships, Missile/Hangar hybrids 14 -> 9; lasers 2.91 -> 3.19 rooms per ship, anti-air
+  3.10 -> 2.88; Fleetbreaker's Wrath Extended 27 -> 23 players, Eclipse Titan Extended 11 -> 6, Thunderbird 2
+  Extended 2 -> 5; service vents 3.3 -> 3.8 per ship, lift columns 2.19 -> 2.05; the 2 Dec snapshot's trophies
+  (5120-5357) are a season reset.
 * **Loading**: the Optimizer check tab's Engine vs top 100 data (`data/top_engine.json`, about 140 KB) and the
-  top ships' measures (`data/top_ships.json`, 30 KB) load only when their tab is opened; `data/top_analysis.json`
+  top ships' measures (`data/top_ships.json`, 30 KB), the room guide (`data/top_rooms.json`, 95 KB), the hull guide
+  (`data/top_hulls.json`, 215 KB) and the snapshots (`data/top_history.json`, 46 KB) load only when their tab is opened; `data/top_analysis.json`
   (which the optimizer and Ship vs ship pages load too) is half the size it was.
 * **What the top 10 do differently**: rooms, armor, lifts, vents and hull use per rank band (top 10, 11-25, 26-50,
   51-100), the main weapon in each band, and the rooms the top 10 run more (and less) often than the rest.

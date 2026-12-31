@@ -21,6 +21,9 @@ jobs:
     timeout-minutes: 120
     steps:
       - uses: actions/checkout@v4
+        with:
+          # the whole history: tools/history_top.py reads every earlier data/top_layouts.json from it (Trends tab)
+          fetch-depth: 0
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
@@ -36,7 +39,8 @@ jobs:
           python3 tools/pixyship_fetch_layouts.py --top 100 --out build/top --delay 1
       - name: Analyse top-100 layouts and benchmark the optimizer
         # writes data/top_layouts.json (compact), data/top_analysis.json (stats, patterns, builds, power, gates),
-        # data/top_ships.json (every top ship's measures) and, with the benchmark, data/top_engine.json (Engine vs top 100)
+        # data/top_ships.json (every top ship's measures), data/top_rooms.json and data/top_hulls.json (Room and Hull
+        # guides) and, with the benchmark, data/top_engine.json (Engine vs top 100)
         if: ${{ !inputs.game_data_only }}
         continue-on-error: true
         run: |
@@ -51,6 +55,12 @@ jobs:
         continue-on-error: true
         run: |
           if [ -f data/top_layouts.json ]; then python3 tools/analyze_top.py; else echo "No saved top-100 layouts yet."; fi
+      - name: Top 100 over time
+        # adds the new snapshot to data/top_history.json (Trends tab); earlier snapshots come from the git history
+        # of data/top_layouts.json, and the ones already in the file are kept
+        continue-on-error: true
+        run: |
+          if [ -f data/top_layouts.json ]; then python3 tools/history_top.py; fi
       - name: Commit if changed
         run: |
           git config user.name "github-actions[bot]"

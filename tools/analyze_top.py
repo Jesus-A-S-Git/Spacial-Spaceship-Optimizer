@@ -3,6 +3,7 @@
 
     python3 tools/analyze_top.py --raw top_layouts/layouts.json      # after pixyship_fetch_layouts.py
     python3 tools/analyze_top.py                                     # re-analyse data/top_layouts.json
+    python3 tools/analyze_top.py --guides                            # only the room and hull guides
 
 Writes:
   data/top_layouts.json   compact copy of every top layout (room positions, sizes, types), used by the
@@ -10,6 +11,10 @@ Writes:
   data/top_engine.json    Engine vs top 100 (engine_vs_top: tools/benchmark_top.py --into, or --engine-vs-top),
                           loaded by the Top 100 page only when its Optimizer check tab is opened
   data/top_ships.json     every top ship's per-layout measures, for the page's "Your ship" comparison
+  data/top_rooms.json     room guide: per room category and design, how many ships run it, where it sits on the
+                          hull (heatmap), neighbours, armor, hull edge, builds, examples (Room guide tab)
+  data/top_hulls.json     hull guide: per hull flown, players, median measures, room mix, typical layout per tile
+                          (Hull guide tab; both: --guides rewrites only these two from the saved data)
   data/top_analysis.json  statistics for the Top 100 page, plus what the optimizer learns:
     * patterns     which room types top ships put side by side / on the hull edge (TAG_ADJ, TAG_EDGE)
     * priors       the optimizer's --top50 numbers (edge use per kind, armor per room, lift spacing)
@@ -1029,10 +1034,11 @@ def layout_from_state(ship, rooms, state, armor):
     return {k: L.get(k) for k in ("rank", "name", "trophies", "alliance", "ship_id", "ship_name", "ship_level")} | {"rooms": out}
 
 
-def layout_measures(s, patterns):
+def layout_measures(s, patterns, crew=True):
     """Per-layout measures of one ship, taken from the page's own analyses run on this ship alone:
     layout_structure (decks, armor belts, lifts, vents, hull use), crew_access (rooms off the crew path, travel),
-    analyse (hull edge, armor per room kind), gate_analysis (gates). {measure: value}, None where not defined."""
+    analyse (hull edge, armor per room kind), gate_analysis (gates). {measure: value}, None where not defined.
+    crew=False skips the crew-path group (it runs the optimizer's walking model; tools/history_top.py does not)."""
     out = {}
     st = layout_structure([s])
     if st:
@@ -1047,7 +1053,7 @@ def layout_measures(s, patterns):
         nv = st["vent_total"]
         for k in ("between rooms", "hull edge", "in a belt", "next to a lift"):
             out["vent_" + k] = st["vent_at"].get(k, 0.0) if nv else None
-    ca = crew_access([s], patterns, min_rooms=1)
+    ca = crew_access([s], patterns, min_rooms=1) if crew else None
     if ca:
         out["cut"] = ca["median_cut"]
         tot = sum(v["rooms"] for v in ca["by_cat"].values())
@@ -1444,6 +1450,171 @@ def write_ship_measures(out_dir, ships, patterns, updated):
     with open(os.path.join(out_dir, "top_ships.json"), "w", encoding="utf-8") as f:
         json.dump(doc, f, ensure_ascii=False, separators=(",", ":"))
     return doc
+# ------------------------------------------------------------------ room guide and hull guide
+GUIDE_GX, GUIDE_GY = 12, 6           # position heatmap: hull bounding box cut into 12 x 6 cells
+
+
+def _bbox(s):
+    xs = [x for x, _ in s.inside]
+    ys = [y for _, y in s.inside]
+    return min(xs), min(ys), max(xs) - min(xs) + 1, max(ys) - min(ys) + 1
+
+
+def room_guide(ships, build_of, cut_of):
+    """Per room category and per room design: how many top ships run it, how many per ship, where on the hull
+    (heatmap over the hull's bounding box, thirds), what touches it, armor and hull edge on its outline, share off
+    the crew path, which builds run it most, and the best-ranked ships that have it (data/top_rooms.json).
+    build_of = {rank: build}, cut_of = {rank: {(x, y) of rooms off the crew path}}."""
+    ships = sorted(ships, key=lambda s: s.lay["rank"])
+    n_ships = len(ships)
+    build_n = Counter(build_of.get(s.lay["rank"]) for s in ships)
+    acc = {}
+
+    def entry(key, name, cat):
+        if key not in acc:
+            acc[key] = dict(name=name, cat=cat, per_ship=Counter(), heat=[0.0] * (GUIDE_GX * GUIDE_GY),
+                            tx=[0, 0, 0], ty=[0, 0, 0], nb=Counter(), armor=[], armor_share=[], edge=[0, 0],
+                            lift=0, cut=0, rooms=0, sizes=Counter(), levels=[])
+        return acc[key]
+
+    for s in ships:
+        L = s.lay
+        rank = L["rank"]
+        occ = s.occupancy()
+        x0, y0, W, H = _bbox(s)
+        arm, lift = set(s.armor), set(s.lift_cells)
+        cut = cut_of.get(rank, set())
+        for i, r in enumerate(s.rooms):
+            ring = ring_of(r["x"], r["y"], r["w"], r["h"])
+            nb = {s.rooms[occ[t]]["cat"] for t in ring if t in occ and occ[t] != i}
+            na = sum(1 for t in ring if t in arm)
+            ne = sum(1 for t in ring if t not in s.inside)
+            beside = any((xx, yy) in lift for yy in range(r["y"], r["y"] + r["h"]) for xx in (r["x"] - 1, r["x"] + r["w"]))
+            cx = (r["x"] + r["w"] / 2 - x0) / W
+            cy = (r["y"] + r["h"] / 2 - y0) / H
+            for key, name in (("cat:" + r["cat"], None), (r["name"], r["name"])):
+                e = entry(key, name, r["cat"])
+                e["per_ship"][rank] += 1
+                e["rooms"] += 1
+                for yy in range(r["y"], r["y"] + r["h"]):
+                    for xx in range(r["x"], r["x"] + r["w"]):
+                        gx = min(GUIDE_GX - 1, max(0, int((xx - x0 + 0.5) / W * GUIDE_GX)))
+                        gy = min(GUIDE_GY - 1, max(0, int((yy - y0 + 0.5) / H * GUIDE_GY)))
+                        e["heat"][gy * GUIDE_GX + gx] += 1 / (r["w"] * r["h"])
+                e["tx"][min(2, int(cx * 3))] += 1
+                e["ty"][min(2, int(cy * 3))] += 1
+                e["nb"].update(nb)
+                e["armor"].append(na)
+                e["armor_share"].append(na / len(ring))
+                e["edge"][0] += ne
+                e["edge"][1] += len(ring)
+                e["lift"] += beside
+                e["cut"] += (r["x"], r["y"]) in cut
+                e["sizes"][f"{r['w']}x{r['h']}"] += 1
+                if L.get("ship_level") is not None:
+                    e["levels"].append(L["ship_level"])
+    edge_all = [0, 0]
+    for k, e in acc.items():
+        if k.startswith("cat:"):
+            edge_all[0] += e["edge"][0]
+            edge_all[1] += e["edge"][1]
+    out = []
+    for key, e in acc.items():
+        users = sorted(e["per_ship"])
+        nr = e["rooms"]
+        tot = sum(e["heat"]) or 1
+        by_build = Counter(build_of.get(r) for r in users)
+        builds_ = sorted(([b, round(c / build_n[b], 3), c] for b, c in by_build.items() if b and build_n[b]),
+                         key=lambda t: (-t[1], -t[2]))
+        out.append(dict(
+            key=key, name=e["name"], cat=e["cat"], kind=CAT_KIND.get(e["cat"], "combat"),
+            ships=len(users), share=round(len(users) / n_ships, 3), rooms=nr,
+            per_ship=q3(list(e["per_ship"].values())), size=e["sizes"].most_common(1)[0][0],
+            heat=[round(v / tot * 1000) for v in e["heat"]],
+            thirds_x=[round(v / nr, 3) for v in e["tx"]], thirds_y=[round(v / nr, 3) for v in e["ty"]],
+            nb=[[c, round(v / nr, 3)] for c, v in e["nb"].most_common(6)],
+            armor=q3(e["armor"]), armor_share=round(statistics.mean(e["armor_share"]), 3),
+            edge=round(e["edge"][0] / e["edge"][1], 3) if e["edge"][1] else 0,
+            lift=round(e["lift"] / nr, 3), cut=round(e["cut"] / nr, 3),
+            builds=[b for b in builds_ if build_n[b[0]] >= 3][:5],
+            examples=users[:4], median_rank=statistics.median(users),
+            min_level=min(e["levels"]) if e["levels"] else None,
+            designs=None))
+    # per category: its designs, most used first
+    for o in out:
+        if o["name"] is None:
+            o["designs"] = [[d["name"], d["ships"]] for d in sorted(out, key=lambda d: -d["ships"])
+                            if d["name"] is not None and d["cat"] == o["cat"]]
+    order = {c: i for i, c in enumerate(CATS)}
+    out.sort(key=lambda o: (order.get(o["cat"], 99), o["name"] is not None, -o["ships"]))
+    return dict(ships=n_ships, grid=[GUIDE_GX, GUIDE_GY],
+                edge_overall=round(edge_all[0] / edge_all[1], 3) if edge_all[1] else 0, rooms=out)
+
+
+GUIDE_MEASURES = ["n_rooms", "n_armor", "n_hull", "lift_cols", "vents", "decks", "armor_belt", "armor_edge",
+                  "edge_combat", "edge_noncombat", "cut", "travel", "use_rooms", "use_armor", "use_empty"]
+
+
+def hull_guide(ships, build_of, ship_doc):
+    """Per hull flown in the top 100: players, ranks, median layout measures (data/top_ships.json) next to the
+    top-100 median, rooms per ship by category, builds, and the 'typical layout': per hull tile, how many of the
+    hull's players have a room of each category (or armor / lift / vent) there (data/top_hulls.json; grid =
+    {category: flat [x, y, players, x, y, players, ...]})."""
+    keys = [m[0] for m in ship_doc["measures"]] if ship_doc else []
+    idx = {k: i for i, k in enumerate(keys)}
+    vals = (ship_doc or {}).get("ships", {})
+
+    def med(ranks, k):
+        v = [vals[str(r)][idx[k]] for r in ranks if str(r) in vals and vals[str(r)][idx[k]] is not None]
+        return round(statistics.median(v), 4) if v else None
+    by_hull = defaultdict(list)
+    for s in ships:
+        by_hull[s.lay["ship_id"]].append(s)
+    all_ranks = [s.lay["rank"] for s in ships]
+    all_cats = Counter(r["cat"] for s in ships for r in s.rooms)
+    hulls = []
+    for sid, group in by_hull.items():
+        group.sort(key=lambda s: s.lay["rank"])
+        ranks = [s.lay["rank"] for s in group]
+        grid = defaultdict(Counter)                 # what -> (x, y) -> players
+        cats = Counter()
+        for s in group:
+            for r in s.rooms:
+                cats[r["cat"]] += 1
+                for yy in range(r["y"], r["y"] + r["h"]):
+                    for xx in range(r["x"], r["x"] + r["w"]):
+                        grid[r["cat"]][(xx, yy)] += 1
+            for what, tiles in (("armor", s.armor), ("lift", s.lift_cells), ("vent", s.vents)):
+                for t in tiles:
+                    grid[what][t] += 1
+        tro = [s.lay.get("trophies") for s in group if s.lay.get("trophies") is not None]
+        hulls.append(dict(
+            ship_id=sid, name=group[0].lay["ship_name"], players=len(group), ranks=ranks,
+            median_rank=statistics.median(ranks), trophies=statistics.median(tro) if tro else None,
+            levels=sorted({s.lay.get("ship_level") for s in group if s.lay.get("ship_level") is not None}),
+            measures={k: med(ranks, k) for k in GUIDE_MEASURES if k in idx},
+            cats={c: round(v / len(group), 2) for c, v in cats.most_common()},
+            builds=Counter(build_of.get(r) for r in ranks if build_of.get(r)).most_common(),
+            grid={w: [v for (x, y), n in sorted(t.items()) for v in (x, y, n)] for w, t in grid.items()}))
+    hulls.sort(key=lambda h: (-h["players"], h["median_rank"]))
+    return dict(ships=len(ships), measures=[m for m in (ship_doc or {}).get("measures", []) if m[0] in GUIDE_MEASURES],
+                all={"measures": {k: med(all_ranks, k) for k in GUIDE_MEASURES if k in idx},
+                     "cats": {c: round(v / len(ships), 2) for c, v in all_cats.most_common()}},
+                hulls=hulls)
+
+
+def write_guides(out_dir, ships, an, ship_doc, updated):
+    """Write data/top_rooms.json (room guide) and data/top_hulls.json (hull guide), loaded by the Top 100 page's
+    Room guide and Hull guide tabs when opened. an = the top_analysis.json document (builds, crew_access)."""
+    build_of = {b["rank"]: b["build"] for b in (an.get("builds") or {}).get("ships", [])}
+    cut_of = {int(k): {tuple(t) for t in v} for k, v in ((an.get("crew_access") or {}).get("per_ship") or {}).items()}
+    stamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+    for name, doc in (("top_rooms.json", room_guide(ships, build_of, cut_of)),
+                      ("top_hulls.json", hull_guide(ships, build_of, ship_doc))):
+        with open(os.path.join(out_dir, name), "w", encoding="utf-8") as f:
+            json.dump(dict(updated=stamp, data_updated=updated, **doc), f, ensure_ascii=False, separators=(",", ":"))
+
+
 # ------------------------------------------------------------------ the optimizer page's part
 PAGE_KEYS = ("updated", "patterns", "priors", "recommend")
 
@@ -1479,6 +1650,8 @@ def main():
     ap.add_argument("--perturb", default="1,2,4,8,16,32,1,3,6,12", help="scramble strengths (random moves) for the comparisons")
     ap.add_argument("--page-data", action="store_true", help="only write top_page.json (the optimizer page's part of "
                     "top_analysis.json) and stop")
+    ap.add_argument("--guides", action="store_true", help="only write the room and hull guides (top_rooms.json, "
+                    "top_hulls.json) from the saved top_layouts.json, top_analysis.json and top_ships.json, and stop")
     ap.add_argument("--engine-vs-top", metavar="BENCH_JSON", help="only write the Engine vs top 100 comparison to "
                     "data/top_engine.json, from a tools/benchmark_top.py --save file (its 'top' config), and stop")
     a = ap.parse_args()
@@ -1487,6 +1660,8 @@ def main():
     if a.engine_vs_top:
         return patch_engine_vs_top(a.engine_vs_top, a.out_dir, a.ships)
     src = a.raw or os.path.join(a.out_dir, "top_layouts.json")
+    if a.guides and a.raw:
+        ap.error("--guides re-uses the saved data: leave out --raw")
     with open(src, encoding="utf-8") as f:
         data = json.load(f)
     with open(a.ships, encoding="utf-8") as f:
@@ -1501,6 +1676,13 @@ def main():
         ships.append(Ship(l, s["hull"]))
     print(f"{len(ships)} top layouts with a known hull ({nohull} without)")
     updated = data.get("updated") or time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+    if a.guides:
+        docs = {}
+        for k in ("top_analysis", "top_ships"):
+            with open(os.path.join(a.out_dir, k + ".json"), encoding="utf-8") as f:
+                docs[k] = json.load(f)
+        write_guides(a.out_dir, ships, docs["top_analysis"], docs["top_ships"], updated)
+        return print(f"Wrote top_rooms.json, top_hulls.json in {a.out_dir}")
     with open(os.path.join(a.out_dir, "top_layouts.json"), "w", encoding="utf-8") as f:
         json.dump({"updated": updated, "fields": ["x", "y", "w", "h", "type", "short", "name"], "layouts": lays},
                   f, ensure_ascii=False, separators=(",", ":"))
@@ -1542,9 +1724,10 @@ def main():
     if evt:
         save_engine_vs_top(out, evt)
     drop_stale_engine(out, updated)
-    write_ship_measures(a.out_dir, ships, result["patterns"], updated)
+    ship_doc = write_ship_measures(a.out_dir, ships, result["patterns"], updated)
+    write_guides(a.out_dir, ships, result, ship_doc, updated)
     write_page_data(a.out_dir)
-    print(f"Wrote top_layouts.json, top_analysis.json, top_page.json, top_ships.json in {a.out_dir}")
+    print(f"Wrote top_layouts.json, top_analysis.json, top_page.json, top_ships.json, top_rooms.json, top_hulls.json in {a.out_dir}")
 
 
 if __name__ == "__main__":
