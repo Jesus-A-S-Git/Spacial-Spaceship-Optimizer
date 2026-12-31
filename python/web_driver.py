@@ -1438,3 +1438,173 @@ def score_breakdown(cfg_json, source_path, emit_fn):
     final = "final" in m.finalize.__code__.co_varnames
     fin = (m.finalize(st, final=True) if final else None) or res
     emit(dict(type="scored", id=rid, layout=layout_json(m, res), problems=probs, terms=_score_terms(m, fin, final)))
+
+
+# ---------------------------------------------------------------- layout details (read-only, for the page's overlays)
+# The page's layout overlays (walking time per room, cut-off and detour rooms) and the per-term score split of
+# "Compare two layouts". Nothing here changes how the engine searches or scores: it only re-reads a finished layout
+# with the engine's own helpers (finalize, the walking graph and Dijkstra of finalize's reach metrics).
+
+# The score of finalize() (final=False, as the search sees it) split into its terms; same split as
+# tools/analyze_top.py SCORE_TERMS (weight constant, info key or function of (info, state), sign).
+SCORE_TERMS = [
+    ("armor value", [("W_ARMOR", "arm_sum", 1)]),
+    ("rooms without armor", [("W_UNARMORED", "unarmored_rooms", -1), ("W_PRIORITY_UNARMORED", "unarmored_priority", -1)]),
+    ("armor outside the room's range", [("W_ARMOR_UNDER", "range_under", -1), ("W_ARMOR_OVER", "range_over", -1)]),
+    ("armor touching no combat room", [("W_FLOAT", "floating", -1)]),
+    ("cut-off combat room pairs", [("W_DISC", "unreach", -1)]),
+    ("combat-room travel", [("W_TRAVEL", "avg", -1)]),
+    ("worst trip (reach)", [("W_REACH", "reach_avg", -1), ("W_REACH_MAX", "reach_max", -1)]),
+    ("detours", [("W_DETOUR", "detour_avg", -1), ("W_DETOUR_MAX", "detour_max", -1)]),
+    ("corridor tiles", [("W_GAP", "corridor", -1)]),
+    ("lift count", [("W_LIFT_COUNT", lambda i, s: len(s["lifts"]), -1)]),
+    ("lift placement", [("W_LIFT", "lift_pen", -1), ("W_LTOUCH", "lift_touch_bad", -1), ("W_LIFT_BALANCE", "lift_balance_pen", -1)]),
+    ("useless vents", [("W_VENT", "vent_pen", -1)]),
+    ("empty tiles and runs", [("W_EMPTY", "empty_unused", -1), ("W_POCKET", "pockets", -1), ("W_RUN", "long_extra", -1), ("W_ISO", "iso", -1)]),
+    ("corners", [("W_CORNER", lambda i, s: 0.5 * (i["cmax"] + i["cavg"]), -1)]),
+    ("priority spread", [("W_SPREAD", "spread", 1)]),
+    ("centre", [("W_CENTER", "center_dist", -1)]),
+    ("resource rooms off r tiles", [("W_RES_OFF", "res_off", -1)]),
+    ("learned room patterns", [("W_PATTERN", "pattern", 1), ("W_BOOST", "boosted", 1), ("W_GATE", "gate", 1)]),
+    ("top-50 habits (shell, grouped rooms, lift density)", [
+        ("W_SHELL", lambda i, s: i["shell"] if i["unreach"] == 0 else 0.0, 1),
+        ("W_NC_CLUSTER", lambda i, s: i["nc_alone"] if i["unreach"] == 0 else 0.0, -1),
+        ("W_LIFT_DENSITY", lambda i, s: i["lift_density_pen"] if i["unreach"] == 0 else 0.0, -1)]),
+]
+
+
+def score_split(m, st, info, score):
+    """[(term, points)] of a finalize() result (final=False); 'other' holds what the split does not cover (~0)."""
+    out = []
+    for label, parts in SCORE_TERMS:
+        v = 0.0
+        for w, key, sign in parts:
+            try:
+                f = key(info, st) if callable(key) else info.get(key, 0.0) or 0.0
+            except (KeyError, TypeError):
+                f = 0.0
+            v += sign * float(getattr(m, w, 0.0) or 0.0) * float(f)
+        out.append((label, v))
+    out.append(("other", score - sum(v for _, v in out)))
+    return out
+
+
+def room_trips(m, st, g):
+    """Walking time from each room to the combat rooms on the finished grid `g`, exactly as finalize's reach
+    metrics walk (armor, filler rooms and non-combat rooms block; with game-like walking crew walk through every
+    room). One dict per room in the engine's room order:
+      trip_avg  average trip to the other combat rooms (only routes that exist)
+      trip_max  worst trip (to a combat room, or for a combat room also to a non-combat room with game-like walking)
+      worst_to  the room that worst trip goes to
+      detour    worst trip beyond the most direct route (straight across plus the lift steps the height needs);
+                a cut-off combat pair counts CORNER_UNREACHABLE, as in the score
+      cut       combat rooms with no route to / from this room
+    Non-combat rooms get None without game-like walking (crew do not walk to them then)."""
+    occ = m.occupancy(st)
+    if occ is None:
+        return None
+    tiles, lifts, vents = occ
+    pos = st["pos"]
+    NC, NR = m.NC, m.NR
+    walk = set(lifts) | m.floor_tiles(pos)
+    walk.update((x, y) for y, row in enumerate(g) for x, c in enumerate(row) if c == ".")
+    walk_nc = bool(getattr(m, "WALK_NONCOMBAT", False))
+    nc_reps = [(pos[r][0] + (m.ROOMS[r][2] - 1) // 2, pos[r][1] + m.ROOMS[r][3] - 1) for r in range(NC, NR)] if walk_nc else []
+    if nc_reps:
+        reps = m.reps_of(pos)
+        vl = m.vent_links(pos, vents, tiles)
+        extra = set(reps) | set(nc_reps)
+        for _, links in vl:
+            for ft, _, _ in links:
+                extra.add(ft)
+        adj = m.build_graph(walk, lifts, extra, vl)
+    else:
+        adj, reps, vl = m.make_graph(pos, lifts, vents, tiles, walk)
+    nodes, idx, nbr = m.index_graph(adj)
+    anc = list(reps) + list(nc_reps)                 # anchors: combat rooms, then non-combat rooms (if walked)
+    ids = [idx.get(t) for t in anc]
+    vstep = 1 + m.LIFT_COST
+    unreach_cost = float(getattr(m, "CORNER_UNREACHABLE", 60.0))
+    inf = float("inf")
+    # dist[i][k]: combat room i -> anchor k (inf: no route)
+    targets = {k for k in ids if k is not None}
+    dist = []
+    for i in range(NC):
+        if ids[i] is None:
+            dist.append([inf] * len(anc))
+            continue
+        d, _ = m.dijkstra_idx(ids[i], nbr, targets)
+        dist.append([d[k] if k is not None else inf for k in ids])
+
+    def direct(a, b):
+        return abs(anc[a][0] - anc[b][0]) + vstep * abs(anc[a][1] - anc[b][1])
+
+    out = [None] * NR
+    for a in range(len(anc)):
+        r = a if a < NC else NC + (a - NC)         # (anchor order = room order)
+        trips, worst, worst_to, det, cut = [], 0.0, None, 0.0, 0
+        for i in range(NC):
+            if i == a:
+                continue
+            dd = dist[i][a] if a >= NC else dist[a][i]
+            if dd == inf:
+                cut += 1
+                if a < NC:
+                    det = max(det, unreach_cost)
+                continue
+            trips.append(dd)
+            if dd > worst:
+                worst, worst_to = dd, i
+            det = max(det, dd - direct(a, i))
+        if a < NC and nc_reps:                     # a combat room's worst trip also counts the non-combat rooms
+            for k in range(NC, len(anc)):
+                dd = dist[a][k]
+                if dd == inf:
+                    continue
+                if dd > worst:
+                    worst, worst_to = dd, k
+                det = max(det, dd - direct(a, k))
+        out[r] = dict(trip_avg=sum(trips) / len(trips) if trips else None, trip_max=worst,
+                      worst_to=_room_name(m, worst_to) if worst_to is not None else None, detour=det, cut=cut)
+    return out
+
+
+def layout_details(cfg_json, source_path, emit_fn):
+    """Read-only details of one or more layouts (cfg["layouts"] = [{pos, lifts, vents}], rooms in the engine's
+    order) under the current settings, for the page's overlays and Compare two layouts. Emits {type: "details", id,
+    items: [{score, final_score, terms: [[term, points]], rooms: [room_trips entry or None], problems}]}; an item
+    is {problems: [...]} only when the layout is not legal here."""
+    emit = _tool_emit(emit_fn)
+    cfg = json.loads(cfg_json)
+    rid = cfg.get("id")
+    items = []
+    lays = cfg.pop("layouts", None)              # (not part of the engine setup: the tools' engine is reused)
+    if lays is None:
+        lays = [cfg.get("layout") or {}]
+    try:
+        m = _tool_module(cfg, source_path)
+        for lay in lays[:6]:
+            st = _state_from(m, lay)
+            probs = layout_problems(m, st)
+            if probs and not (len(probs) == 1 and "more than the" in probs[0]):
+                items.append(dict(problems=probs))
+                continue
+            res = m.finalize(st)
+            if not res:
+                items.append(dict(problems=probs or ["The engine could not score this layout."]))
+                continue
+            score, g, info = res
+            terms = score_split(m, st, info, score)
+            final_score = score
+            if "final" in m.finalize.__code__.co_varnames:
+                fin = m.finalize(st, final=True)
+                if fin:
+                    final_score, g, _ = fin
+            if abs(final_score - score) > 1e-9:
+                terms.append(("bonus rooms (shown score only)", final_score - score))
+            items.append(dict(score=score, final_score=final_score, terms=[[k, v] for k, v in terms],
+                              rooms=room_trips(m, st, g), problems=probs))
+    except (ValueError, KeyError, TypeError) as e:
+        emit(dict(type="tool_error", id=rid, message=str(e)))
+        return
+    emit(dict(type="details", id=rid, items=items))

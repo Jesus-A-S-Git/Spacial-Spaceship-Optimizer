@@ -34,7 +34,9 @@ async function handle(msg) {
     const py = await getPython();
     // start = a search (web_driver.run); score / edits = the layout tools (score one given layout, or find its
     // best single hand edits; web_driver.score_layout / suggest_edits), answered with "scored" / "edits"
-    const entry = { start: "run", score: "score_layout", edits: "suggest_edits", terms: "score_breakdown" }[msg.type];   // terms: layout editor
+    // terms = the layout editor's score split (web_driver.score_breakdown); details = read-only per-room walking times
+    // and the score split (web_driver.layout_details: overlays, Compare two layouts)
+    const entry = { start: "run", score: "score_layout", edits: "suggest_edits", terms: "score_breakdown", details: "layout_details" }[msg.type];
     if (!entry) return;
     py.globals.set("CFG_JSON", JSON.stringify(msg.type === "start" ? msg.cfg : Object.assign({}, msg.cfg, { id: msg.id })));
     py.globals.set("EMIT", (s) => postMessage(JSON.parse(s)));

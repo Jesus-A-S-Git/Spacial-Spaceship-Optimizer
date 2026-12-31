@@ -25,6 +25,9 @@ ship-optimizer-site/
 │   ├── top.js                   top-100 data: hull matching, starting layouts
 │   ├── recommend.js             room recommender: rooms for a build, scaled to the hull, limited to its ship level
 │   ├── layoutio.js              layout text: Copy coordinates and its inverse (Import a layout), room-list matching
+│   ├── share.js                 share links (layout in the URL hash) and the search history store
+│   ├── overlays.js              layout overlays (walking time, armor coverage, cut-off rooms) and the two-layout diff
+│   ├── results.js               results-area extras: overlays, Compare two layouts, share link, PNG / print, history
 │   ├── analyze.js               Top 100 page charts and layout gallery
 │   ├── analyzeguides.js         Top 100 page: Room guide, Hull guide and Trends tabs (line charts)
 │   ├── shipmeasures.js          per-layout measures of one ship (Top 100 page, Compare your ship)
@@ -56,6 +59,8 @@ ship-optimizer-site/
 │   ├── benchmark_top.py         measures how close the optimizer gets to real top ships (16 ships, 4 setups); --save / --compare check engine changes
 │   ├── test_layout_tools.py     checks the layout tools (score an imported layout, suggested edits, clean-up only)
 │   ├── test_layoutio.js         checks that Import a layout reads Copy coordinates (and variations) back exactly
+│   ├── test_layout_details.py   checks the overlays' walking times and the score split (web_driver.layout_details)
+│   ├── test_share.js            checks share links, the search history and the overlays / diff helpers
 │   ├── test_shipmeasures.js     checks js/shipmeasures.js against the Python measures on every top layout
 │   ├── test_recommend.js        checks the room recommender
 │   ├── test_history_guides.py   checks the Trends, Room guide and Hull guide data against the main analysis
@@ -81,6 +86,9 @@ The optional `--top50` and `--learn` (numpy) modes of the optimizer are command-
 **Advanced** holds armor/lift/vent settings, scoring weights and search details. Before the first search the results
 area shows a short getting-started guide; afterwards it shows the layout, with *Copy coordinates* first.
 The room list can be cleared, copied as text and pasted back (for example to keep several builds).
+Under the layout: overlays on the picture (walking time, armor coverage, cut-off rooms), *Compare two layouts*, a
+share link, PNG and print, and the search history (see [Overlays, Compare two layouts, share links, pictures,
+history](#overlays-compare-two-layouts-share-links-pictures-history)).
 
 Your own layouts: *Import a layout* (beside *Copy coordinates*, or *Import it* in the getting-started guide) reads a
 layout pasted as text (your ship as it is in the game, or a result you copied earlier and changed by hand), scores it
@@ -219,6 +227,62 @@ helps, *Clean up this layout* still can: it also tries several edits in a row.
 `python3 tools/test_layout_tools.py` checks both engine entry points on real top-100 layouts: scores equal the
 engine's, problems are named, every listed edit re-scores to its gain, *Look longer* goes on, and the clean-up only
 run never ends worse than the imported layout.
+
+## Overlays, Compare two layouts, share links, pictures, history
+
+Everything here is in the results area under the layout and only reads layouts: the engine's search is unchanged.
+
+**Overlays.** The buttons above the picture (*Show: Rooms / Walking time / Armor coverage / Cut-off & detours*,
+remembered in this browser) draw over the layout; a legend below the picture explains the colours, and pointing at a
+room gives its numbers.
+
+* *Walking time*: each room coloured (one blue ramp, dark = short) by its average walking time to the other combat
+  rooms; the number on it is that time. Hover: average trip, worst trip and where to, worst detour, combat rooms it has
+  no route to. A combat room with no route at all is red; a non-combat room crew cannot reach is grey and dashed.
+* *Armor coverage*: the armor tiles touching each room (sides, not corners, as the engine counts) against its sweet
+  spot: below (orange, `-`), in it (green), above (blue, `+`); non-combat rooms grey.
+* *Cut-off & detours*: combat rooms cut off from others (red, `x3` = no route to 3 combat rooms), rooms with a worst
+  detour of 20+ tiles (yellow), short detours (plain), non-combat rooms crew cannot reach (grey, dashed).
+
+The walking numbers come from `web_driver.layout_details` (tool worker, `details`): it walks the finished grid exactly
+as `finalize()` does for its reach metrics (armor, filler and non-combat rooms block; game-like walking walks through
+every room), Dijkstra from every combat room. The per-room worst trips and detours average to the layout's own
+`reach_avg` / `detour_avg` and the cut-off counts give its unreachable pairs (`python3 tools/test_layout_details.py`
+checks this on real top-100 layouts, with game-like walking on and off). Walking overlays need the layout's own hull
+and room list in the settings; armor coverage works for every layout.
+
+**Compare two layouts** (under *Compare the found layouts*, when there are two tabs or more): pick any two tabs (Best,
+Alt, Imported, Edited, Shared, History; *Swap* turns them round). It shows the score change and how many rooms moved,
+a picture of the second layout with each moved room's old place dashed (gold), its new place (blue) and an arrow,
+lifts and vents added or removed, the list of moved rooms, the numbers of both side by side with the change (better
+in green), and the **score by term**: the engine's score split into its parts (`web_driver.score_split`, the same
+split as `tools/analyze_top.py` `score_terms`; armor value, rooms without armor, sweet spot misses, detours, empty
+tiles, learned patterns ...; *bonus rooms (shown score only)* is the 2x2 / bonus-room reward the shown score adds),
+biggest change first, totals = the shown scores. Identical rooms are paired by position, so two Bedrooms that swapped
+places are no move.
+
+**Copy share link** (beside *Copy coordinates*): a link to this page with the layout in the hash
+(`index.html#layout=z...`): hull (grid rows, run-length coded, and the ship's name), room list (name, type, size,
+count, armor sweet spot, level), armor count and the layout (room positions, lifts, vents), as compact JSON,
+compressed (`deflate-raw`, base64url; about 650 characters for a 28-room ship, 1,250 for 62 rooms on a 62x24 hull).
+Opening it sets the hull, room list and armor count to the link's (a note offers *Undo: put my hull and room list
+back*), then imports the layout through *Import a layout* as the **Shared** tab, scored with your scoring settings
+(the note says when that differs from the score when shared). Armor and bonus rooms are placed by the engine, as for
+any import. A cut-off, changed or foreign link is refused with a plain message (`Share.decode`: checks the version,
+the sizes, that every room is on the hull and that the positions match the room list; at most 30,000 characters and
+200 KB unpacked); links over 8,000 characters still copy but the message warns that some apps cut long links.
+`node tools/test_share.js` checks the round trip (link -> import gives the very same state) on real top-100 hulls.
+
+**Download picture (PNG)**: the picture as shown (with the overlay, if one is on) at twice the size, with a title
+line (ship, tab, score, overlay). **Print view** (or the browser's Print): a print-friendly page with a title line,
+the picture, its legends, the numbers and the room coordinates; settings, buttons and the other boxes are left out.
+
+**Search history** (above the tabs): the best layout of each finished or stopped search (and clean-up), with date,
+time spent, cores and score, kept in this browser (`SearchHistory`, `localStorage` `shipOptimizerHistory.v1`: 8 per
+hull, 12 hulls, about 1.5 MB at most; the oldest go first, and when the storage is full only the newer half is kept).
+Your hull now is listed first and the best of each hull is starred. *Open* shows one as the **History** tab (an own
+tab, re-scored with the current scoring settings when they changed); for another hull or room list it first sets
+those (with *Undo*). *Remove* and *Clear history* delete entries. A layout found again replaces its older entry.
 
 ## Room recommender (rooms for a build)
 
