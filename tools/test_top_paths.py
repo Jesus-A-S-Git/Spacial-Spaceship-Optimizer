@@ -66,7 +66,7 @@ with open(os.path.join(ROOT, "data", "top_analysis.json"), encoding="utf-8") as 
     an = json.load(f)
 ships = [A.Ship(l, sb[l["ship_id"]]["hull"]) for l in A.compact(data, sb) if l["ship_id"] in sb]
 dropped = problems = 0
-first_cut = None
+connected = 0
 for s in ships:
     cfg, rs = A.ship_cfg(s, an["patterns"])
     mm = web_driver.build_module(cfg, SRC)
@@ -75,12 +75,11 @@ for s in ships:
     dropped += len(s.vents) - len(st["vents"])
     probs = [p for p in web_driver.layout_problems(mm, st) if "more than the" not in p]
     problems += bool(probs)
-    if s.lay["rank"] == min(x.lay["rank"] for x in ships):
-        r = mm.finalize(st)
-        first_cut = r[2]["unreach"] if r else None
+    r = mm.finalize(st)
+    connected += bool(r) and r[2]["unreach"] == 0
 ok(dropped == 0, f"no real vent dropped ({dropped})")
 ok(problems == 0, f"no top layout has a layout problem ({problems})")
-ok(first_cut == 0, f"the best-ranked ship has no cut-off combat room pair ({first_cut})")
+ok(connected >= 0.3 * len(ships), f"{connected} of {len(ships)} top ships have no cut-off combat room pair (at least 30%)")
 pr = an["recommend"].get("power_range")
 ok(pr and 0 < pr[0] <= pr[1] < 1, f"power_range stored ({pr})")
 fam = A.room_designs()

@@ -1896,6 +1896,8 @@ def apply_op(st, rng, op, combat_only=False, node=None):
     nr = node if (node is not None and node < NR) else None
     nl = node - NR if (node is not None and node >= NR and node - NR < len(s["lifts"])) else None
     anchors = set()
+    if op in (6, 7, 8) and not s["lifts"]:   # moves of an existing lift: none to move (some top ships fly without one)
+        return st
     if op == 0:                       # local nudge
         r = nr if nr is not None else rng.choice(pool)
         x, y = pos[r]

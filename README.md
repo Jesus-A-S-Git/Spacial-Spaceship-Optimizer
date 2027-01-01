@@ -973,11 +973,11 @@ optimizer learned:
   about 6 s for 99 ships). A scatter plot (log-scaled score, hover or tap a dot, arrow keys, *Show as a table*) shows
   score against rank or trophies, or score per room; *Mark a hull* picks out one hull's ships. Spearman's rho with a
   5000-shuffle permutation test, over all ships and within hulls flown by 4+ players (shuffled only inside each hull,
-  so the hull and room list do not stand in for rank). On the current data there is **no link**: rho +0.02 with rank
-  (p 0.85), +0.02 with trophies, -0.10 within hulls (9 hulls, 69 ships). The page says so plainly: rank depends on crew,
+  so the hull and room list do not stand in for rank). On the current data there is **no link**: rho -0.13 with rank
+  (p 0.20), -0.13 with trophies, -0.17 within hulls (8 hulls, 63 ships; data of 1 Jan 2027, 95 ships). The page says so plainly: rank depends on crew,
   room levels, research and how the player fights, none of which the layout score sees. *Which parts of the score go
-  with rank* tests each score term (with q-values): better-ranked ships lose more points to armor outside a room's
-  range (rho -0.30, q 0.02), the only clear one; they do not score better in sum.
+  with rank* tests each score term (with q-values): none is clear on the
+  current data (the strongest, empty tiles and runs, has q 0.16); better-ranked ships do not score better in sum.
 * `tools/insights_top.py` runs in the Action after the loadouts (`--only planner,digest,score` picks parts).
   `PYTHONHASHSEED=0 python3 tools/test_insights.py` and `node tools/test_insights.js` check it.
 * **Download CSV** (above every table): the table as shown (current filter and view), UTF-8 with a BOM so
@@ -1025,11 +1025,12 @@ optimizer learned:
   scored with the engine's own score, split into its terms (the engine places armor on the players' layouts too: on the
   median ship all of it lands on the player's own armor tiles, at least 90% on every ship). `benchmark_top.py --into` refreshes it from its `top` config;
   `analyze_top.py --engine-vs-top saved.json` adds it from a `--save` file. Results (16 ships x 40 s, seeds 1-3,
-  48 runs, with armor beside non-combat rooms and the page's gate weights): the engine beats 44 of 48 player layouts on
-  its own score (median +2175; it loses the other 4 by 680-900). Most of the margin is crew-path
-  terms the players ignore (cut-off pairs +3595 on average, detours +370), but without any crew-path term it still wins
-  37 of 48 (rooms without armor +229, armor outside its range +120). Re-run after top layouts were read as the game
-  builds them (one-tile lifts, stacked vents, command rooms as non-combat). So the search finds what the score asks for, and
+  48 runs, with armor beside non-combat rooms and the page's gate weights): the engine beats 37 of 48 player layouts on
+  its own score (median +3763; it loses the other 11 by 224-728). Most of the margin is crew-path
+  terms the players ignore (cut-off pairs +5797 on average, detours +364); without any crew-path term it wins only
+  22 of 48, and the players come out ahead on armor (rooms without armor -188, armor value -119, armor outside its
+  range -70 on average). Re-run on the data of 1 Jan 2027 after top layouts were read as the game builds them
+  (one-tile lifts, stacked vents, command rooms as non-combat). So the search finds what the score asks for, and
   the differences below come from the score: the engine uses 1 lift column (players 2) that runs 80% of the hull height
   (players 64%), almost no vents (median 0, players 4; none on the hull edge, players 33%), puts a Security Gate beside
   a lift less often (median 67%, players: every one), puts 28% of its armor on the hull edge (players 13%) and 56% in

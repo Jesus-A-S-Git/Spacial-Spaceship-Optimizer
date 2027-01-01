@@ -1,91 +1,91 @@
-# Top 100: what changed (2026-12-02 to 2026-12-16)
+# Top 100: what changed (2026-12-16 to 2027-01-01)
 
-Trophies to be in the top 100: 5120 then 5879. Median 5180 then 6233, top 5357 then 6919. (A big jump in trophies usually means a new season started, not that everyone got better.)
+Trophies to be in the top 100: 5879 then 5073. Median 6233 then 5127, top 6919 then 5216. (A big jump in trophies usually means a new season started, not that everyone got better.)
 
-**25 new players** in the top 100, 26 left; 74 stayed.
+**56 new players** in the top 100, 60 left; 39 stayed.
 
 ## New in the top 100
 
 | Rank | Player | Hull | Trophies |
 |---:|---|---|---:|
-| 27 | изумрудный лис | Federation Assault Titan Extended | 6437 |
-| 34 | hypnokoupos | Fleetbreaker's Wrath Extended | 6394 |
-| 36 | bobs61 | Thunderbird 2 Extended | 6359 |
-| 38 | KapnKronik | Celestial Lance Extended | 6336 |
-| 41 | Barry9 | Storm Lance Extended | 6310 |
-| 44 | Bran | Conjoint Flagship Extended | 6290 |
-| 46 | Oranbos | Eclipse Titan Extended | 6278 |
-| 48 | Vexinite | Cyber-Titan Extended | 6257 |
-| 56 | Sallyface34 | Fleetbreaker's Wrath Extended | 6166 |
-| 57 | Tyardion | Fleetbreaker's Wrath Extended | 6162 |
-| 60 | Shrimpfrie | Federation Assault Titan Extended | 6108 |
-| 61 | Starman Smith | Fleetbreaker's Wrath Extended | 6105 |
-| 62 | ykt51 | Storm Lance Extended | 6100 |
-| 68 | PhantomX | Dragonstar Flagship Extended | 6053 |
-| 75 | Super Doraemon | Eclipse Titan Extended | 6004 |
-| | ...and 10 more | | |
+| 1 | blueUrbanSky | Thunderbird 2 Extended | 5216 |
+| 6 | lord stella | Thunderbird 2 Extended | 5201 |
+| 12 | Koala7 | PSS Millennium Titan Extended | 5192 |
+| 14 | .ENMY. | Thunderbird 2 Extended | 5186 |
+| 15 | 胡毛 | Fleetbreaker's Wrath Extended | 5185 |
+| 20 | 進擊の巨人\_hypосrіtеV | Fleetbreaker's Wrath Extended | 5177 |
+| 23 | 安静a | Fleetbreaker's Wrath Extended | 5172 |
+| 24 | wuran | Fleetbreaker's Wrath Extended | 5169 |
+| 25 | hi im new | Fleetbreaker's Wrath Extended | 5168 |
+| 27 | Kosi20s | Conjoint Flagship Extended | 5167 |
+| 28 | Daiquiri Wez | The Ultimate Dishtroyer Extended | 5165 |
+| 31 | 亞虎刃﹏SuigetsuV | Fleetbreaker's Wrath Extended | 5160 |
+| 35 | GGKK87 | Fleetbreaker's Wrath Extended | 5149 |
+| 38 | Stein's Gate | Fleetbreaker's Wrath Extended | 5149 |
+| 39 | Đạt Thiên | Lost Infected Vessel Extended | 5148 |
+| | ...and 41 more | | |
 
 ## Biggest rank moves
 
-- CarsonFW: #89 to #15 (up 74)
-- azazlikem: #83 to #16 (up 67)
-- Рубиновый лис: #84 to #29 (up 55)
-- Merlin Shmane: #95 to #40 (up 55)
-- Gh3di: #81 to #28 (up 53)
-- 아찔한치치: #71 to #19 (up 52)
-- Master Baku: #12 to #99 (down 87)
-- Raeler: #6 to #81 (down 75)
-- BOBBYBIGBRAIN: #23 to #91 (down 68)
-- WEEDBABYGOKU420: #4 to #71 (down 67)
+- 楠烟: #79 to #7 (up 72)
+- ミ★BlackBird★彡: #98 to #30 (up 68)
+- Weed42069: #66 to #8 (up 58)
+- Chairman Bao: #82 to #32 (up 50)
+- Sallyface34: #56 to #10 (up 46)
+- 碩壯男孩: #80 to #41 (up 39)
+- Ashes\_Joker: #6 to #49 (down 43)
+- EnjoyYourMeal: #31 to #72 (down 41)
+- ～㐈觑/归、£虚: #78 to #100 (down 22)
+- Daedus: #63 to #79 (down 16)
 
 ## Hulls
 
-- Federation Assault Titan Extended: 3 to 5 players (+2)
-- Storm Lance Extended: 1 to 3 players (+2)
-- Summit Starbreaker Extended: 4 to 5 players (+1)
-- Cyber-Titan Extended: 1 to 2 players (+1)
-- Spaceship Extended: 1 to 2 players (+1)
-- Drakian Star Palace Extended: 1 to 2 players (+1)
-- Conjoint Flagship Extended: 11 to 8 players (-3)
-- Qtarian Titan Extended: 2 to 0 players (-2)
-- Gray Titan Extended: 10 to 8 players (-2)
-- PSS Millennium Titan Extended: 2 to 1 players (-1)
-- The Ultimate Dishtroyer Extended: 1 to 0 players (-1)
-- Alpha BWR Extended: 2 to 1 players (-1)
+- Thunderbird 2 Extended: 5 to 8 players (+3)
+- Alpha Piscium Megalith Extended: 4 to 6 players (+2)
+- Visiri Hybrid Titan Extended: 2 to 4 players (+2)
+- BEBOP Extended: 2 to 4 players (+2)
+- Lost Infected Vessel Extended: 0 to 2 players (+2)
+- Fleetbreaker's Wrath Extended: 23 to 24 players (+1)
+- Gray Titan Extended: 8 to 3 players (-5)
+- Storm Lance Extended: 3 to 0 players (-3)
+- Summit Starbreaker Extended: 5 to 2 players (-3)
+- Federation Assault Titan Extended: 5 to 3 players (-2)
+- Dragonstar Flagship Extended: 3 to 1 players (-2)
+- HYDRA龍 Lernaean Titan Extended: 2 to 0 players (-2)
 
 ## Rooms trending
 
 Share of top ships that run the room, and copies per ship.
 
-- Laboratory: 75% to 63% of ships, 0.75 to 0.63 per ship
-- Academy: 18% to 8% of ships, 0.18 to 0.08 per ship
-- Lunar College: 13% to 6% of ships, 0.13 to 0.06 per ship
-- Computer Room: 52% to 59% of ships, 0.52 to 0.59 per ship
-- Security Gate: 60% to 54% of ships, 1.44 to 1.33 per ship
-- Galaxy Gym: 15% to 9% of ships, 0.15 to 0.09 per ship
-- Gym: 23% to 17% of ships, 0.23 to 0.17 per ship
-- Revivification Chamber: 41% to 35% of ships, 0.41 to 0.35 per ship
+- Dog House: 90% to 79% of ships, 0.90 to 0.79 per ship
+- Teleport Repulsor: 27% to 37% of ships, 0.27 to 0.37 per ship
+- Command Center: 34% to 25% of ships, 0.34 to 0.25 per ship
+- Mass Teleporter: 66% to 58% of ships, 0.66 to 0.58 per ship
+- Academy: 8% to 16% of ships, 0.08 to 0.16 per ship
+- Med Bay: 56% to 48% of ships, 0.99 to 0.82 per ship
+- Drone Hangar: 42% to 50% of ships, 0.42 to 0.49 per ship
+- Photon Phaser: 41% to 48% of ships, 0.77 to 0.88 per ship
 
 ## Builds
 
-- Hangar/Boarding hybrid: 16 to 14 ships
-- Laser/Hangar hybrid: 5 to 7 ships
-- Missile build: 14 to 16 ships
-- Boarding build: 1 to 0 ships
-- Boarding/Missile hybrid: 1 to 2 ships
-- Hangar build: 15 to 14 ships
+- Hangar/Laser hybrid: 3 to 8 ships
+- Hangar build: 14 to 10 ships
+- Missile build: 16 to 13 ships
+- Boarding/Missile hybrid: 2 to 0 ships
+- Hangar/Boarding hybrid: 14 to 12 ships
+- Missile/Hangar hybrid: 9 to 11 ships
 
 ## Notable layout reworks
 
-- Рубиновый лис (#84 to #29): new hull, 1 change: Changed hull Qtarian Titan Extended to Thunderbird 2 Extended
-- 和珖 (#11 to #7): rebuilt the layout, 25 changes: Moved Fusion Reactor 14,17 to 23,19; Moved Engine 18,17 to 17,17; Moved Missile Launcher 21,17 to 14,17
-- VINH DA SLAYER (#26 to #20): rebuilt the layout, 44 changes: Moved Aquarium 21,8 to 10,19; Moved Shield Capacitor 18,11 to 21,10; Moved Ship Thrusters 20,11 to 21,13
-- lannerate (#16 to #30): rebuilt the layout, 21 changes: Moved Cloak Generator 27,10 to 34,23; Moved Laboratory 30,10 to 38,17; Moved Mass Teleporter 30,13 to 29,13
-- Somlebed (#69 to #37): rebuilt the layout, 34 changes: Moved Android Studio 31,10 to 31,18; Moved Engine 33,10 to 33,18; Moved Coal Reactor 27,12 to 31,10
-- Jinzura (#70 to #58): rebuilt the layout, 56 changes: Moved Cat House 7,5 to 5,6; Moved Bedroom 9,5 to 11,5; Moved Xmas Tree 14,5 to 34,6
-- 橙子皮7 (#92 to #84): rebuilt the layout, 30 changes: Moved Anti Craft Laser 39,9 to 42,9; Moved Rocket Artillery Launcher 41,9 to 35,18; Moved Shield Capacitor 44,9 to 28,17
-- 大鱼鱼鱼生 (#40 to #90): rebuilt the layout, 23 changes: Moved Anti Craft Laser 19,11 to 17,11; Moved Computer Room 25,11 to 16,27; Moved Cat House 11,16 to 22,11
+- Ashes\_Joker (#6 to #49): new hull, 1 change: Changed hull Gray Titan Extended to BEBOP Extended
+- Vexinite (#48 to #60): new hull, 1 change: Changed hull Cyber-Titan Extended to Pirate Titan Extended
+- 帝皇圣旨号 (#2 to #4): rebuilt the layout, 26 changes: Moved Aquarium 7,7 to 6,8; Moved Teleport Interdictor Gate 11,7 to 8,7; Moved Oven 12,7 to 45,13
+- VINH DA SLAYER (#20 to #5): rebuilt the layout, 36 changes: Moved Shield Capacitor 21,10 to 24,13; Moved Teleport Interdictor Gate 23,11 to 26,14; Moved Ion Cannon 20,16 to 25,19
+- 楠烟 (#79 to #7): rebuilt the layout, 42 changes: Moved Drone Hangar 33,9 to 35,9; Moved Graveyard 38,9 to 30,12; Moved Bedroom 40,9 to 29,17
+- 和珖 (#7 to #11): rebuilt the layout, 33 changes: Moved Missile Launcher 14,17 to 17,19; Moved Engine 17,17 to 14,17; Moved Android Studio 11,19 to 14,19
+- ミ★BlackBird★彡 (#98 to #30): rebuilt the layout, 63 changes: Moved Warehouse 28,2 to 27,2; Moved Bedroom 31,2 to 30,2; Moved Bedroom 34,2 to 33,2
+- lannerate (#30 to #33): rebuilt the layout, 38 changes: Moved Engine 27,7 to 29,23; Moved Shield Overcharger 33,9 to 34,11; Moved Engine 27,10 to 38,21
 
-Players who changed their layout moved a median 7 places up; those who kept it moved 1 down. A rank move also depends on everyone else: read it as a hint, not as the effect of the change.
+Players who changed their layout moved a median 1 places up; those who kept it moved 2 down. A rank move also depends on everyone else: read it as a hint, not as the effect of the change.
 
 Made by tools/insights_top.py from the PixyShip top-100 data.
