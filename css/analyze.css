@@ -220,3 +220,23 @@ ul.pick { list-style: none; margin: 0; padding: 4px; max-height: 70vh; overflow-
   .pickitem { min-height: 40px; }
 }
 #rgCard { scroll-margin-top: 80px; }
+
+/* ---- Loadouts tab, hull gallery, CSV buttons (js/analyzeloadouts.js) ---- */
+.csvbar { display: flex; justify-content: flex-end; margin: 4px 0 -2px; }
+.csvbar .linkbtn { font-size: var(--fs-xs); min-height: 28px; }
+table.lotable tr.grouprow td { font-weight: 600; background: var(--panel2); }
+table.lotable tr.grouprow td.typecell::before { content: ""; }
+td.trendcell { font-size: var(--fs-xs); white-space: nowrap; color: var(--muted); }
+td.trendcell.clear { color: var(--text); font-weight: 600; }
+td.trendcell.maybe { color: var(--text); }
+.dbars .fill.faint { opacity: .4; }
+#loMix { margin-top: 6px; }
+.figlinks { margin-top: 6px; display: flex; flex-wrap: wrap; gap: 6px; }
+#galCopy:empty { display: none; }
+@media (max-width: 600px) {
+  /* the hull gallery: one row that swipes sideways */
+  .minis.hgallery { grid-auto-flow: column; grid-template-columns: none; grid-auto-columns: 86%; overflow-x: auto; scroll-snap-type: x mandatory; padding-bottom: 6px; }
+  .minis.hgallery figure { scroll-snap-align: start; }
+  .csvbar .linkbtn { min-height: 40px; }
+  td.trendcell { white-space: normal; }
+}

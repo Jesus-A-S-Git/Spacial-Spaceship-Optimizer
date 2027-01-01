@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="description" content="How the top 100 Pixel Starships ladder players build their ships: builds, rooms, power, gate placement, layouts, room and hull guides, trends over time, layout types, room pairs, player changes and the closest top ship to yours.">
+  <meta name="description" content="How the top 100 Pixel Starships ladder players build their ships: builds, loadouts by rank and hull size, rooms, power, gate placement, layouts, room and hull guides, trends over time, layout types, room pairs, player changes and the closest top ship to yours.">
   <meta name="color-scheme" content="dark">
   <title>Top 100 Analysis</title>
   <meta name="theme-color" content="#0a0d18">
@@ -29,6 +29,7 @@
       <a href="#overview" role="tab" data-tab="overview">Overview</a>
       <a href="#mine" role="tab" data-tab="mine">Compare your ship</a>
       <a href="#builds" role="tab" data-tab="builds">Builds</a>
+      <a href="#loadouts" role="tab" data-tab="loadouts">Loadouts</a>
       <a href="#ships" role="tab" data-tab="ships">Ships & layouts</a>
       <a href="#placement" role="tab" data-tab="placement">Room placement</a>
       <a href="#rooms" role="tab" data-tab="rooms">Room guide</a>
@@ -43,6 +44,7 @@
     <div class="tabpane" data-tab="overview" hidden>
       <p class="tabintro">The big picture: what the top 100 have in common and what sets the top 10 apart.</p>
     <section class="panel" id="secOverview" hidden>
+      <h2>At a glance</h2>
       <div id="tiles" class="tiles"></div>
     </section>
     <section class="panel" id="secTiers" hidden>
@@ -148,6 +150,51 @@
       <div id="powerDraw" class="hbars"></div>
     </section>
     </div>
+    <div class="tabpane" data-tab="loadouts" hidden>
+      <p class="tabintro">What the top 100 run, room type by room type: weapons, defense, reactors, crew rooms, storage and more, by rank bracket and by hull size, and which rooms go up or down with rank.</p>
+    <section class="panel" id="secLoadRank">
+      <h2>Loadouts by rank</h2>
+      <div id="loMsg" class="muted" role="status" aria-live="polite"></div>
+      <div id="loTiles" class="tiles"></div>
+      <p class="muted">Average per ship in each rank bracket. Shaded: the highest bracket, where the brackets differ by 10% or more.
+        <i>Rooms with rank</i>: whether the count goes up or down with rank (the next section explains the test).</p>
+      <div class="toolbar"><label class="muted" for="loMode">Show</label><select id="loMode"></select></div>
+      <div class="tablewrap free"><table id="loRankTable" class="lotable"></table></div>
+      <p id="loLevelNote" class="muted"></p>
+      <h3>Room mix</h3>
+      <p class="muted">Each bracket's and hull size class's rooms, split into groups (share of all its rooms).</p>
+      <div id="loMix" class="stack"></div>
+      <div id="loMixLegend" class="legend"></div>
+    </section>
+    <section class="panel" id="secLoadTrend">
+      <h2>Which rooms go up or down with rank</h2>
+      <p class="muted">For each room type (and room design, armor, lifts and vents): the rank correlation between a ship's rank and how many it
+        runs (+1 = the better the rank, the more of it; 0 = no link; -1 = the fewer). <i>p</i>: how often shuffling the ranks at random gives a
+        link at least as strong (<span id="loPerms">5000</span> shuffles). <i>q</i>: the same after the check for many tests (Benjamini-Hochberg).
+        <b>Clear</b> = q below 0.1, <b>Maybe</b> = p below 0.05 only. Bars reach the end at &plusmn;0.5.</p>
+      <div id="loTrendTake" class="takeaways"></div>
+      <div class="toolbar"><label class="muted" for="loTrendKind">Test</label><select id="loTrendKind"></select></div>
+      <div id="loTrendBars" class="dbars"></div>
+      <h3>Every test</h3>
+      <div class="tablewrap tall"><table id="loTrendTable"></table></div>
+    </section>
+    <section class="panel" id="secLoadSize">
+      <h2>Loadouts by hull size</h2>
+      <p class="muted">The top hulls cut into three size classes by usable tiles, about a third of the ships in each. Top hulls are close in size,
+        so the classes differ by a few dozen tiles only. The mode above (rooms, ships with it, tiles, level) applies here too.</p>
+      <div class="tablewrap free"><table id="loSizeTable" class="lotable"></table></div>
+      <h3>Hull size and rank together</h3>
+      <p class="muted">Rooms per ship of one group, per hull size class and rank bracket (ships in the cell in brackets: small cells are noisy).</p>
+      <div class="toolbar"><label class="muted" for="loGroup">Group</label><select id="loGroup"></select></div>
+      <div class="tablewrap free"><table id="loGrid"></table></div>
+    </section>
+    <section class="panel" id="secLoadShips">
+      <h2>Every ship's loadout</h2>
+      <p class="muted">Rooms per group, armor tiles, lift columns and vents of every top ship. Click a player to see the layout.</p>
+      <div class="toolbar"><label class="muted" for="loShipFilter">Ships</label><select id="loShipFilter"></select></div>
+      <div class="tablewrap tall"><table id="loShips"></table></div>
+    </section>
+    </div>
     <div class="tabpane" data-tab="ships" hidden>
       <p class="tabintro">The hulls top players fly and their actual layouts. Open any hull in the optimizer to start from these layouts.</p>
     <section class="panel" id="secHulls" hidden>
@@ -161,6 +208,7 @@
         <select id="galPick" aria-label="Player"></select>
         <a id="galOpen" class="btnlink" href="#">Open this hull in the optimizer</a>
         <a id="galCompare" class="btnlink" href="#mine">Compare with the top 100</a>
+        <span id="galCopy"></span>
       </div>
       <div id="galInfo" class="muted"></div>
       <div id="galBuild" class="buildlabel"></div>
@@ -265,7 +313,7 @@
     </section>
     </div>
     <div class="tabpane" data-tab="hullguide" hidden>
-      <p class="tabintro">Every hull flown in the top 100: how many players fly it, how they lay it out compared with the whole top 100, their room mix, a typical layout of the hull, and its best-ranked layouts.</p>
+      <p class="tabintro">Every hull flown in the top 100: how many players fly it, how they lay it out compared with the whole top 100, their room mix, a typical layout of the hull, the tiles where most of its players agree, and every layout on it side by side.</p>
     <section class="panel" id="secHullGuide">
       <h2>Hull guide</h2>
       <div id="hgMsg" class="muted" role="status" aria-live="polite"></div>
@@ -474,6 +522,8 @@
   <script src="js/analyzeguides.js"></script>
   <script src="js/layouttypes.js"></script>
   <script src="js/analyzetypes.js"></script>
+  <script src="js/share.js"></script>
+  <script src="js/analyzeloadouts.js"></script>
   <script src="js/taptip.js"></script>
 </body>
 </html>

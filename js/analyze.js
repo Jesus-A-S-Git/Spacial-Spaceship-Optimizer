@@ -554,6 +554,7 @@ function gallery(lays) {
     $("galLegend").replaceChildren(...ROOM_CATEGORIES.filter((c) => cnt[c.id]).map((c) => el("span", {}, swatch(c.color), document.createTextNode(`${c.label} (${cnt[c.id]})`))),
       el("span", {}, swatch("#e6b93c"), document.createTextNode("Armor")), el("span", {}, swatch("#38c6d9"), document.createTextNode("Lift")), el("span", {}, swatch("#f5f5f5"), document.createTextNode("Vent")));
     $("galOpen").href = optimizerLink(l.ship_id);
+    if (typeof copyToOptimizer === "function") $("galCopy").replaceChildren(copyToOptimizer(l, "Copy this layout to the optimizer"));
     $("galCompare").onclick = () => loadTab("mine").then(() => { $("myExample").value = String(l.rank); $("myExample").dispatchEvent(new Event("change")); });
     const bs = Top100.analysis && Top100.analysis.builds && Top100.analysis.builds.ships.find((s) => s.rank === l.rank);
     $("galBuild").replaceChildren();
@@ -809,12 +810,12 @@ function mineSection(a, lays, doc) {
   const ex = $("myExample");
   ex.replaceChildren(el("option", { value: "", text: "Choose a top-100 ship..." }), ...lays.slice().sort((x, y) => x.rank - y.rank)
     .map((l) => el("option", { value: String(l.rank), text: `#${l.rank} ${l.name} - ${l.ship_name}` })));
-  $("myHullList").replaceChildren(...ships.map((s) => el("option", { value: s.name })));
+  $("myHullList").replaceChildren(...hullOptions(ships));
   const gsel = $("myGroup");
   const groups = [...new Set(M.map((m) => m.group))];
   gsel.replaceChildren(el("option", { value: "*out", text: "Where you differ (outside the middle half)" }), el("option", { value: "", text: "All measures" }),
     ...groups.map((g) => el("option", { value: g, text: MINE_GROUPS[g] || g })));
-  mineState = { M, tops, lays, a, rank: null, rows: null };
+  mineState = { M, tops, lays, a, rank: null, rows: null, hullId: null };
   ex.onchange = () => {
     const l = lays.find((x) => String(x.rank) === ex.value);
     if (!l) return;
@@ -822,9 +823,11 @@ function mineSection(a, lays, doc) {
     const h = Hulls.byId(l.ship_id);
     $("myHull").value = h ? h.name : "";
     mineState.rank = l.rank;
+    mineState.hullId = l.ship_id;           // several hulls share a name: keep the example's own one
     compareMine(true);
   };
-  $("myText").addEventListener("input", () => { mineState.rank = null; ex.value = ""; });
+  $("myText").addEventListener("input", () => { mineState.rank = null; mineState.hullId = null; ex.value = ""; });
+  $("myHull").addEventListener("input", () => { mineState.hullId = null; });
   $("myHull").addEventListener("change", () => { if ($("myText").value.trim()) compareMine(false); });
   $("myGo").onclick = () => compareMine(false);
   gsel.onchange = () => mineState.rows && renderMineTable();
@@ -858,6 +861,28 @@ function guessHulls(L) {
   });
   return fits.sort((x, y) => y.fill - x.fill || y.top - x.top);
 }
+// Several hulls share a name (an Extended hull and its lower-level versions): the one with this id, else the one
+// the layout fits best (every tile on the hull, the fullest), else the one top players fly, else the highest level.
+// -> {hull, note} or null when no hull has that name.
+function pickHull(name, id, L) {
+  const ships = Hulls.search ? Hulls.search("") : [];
+  const named = ships.filter((s) => normName(s.name) === normName(name));
+  if (!named.length) return null;
+  if (id != null) { const h = named.find((s) => s.id === id); if (h) return { hull: h, note: "" }; }
+  if (named.length === 1) return { hull: named[0], note: "" };
+  const lv = (s) => (s.level != null ? `level ${s.level}, ` : "") + `${s.tiles} tiles`;
+  const f = L ? guessHulls(L).find((x) => named.includes(x.s)) : null;
+  if (f) return { hull: f.s, note: ` ${named.length} hulls are called ${f.s.name}: this is the one the layout fits (${lv(f.s)}).` };
+  const top = new Map(((Top100.analysis && Top100.analysis.hulls) || []).map((h) => [h.ship_id, h.count]));
+  const h = named.slice().sort((x, y) => (top.get(y.id) || 0) - (top.get(x.id) || 0) || (y.level || 0) - (x.level || 0))[0];
+  return { hull: h, note: ` ${named.length} hulls are called ${h.name} and the layout does not fit any of them: took the ${lv(h)} one.` };
+}
+// datalist options for the hull boxes; hulls that share a name show their level and size
+function hullOptions(ships) {
+  const n = new Map();
+  ships.forEach((s) => n.set(normName(s.name), (n.get(normName(s.name)) || 0) + 1));
+  return ships.map((s) => el("option", n.get(normName(s.name)) > 1 ? { value: s.name, label: `level ${s.level != null ? s.level : "?"}, ${s.tiles} tiles` } : { value: s.name }));
+}
 async function compareMine(fromExample) {
   const st = mineState, msg = $("myMsg");
   const note = (cls, lines) => msg.replaceChildren(...(lines.length ? [el("div", { class: "note " + cls }, ...lines.map((t) => el("div", { text: t })))] : []));
@@ -884,10 +909,11 @@ async function compareMine(fromExample) {
   const L = { rooms, armor: P.armor, lifts: P.lifts, vents: P.vents };
   // hull: typed name, else the best guess
   const ships = Hulls.search ? Hulls.search("") : [];
-  let hull = ships.find((s) => normName(s.name) === normName($("myHull").value));
+  const picked = pickHull($("myHull").value, st.hullId, L);
+  let hull = picked && picked.hull;
   const fits = guessHulls(L);
   if (!hull && $("myHull").value.trim()) warn.push(`No hull named "${$("myHull").value.trim()}" in the ship list: guessed one from the layout instead.`);
-  let guessNote = "";
+  let guessNote = picked ? picked.note : "";
   if (!hull) {
     if (!fits.length) { note("bad", warn.concat(["No hull in the ship list fits every tile of this layout: type its hull's name."])); $("myOut").hidden = true; return; }
     hull = fits[0].s;
@@ -895,7 +921,9 @@ async function compareMine(fromExample) {
     guessNote = ` Hull guessed from the layout (it fills ${pct(fits[0].fill)} of it${fits.length > 1 ? `; next best ${fits.slice(1, 3).map((f) => `${f.s.name} ${pct(f.fill)}`).join(", ")}` : ""}).`;
     if (fits[0].fill < 0.7) warn.push(`The layout fills only ${pct(fits[0].fill)} of the hull guessed for it (${hull.name}): type your hull's name if it is another one.`);
     st.guess = { text, id: hull.id, note: guessNote };
+    st.hullId = hull.id;
   } else if (st.guess && st.guess.text === text && st.guess.id === hull.id) guessNote = st.guess.note;   // (compared again unchanged)
+  st.hullId = hull.id;
   const out = [];
   const inHull = (x, y) => y >= 0 && y < hull.rows.length && x >= 0 && x < hull.rows[y].length && hull.rows[y][x] !== ".";
   rooms.forEach((r) => { for (let y = r.y; y < r.y + r.h; y++) for (let x = r.x; x < r.x + r.w; x++) if (!inHull(x, y)) out.push(r.name); });
@@ -1030,7 +1058,26 @@ const tabLoaders = {
 function loadTab(name) {
   if (!tabLoaders[name]) return null;
   if (loaded[name]) return loaded[name];
-  return (loaded[name] = tabLoaders[name](Top100.analysis).catch((e) => { console.error(e); }));
+  return (loaded[name] = tabLoaders[name](Top100.analysis).catch((e) => { console.error(e); }).then((r) => { tidyEmptyTab(name); return r; }));
+}
+// a tab whose data file is missing: its sections keep only the heading and the message (no empty pickers, buttons or
+// help text), and the in-page links skip hidden sections
+function tidyEmptyTab(name) {
+  const pane = document.querySelector(`.tabpane[data-tab="${name}"]`);
+  if (!pane) return;
+  pane.querySelectorAll("section.panel").forEach((sec) => {
+    const st = sec.querySelector("[role=status]");
+    if (!st || !st.querySelector(".note.warn")) return;
+    const keep = (n) => n.tagName === "H2" || n === st || n.contains(st);
+    [...sec.children].forEach((c) => { if (!keep(c)) c.hidden = true; });
+    // (the status can sit inside a wrapper such as the import box: hide the wrapper's other parts)
+    for (let p = st.parentElement; p && p !== sec; p = p.parentElement) [...p.children].forEach((c) => { if (!c.contains(st)) c.hidden = true; });
+  });
+  pane.querySelectorAll(".inpage a[href^='#sec']").forEach((a) => {
+    const t = document.getElementById(a.getAttribute("href").slice(1));
+    a.hidden = !t || t.hidden;
+  });
+  pane.querySelectorAll(".inpage").forEach((n) => { if (n.querySelectorAll("a[href^='#sec']:not([hidden])").length < 2 && n.querySelector("a[href^='#sec']")) n.hidden = true; });
 }
 
 // ---------------------------------------------------------------- start
@@ -1092,7 +1139,7 @@ function setupTabs() {
       if (on) x.setAttribute("aria-current", "page"); else x.removeAttribute("aria-current");
     });
     if (sec && !sec.classList.contains("tabpane") && scroll) sec.scrollIntoView({ block: "start" });
-    else if (scroll) window.scrollTo(0, 0);
+    else if (scroll) window.scrollTo({ top: 0, behavior: "instant" });   // (not smooth: the same start on every tab)
     // a tab whose data loads on first open: scroll again once it is drawn (the section grew)
     const wait = loadTab(name);
     if (wait && sec && !sec.classList.contains("tabpane") && scroll) wait.then(() => sec.scrollIntoView({ block: "start" }));

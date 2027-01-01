@@ -405,7 +405,7 @@ function miniLayouts(ranks, hi, n) {
     wrap.innerHTML = svg;
     const link = el("a", { href: "#secGallery", text: `#${l.rank} ${l.name}` });
     link.addEventListener("click", () => { $("galPick").value = String(l.rank); $("galPick").dispatchEvent(new Event("change")); });
-    fig.append(wrap, el("figcaption", { class: "muted" }, link, document.createTextNode(` - ${l.ship_name}`)));
+    fig.append(wrap, el("figcaption", { class: "muted" }, link, document.createTextNode(` - ${l.ship_name}`), el("div", { class: "figlinks" }, copyToOptimizer(l))));
     box.append(fig);
   });
   return box;
@@ -584,7 +584,7 @@ function hullGuideSection(g) {
     box.append(el("div", { class: "grid2col" },
       el("div", {}, el("h3", { text: "Layout measures" }), el("p", { class: "muted", text: "Highlighted: clearly different from the whole top 100." }), el("div", { class: "tablewrap free" }, t)),
       el("div", {}, el("h3", { text: "Room mix" }), el("p", { class: "muted", text: "Average rooms per ship of each type on this hull, against the whole top 100." }), el("div", { class: "tablewrap free" }, mixT))));
-    box.append(el("h3", { text: "Best-ranked layouts" }), miniLayouts(h.ranks, null, 3));
+    box.append(...hullGallery(h));          // js/analyzeloadouts.js: placement consensus, every layout on the hull
   };
   sel.onchange = render;
   render();
@@ -643,7 +643,8 @@ Object.assign(tabLoaders, {
   },
   async hullguide() {
     $("hgMsg").textContent = "Loading the hull guide...";
-    const d = await loadJson("data/top_hulls.json");
+    const [d, lo] = await Promise.all([loadJson("data/top_hulls.json"), loadJson("data/top_loadouts.json")]);
+    if (lo && !loadoutsDoc) loadoutsDoc = lo;      // placement consensus (js/analyzeloadouts.js hullGallery)
     if (!hullGuideSection(d)) guideFail("hgMsg", "data/top_hulls.json");
     return true;
   },
