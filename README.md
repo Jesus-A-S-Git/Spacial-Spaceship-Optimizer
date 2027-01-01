@@ -11,6 +11,9 @@ ship-optimizer-site/
 ├── analyze.html                 Top 100 analysis page
 ├── battle.html                  Ship vs ship page
 ├── editor.html                  Layout editor (hand edits with the engine's live score)
+├── sw.js                        service worker: offline use, fresh pages after a deploy, update notice
+├── manifest.webmanifest         web app manifest (install the site as an app)
+├── icons/                       app icons (SVG, 192 and 512 px PNG)
 ├── css/
 │   ├── theme.css                shared design system (all pages)
 │   ├── style.css                styling
@@ -30,6 +33,8 @@ ship-optimizer-site/
 │   ├── share.js                 share links (layout in the URL hash) and the search history store
 │   ├── overlays.js              layout overlays (walking time, armor coverage, cut-off rooms) and the two-layout diff
 │   ├── results.js               results-area extras: overlays, Compare two layouts, share link, PNG / print, history
+│   ├── roomwhy.js               "Why is this room here?": click a room for a plain explanation from the score terms
+│   ├── pwa.js                   every page: registers sw.js, "update available" bar, reduced-motion scrolling
 │   ├── projects.js              projects: storage, export file and its strict reader (no page code)
 │   ├── projectsui.js            Projects tab: save, open, rename, duplicate, delete, export / import, storage readout
 │   ├── presets.js               settings presets, reset to defaults, what differs from the defaults
@@ -85,7 +90,11 @@ ship-optimizer-site/
 │   ├── test_loadouts.py         checks loadouts_top.py (rank tests, size classes, consensus, the data file)
 │   ├── test_battle.js           checks the Ship vs ship mock model
 │   ├── test_projects.js         checks projects (round trip, strict import of untrusted files, storage) and presets
-│   └── test_editor.js           checks the Layout editor logic (moves, swaps, lifts, vents, undo / redo, legality vs the engine, score terms)
+│   ├── test_editor.js           checks the Layout editor logic (moves, swaps, lifts, vents, undo / redo, legality vs the engine, score terms)
+│   ├── test_pwa.js              checks sw.js in a fake browser (install list, network first, stale-while-revalidate, offline)
+│   ├── test_roomwhy.js          checks the "Why is this room here?" text and helpers
+│   ├── build_sw_version.py      sets sw.js VERSION from the site files (optional before a deploy)
+│   └── check_a11y.js            browser check of all pages: contrast, names, keyboard, focus (needs Playwright)
 ├── .github/workflows/refresh-ships.yml   rebuilds all data every two weeks (ships, rooms, top 100)
 ├── .nojekyll                    tells GitHub Pages to serve files as-is
 └── README.md
@@ -106,7 +115,8 @@ The optional `--top50` and `--learn` (numpy) modes of the optimizer are command-
 **Advanced** holds armor/lift/vent settings, scoring weights and search details. Before the first search the results
 area shows a short getting-started guide; afterwards it shows the layout, with *Copy coordinates* first.
 The room list can be cleared, copied as text and pasted back (for example to keep several builds).
-Under the layout: overlays on the picture (walking time, armor coverage, cut-off rooms), *Compare two layouts*, a
+Under the layout: overlays on the picture (walking time, armor coverage, cut-off rooms), *Why is this room here?*
+(see [below](#why-is-this-room-here)), *Compare two layouts*, a
 share link, PNG and print, and the search history (see [Overlays, Compare two layouts, share links, pictures,
 history](#overlays-compare-two-layouts-share-links-pictures-history)).
 
@@ -1209,6 +1219,75 @@ time (room HP, boarding damage, hull HP, fight length, dodge cost, luck, armor, 
 hull) kept it at 47-51%, so nothing was tuned to it: the top 100 fly nearly the same rooms, and what separates them (crew,
 AI, research, equipment) is what the model leaves out.
 
+## Why is this room here?
+
+Under the layout picture, pick a room in *Why is this room here?* or click (tap) a room on the picture. The room
+gets a gold outline and a short explanation:
+
+- what it touches (other rooms and lifts);
+- its walking times: the average trip to the other combat rooms, the worst trip and where it goes, and the detour
+  beyond the most direct route (or that crew cannot reach it);
+- the armor around it, against its sweet spot (combat rooms), or the armor beside it (non-combat rooms);
+- what the score would lose if the room moved to its best other free spot, with the score terms that change most;
+- what the score would lose if it swapped places with the best room of the same size (another kind of room).
+
+When a move or swap would *gain* points, the text says so: the search had not finished polishing that layout, and
+*Find better edits* will find it. The numbers come from the engine itself (the tool worker's `details` call,
+`web_driver.layout_details`, and its `many` call, `web_driver.score_many`, with the room at every free spot), so they
+match the score. It needs the layout's own hull and room list. The text is built by `js/roomwhy.js`
+(`tools/test_roomwhy.js` checks it).
+
+## Offline use, installing, updates
+
+After one visit the site works offline: every page, the Top 100 data and the optimizer's Python engine. Browsers
+that support it offer to install the site as an app (the manifest is `manifest.webmanifest`).
+
+How it works (`sw.js`, registered by `js/pwa.js` a moment after the page has loaded):
+
+- **Pages, scripts, styles, the Python files:** network first. Every load asks the server whether the file changed
+  (a cheap check), so a new deploy shows on the next load. The saved copy is used only when the network fails.
+- **data/\*.json:** stale-while-revalidate. The saved copy comes at once and is refreshed in the background. When
+  the refreshed copy differs, the page shows *Newer data is available. Reload*. Right after a deploy that changed a
+  page or script, data is fetched first once, so new scripts never get old data.
+- **The Pyodide runtime** (about 10 MB from the CDN): saved once the engine has loaded, then used from the cache.
+- **Google Fonts:** saved too, so the text keeps its fonts offline.
+
+When a new version is deployed while a page is open, the page shows *A new version of this site is available* with
+*Reload* and *Later*. `VERSION` in `sw.js` names the caches. `python3 tools/build_sw_version.py` sets it from the
+site files; a new value makes browsers install the new worker, which drops the old caches. This step is optional:
+pages stay fresh without it. `tools/test_pwa.js` checks the worker in node with a fake browser.
+
+## Load speed
+
+Measured with Playwright on a throttled line (20 Mbit/s, 60 ms), first visit (after: the mean of two runs). Time to
+interactive = the later of the page's last own request and the end of its last long task. The optimizer's engine is
+ready after about 4.7 s on a first visit either way (it is a 10 MB download):
+
+| Page | First paint before / after | Interactive before / after | Repeat visit (from the service worker) |
+|---|---|---|---|
+| Optimizer | 660 / 396 ms | 1.70 / 1.26 s | 0.61 s, engine ready after 3.2 s |
+| Top 100 | 424 / 388 ms | 1.11 / 0.94 s | 0.52 s |
+| Ship vs ship | 452 / 284 ms | 2.04 / 1.78 s | 1.30 s |
+| Layout editor | 508 / 332 ms | 1.26 / 0.94 s | 0.66 s |
+
+What changed: the Google Fonts stylesheet no longer blocks the first paint; each page preloads the data it needs at
+once (`<link rel="preload" as="fetch">`), so it downloads while the scripts load; the optimizer and the editor start
+the 10 MB engine download only after the page's own data is in; on a repeat visit everything comes from the service
+worker (only small "did it change?" checks go out). Big data stays per tab on the Top 100 page (loaded when the tab is
+opened). No file is fetched twice on any page. Sizes are before compression; GitHub Pages sends JSON compressed.
+
+## Accessibility
+
+- Every control is reachable with the keyboard and shows a gold focus ring. On the optimizer page the room list of
+  *Why is this room here?* does what clicking the picture does.
+- Every input has a label tied to it (screen readers read the label with the field).
+- Text contrast is at least 4.5:1 (3:1 for large text) on the dark theme. Faded cells in the Room pairs table keep
+  their numbers readable (a dark layer dims the colour, not the text).
+- With *reduce motion* set in the system, animations and transitions are off, and scripted smooth scrolling jumps.
+- `node tools/check_a11y.js http://127.0.0.1:8000/` (needs Playwright) checks all four pages on desktop and phone:
+  contrast of every visible text against its background, controls without a name, controls Tab cannot reach, and a
+  visible focus ring on every control Tab reaches.
+
 ## Run locally
 
 Browsers block `fetch` from `file://`, so serve the folder:
@@ -1235,6 +1314,7 @@ Open http://localhost:8000
   pick up where you left off (saved layouts that no longer fit your hull or room list are skipped).
 - Settings are remembered in your browser (localStorage).
 - Pyodide is loaded from the jsDelivr CDN, pinned to v0.26.4 in `js/worker.js`.
+  If you change that version, change `PYODIDE` in `sw.js` too (the runtime cache is named after it).
 - The worker answers three messages: `start` (a search, `web_driver.run`), `score` (one given layout,
   `web_driver.score_layout`, answered with `scored`) and `edits` (`web_driver.suggest_edits`, answered with `edits`:
   `checked`, `total`, `elapsed` this call, `elapsed_total` all calls for that layout, `resumed`);

@@ -268,3 +268,13 @@ summary:hover { color: var(--text); }
   *, *::before, *::after { transition: none !important; animation: none !important; scroll-behavior: auto !important; }
   button:active:not(:disabled), .btnlink:active { transform: none; }
 }
+
+/* ---- "update available" bar (js/pwa.js) ---- */
+.updatebar {
+  position: fixed; z-index: 60; left: 50%; bottom: 16px; transform: translateX(-50%);
+  display: flex; align-items: center; gap: 10px; flex-wrap: wrap; max-width: calc(100vw - 24px);
+  padding: 10px 14px; background: var(--panel2); color: var(--text); border: 2px solid var(--accent);
+  box-shadow: 0 0 0 2px var(--shade), 0 6px 24px rgba(0, 0, 0, .5); font-size: var(--fs-sm);
+}
+@media (max-width: 600px) { .updatebar { left: 12px; right: 12px; transform: none; justify-content: space-between; } }
+@media print { .updatebar { display: none !important; } }

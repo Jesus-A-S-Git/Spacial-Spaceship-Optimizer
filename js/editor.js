@@ -69,7 +69,7 @@ function makeEngine(onStatus) {
       if (me !== w) return;
       const m = e.data;
       if (m.type === "status") { if (!ready) onStatus(m.msg); return; }
-      if (m.type === "ready") { ready = true; onStatus(); return; }
+      if (m.type === "ready") { ready = true; onStatus(); if (typeof PWA !== "undefined") PWA.engineReady(); return; }
       if (m.id == null) { if (m.type === "error") { failed = friendly(m.message); rejectAll(new Error(failed)); onStatus(); } return; }
       const p = waiting.get(m.id);
       if (!p) return;
@@ -1732,9 +1732,10 @@ async function boot() {
   fillOptimizer();
   updateButtons();
   refreshScore();
-  Engine.start();
   engineStatus();
   const loads = Promise.all([Hulls.load(false).catch(() => null), Top100.load({ page: true }), GameRooms.load()]);
+  // the engine (Pyodide, ~10 MB) starts once the page's data is in, so the two downloads do not share the line
+  loads.finally(() => { if (!Engine.started) { Engine.start(); engineStatus(); } });
   // a share link opens first; else ?rank=N (a top-100 ship); else the last session
   const hash = /[#&]l=([\w-]+)/.exec(location.hash);
   await loads;

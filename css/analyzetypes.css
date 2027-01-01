@@ -26,8 +26,9 @@ th.tyhead { font-size: var(--fs-xs); font-weight: 500; white-space: normal; min-
 
 .pairwrap { position: relative; }
 table.heat td.pacell { cursor: pointer; }
-table.heat td.pacell.faint { opacity: .38; }
-table.heat td.pacell:focus-visible, table.heat td.pacell:hover { outline: 2px solid var(--gold); outline-offset: -2px; opacity: 1; }
+/* not a clear pattern: the colour is dimmed (a dark layer over it), the number stays readable (4.5:1) */
+table.heat td.pacell.faint { box-shadow: inset 0 0 0 200px rgba(10, 13, 24, .62); color: var(--text) !important; }
+table.heat td.pacell:focus-visible, table.heat td.pacell:hover { outline: 2px solid var(--gold); outline-offset: -2px; }
 .patip {
   position: fixed; z-index: 20; pointer-events: none; width: 240px; padding: 8px 10px; font-size: var(--fs-xs); line-height: 1.45;
   background: var(--panel2); box-shadow: inset 0 0 0 1px var(--border-hi), 3px 3px 0 var(--shade);
