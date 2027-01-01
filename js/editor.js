@@ -382,7 +382,7 @@ function updateButtons() {
   $("roomAdd").disabled = !on;
   $("roomChange").disabled = !(sel.length === 1 && sel[0].type === "room");
   $("addLiftBtn").disabled = $("addVentBtn").disabled = !on;
-  $("liftBar").hidden = !(sel.length === 1 && sel[0].type === "lift");
+  if (!drag) $("liftBar").hidden = !(sel.length === 1 && sel[0].type === "lift");   // not mid-drag: showing it would shift the canvas under the pointer
   ["copyBtn", "dlJsonBtn", "dlPngBtn", "shareBtn"].forEach((id) => { $(id).disabled = !on; });
   $("suggBtn").disabled = !on || Tools.busy("edits");
   renderWhat();
@@ -773,11 +773,12 @@ function onUp(e) {
     else if (!E.freeTile(doc.hull, d.tx, d.ty)) say("A vent goes on a free hull tile (not on resource space).");
     else commit(E.addVent(doc.state, d.tx, d.ty), `Add a vent at ${d.tx}, ${d.ty}`);
   }
+  updateButtons();
 }
 function onCancel(e) {
   if (!drag || e.pointerId !== drag.id) return;
   drag = null; liveState = null; ghost = "";
-  render();
+  render(); updateButtons();
 }
 
 // ---------------------------------------------------------------- keyboard

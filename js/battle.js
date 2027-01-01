@@ -1038,7 +1038,7 @@ if (typeof document !== "undefined") (() => {
     else items.push(`${nm(u.side)} (wins ${pct(res.start[u.side])} now) is not favoured even with ${u.curve[u.curve.length - 1][0]} more armor tiles: armor alone does not turn this fight here.`);
     if (f.k != null) items.push(`${nm(f.side)} stays favoured until it loses about ${-f.k} of its ${S[f.side].armorTiles} armor tiles.`);
     else if (S[f.side].armorTiles) items.push(`${nm(f.side)} stays favoured even with no armor at all (all ${S[f.side].armorTiles} tiles gone).`);
-    items.push(`In this model armor cuts the damage shots do to rooms (${pct(A.armorReduction)} on average for A, ${pct(B.armorReduction)} for B) but not their hull damage, so it moves fights much less than shields or power.`);
+    items.push(`In this model armor cuts the damage shots do to rooms (${pct(A.armorReduction)} on average for A, ${pct(B.armorReduction)} for B) and, as system damage also reaches the hull, some of the hull loss too.`);
     $("flipMsg").textContent = `${res.sims} fights per step.`;
     const chart = el("div", { class: "flipchart" });
     chart.innerHTML = flipChart(res);

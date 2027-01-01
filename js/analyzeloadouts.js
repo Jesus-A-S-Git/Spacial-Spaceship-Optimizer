@@ -76,7 +76,7 @@ function tableCsv(t) {
   const keep = [...Array(w).keys()].filter((i) => grid.some((r) => r[i]));        // drop all-empty columns (buttons)
   // quoted when needed; text a spreadsheet would run as a formula gets a leading apostrophe (numbers like -3 stay numbers)
   const q = (v) => {
-    if (/^[=@\t\r]/.test(v) || /^[+-][^\d.\s]/.test(v)) v = "'" + v;
+    if (/^[=@\t\r]/.test(v) || (/^[+-]/.test(v) && !/^[+-]?\d+(\.\d+)?%?$/.test(v))) v = "'" + v;   // formulas, but not plain signed numbers
     return /[",\r\n]/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v;
   };
   return grid.filter((r) => r.some(Boolean)).map((r) => keep.map((i) => q(r[i] || "")).join(",")).join("\r\n") + "\r\n";
