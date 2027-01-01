@@ -245,9 +245,9 @@ const Results = (() => {
     set({ hull: setup.hull.join("\n"), rooms, armor: setup.armor });
     return () => { set(before); updateResultNotes(); };
   }
-  const undoBtn = (undo, what) => {
+  const undoBtn = (undo, what, after) => {
     const b = el("button", { type: "button", class: "linkbtn", text: "Undo: put my hull and room list back" });
-    b.onclick = () => { undo(); note("", [`Your hull and room list are back (the ${what} stays as a tab, for the other hull or room list).`]); };
+    b.onclick = () => { undo(); note("", [after || `Your hull and room list are back (the ${what} stays as a tab, for the other hull or room list).`]); };
     return b;
   };
 
@@ -299,9 +299,23 @@ const Results = (() => {
       note("warn", ["The shared layout could not be imported here; the import box below says why."].concat(undo ? [" ", undoBtn(undo, "shared layout")] : []));
     }
   }
+  // a room-list link (Top 100 page, Room list planner): the hull and room list only, no layout to score
+  async function openRoomList(code) {
+    history.replaceState(null, "", location.pathname + location.search);
+    let p;
+    try { p = await Share.decodeRooms(code); }
+    catch (e) { note("warn", [`This room-list link could not be opened: ${e.message}.`]); return; }
+    const undo = applySetup({ hull: p.hull, rooms: p.rooms, armor: p.armor }, "a room list");
+    const who = p.name ? ` (${p.name})` : "";
+    note("", [undo ? `The hull and room list are now the Top 100 planner's${who}: ${p.rooms.reduce((n, r) => n + r.count, 0)} rooms${p.armor != null ? `, ${p.armor} armor` : ""}. Press Start search to place them. `
+      : `This hull and room list${who} are already set.`].concat(undo ? [undoBtn(undo, "room list", "Your hull and room list are back.")] : []));
+    if (typeof showTab === "function") showTab("rooms");
+  }
   function checkHash() {
     const code = Share.codeFrom(location.hash);
-    if (code != null) openShared(code);
+    if (code != null) { openShared(code); return; }
+    const rl = Share.roomsCodeFrom && Share.roomsCodeFrom(location.hash);
+    if (rl != null) openRoomList(rl);
   }
 
   // ---------------------------------------------------------------- PNG download, print view
@@ -339,9 +353,7 @@ const Results = (() => {
       g.drawImage(img, pad, pad + head, w, h);
       const blob = await new Promise((res) => cv.toBlob(res, "image/png"));
       if (!blob) throw new Error("the browser could not make a PNG");
-      const a = el("a", { href: URL.createObjectURL(blob), download: layoutFileName("png") });
-      document.body.append(a); a.click(); a.remove();
-      setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+      Util.download(layoutFileName("png"), blob);
       copyMsg("Picture saved as PNG.");
     } catch (e) { copyMsg("Could not save a PNG: " + (e.message || e) + ". Download picture (SVG) works in every browser."); }
     finally { URL.revokeObjectURL(url); }
@@ -433,6 +445,7 @@ const Results = (() => {
     afterRender: (l) => drawOverlay(l),
     afterTabs,
     recordSearch,
+    details, openEntry: openHistory,       // (js/runkitui.js: run summary, batch queue results)
     _test: { details, applySetup, shareSetup, openShared },
   };
 })();

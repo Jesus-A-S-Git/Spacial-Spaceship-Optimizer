@@ -31,6 +31,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 sys.path.insert(0, HERE)
 import analyze_top as A  # noqa: E402
+from jsonout import write_json  # noqa: E402,F401
 
 PERMS = 5000
 BRACKETS = [(1, 10), (11, 25), (26, 50), (51, 100)]
@@ -337,22 +338,6 @@ def build(lays, ships_by_id, levels, perms=PERMS, log=print):
                 per_ship_fields=["rank", "player", "ship_id", "hull_tiles", "size", "bracket", "rooms", "room_tiles",
                                  "armor", "lifts", "vents", "levels"],
                 per_ship=per_ship, brackets=brackets, sizes=sizes, grid=grid, trend=trend, hulls=hulls)
-
-
-def write_json(path, doc):
-    """Write doc; when only `updated` would change, keep the old file's time so the file stays the same."""
-    try:
-        with open(path, encoding="utf-8") as f:
-            old = json.load(f)
-        if {k: v for k, v in old.items() if k != "updated"} == json.loads(json.dumps(doc)):
-            doc = dict(updated=old.get("updated"), **doc)
-    except (OSError, ValueError):
-        pass
-    if not doc.get("updated"):
-        doc = dict(updated=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), **doc)
-    with open(path, "w", encoding="utf-8") as f:
-        json.dump(doc, f, ensure_ascii=False, separators=(",", ":"))
-    return os.path.getsize(path) // 1024
 
 
 def saved_levels(path, data_updated):

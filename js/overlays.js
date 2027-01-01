@@ -11,7 +11,7 @@
 //   diffSvg(b, d)             SVG fragment over layout b: where each moved room was (dashed) and an arrow to it
 const Overlays = (() => {
   const TILE = 26;
-  const esc = (t) => String(t).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
+  const esc = Util.esc;   // js/util.js
   // single-hue sequential ramp (blue), dark = short trip, light = long trip (on the dark drawing background)
   const RAMP = ["#0e3d7e", "#1757ac", "#2370cd", "#338ced", "#6aabf1", "#9dc8f7", "#cce3fd"];
   // status colours (always with a mark and a legend label, never colour alone)

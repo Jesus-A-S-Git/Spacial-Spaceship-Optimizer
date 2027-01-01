@@ -75,6 +75,17 @@ jobs:
           if [ -f data/top_layouts.json ]; then
             if [ -f build/top/layouts.json ]; then python3 tools/loadouts_top.py --raw build/top/layouts.json; else python3 tools/loadouts_top.py; fi
           fi
+      - name: Room list planner, what changed, score vs rank
+        # writes data/top_planner.json (Room list planner tab), data/top_digest.json and data/top_digest.md (What
+        # changed: the latest refresh against the previous one, as markdown ready to post) and data/top_score_rank.json
+        # (Score vs rank: the engine's score of every top layout against rank and trophies)
+        continue-on-error: true
+        run: |
+          if [ -f data/top_layouts.json ]; then PYTHONHASHSEED=0 python3 tools/insights_top.py; fi
+      - name: Digest in the run summary
+        continue-on-error: true
+        run: |
+          if [ -f data/top_digest.md ]; then cat data/top_digest.md >> "$GITHUB_STEP_SUMMARY"; fi
       - name: Commit if changed
         run: |
           git config user.name "github-actions[bot]"

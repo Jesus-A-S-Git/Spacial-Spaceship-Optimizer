@@ -5,6 +5,8 @@
 //   combat    = armored, walkable, counted for crew travel
 //   noncombat = kept away from armor and lifts
 //   resource  = goes on r tiles in the hull (or x tiles if allowed), scored like non-combat
+// Command rooms are non-combat: they draw no power and crew add nothing there (top ships leave them unarmored and
+// most of them off the crew path, see README).
 // Sizes are only starting suggestions for the "+ Add" buttons; edit them to match your rooms.
 const ROOM_CATEGORIES = [
   { id: "reactor", label: "Reactor", kind: "priority", color: "#d94b4b", size: [3, 2] },
@@ -20,7 +22,7 @@ const ROOM_CATEGORIES = [
   { id: "crewsupport", label: "Crew support", kind: "combat", color: "#6bb08a", size: [2, 2] },
   { id: "cloak", label: "Cloak & radar", kind: "combat", color: "#6c6f8a", size: [3, 2] },
   { id: "shieldsupport", label: "Shield support", kind: "combat", color: "#e0a3b8", size: [2, 2] },
-  { id: "command", label: "Command", kind: "combat", color: "#7f9fb8", size: [3, 2] },
+  { id: "command", label: "Command", kind: "noncombat", color: "#7f9fb8", size: [3, 2] },
   { id: "booster", label: "Booster", kind: "combat", color: "#d6a35c", size: [2, 3] },
   { id: "utility", label: "Other utility", kind: "combat", color: "#8a90a6", size: [2, 2] },
   { id: "combat", label: "Other combat", kind: "combat", color: "#5b7fbf", size: [2, 2] },

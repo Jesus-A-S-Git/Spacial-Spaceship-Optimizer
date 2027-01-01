@@ -10,6 +10,7 @@
 const ShipMeasures = (() => {
   const KIND = {
     reactor: "priority", shield: "priority", priority: "priority", crew: "noncombat", noncombat: "noncombat", resource: "resource",
+    command: "noncombat",                               // (as tools/analyze_top.py CAT_KIND: no power, no crew work)
   };
   const kindOf = (cat) => KIND[cat] || "combat";
   const K = (x, y) => x + "," + y;

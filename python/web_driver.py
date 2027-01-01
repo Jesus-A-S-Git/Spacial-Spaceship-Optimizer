@@ -31,7 +31,7 @@ FLOAT_KEYS = {"PRIORITY_WEIGHT", "W_ARMOR", "W_UNARMORED", "W_PRIORITY_UNARMORED
 BOOL_KEYS = {"PLACE_BONUS_ROOMS": "place_bonus_rooms", "PLACE_BONUS_2X2": "place_bonus_2x2"}
 # What each booster boosts (measured on the top-100 ships); unknown boosters boost any combat room.
 COMBAT_TAGS = ["reactor", "shield", "priority", "laser", "antiair", "missile", "hangar", "antimissile", "antitele",
-               "boarding", "crewsupport", "cloak", "shieldsupport", "command", "utility", "combat"]
+               "boarding", "crewsupport", "cloak", "shieldsupport", "utility", "combat"]   # command rooms are non-combat
 BOOST_TARGETS = {
     "gunnery core": ["laser", "combat"],           # lasers and cannons
     "missile matrix": ["missile"],
@@ -549,7 +549,7 @@ def template_state(m, tpl, rng):
     avail = [dict(x=int(r[0]), y=int(r[1]), w=int(r[2]), h=int(r[3]), cat=str(r[4])) for r in tpl.get("rooms", [])]
     used = [False] * len(avail)
     kind_of = {"reactor": "priority", "shield": "priority", "priority": "priority", "crew": "noncombat",
-               "noncombat": "noncombat", "resource": "resource"}
+               "noncombat": "noncombat", "resource": "resource", "command": "noncombat"}
     assigned = set()
     tests = (lambda md, t: md["cat"] == t["cat"],
              lambda md, t: md["kind"] == kind_of.get(t["cat"], "combat"),
@@ -657,6 +657,7 @@ def final_cleanup(m, cfg, sc, best, best_score, population, pop_size, polish_onl
     base_seed = int(sc.get("seed", 1))
     pop_size = max(1, pop_size)
     emit(dict(type="log", msg="Final clean-up of the best layouts..."))
+    t_clean, cut = time.time(), [False]      # (for _LAST_CLEAN: did the clean-up passes end before the deadline?)
     rngf = random.Random(base_seed ^ 0xF1)
     deadline = time.time() + (float(cleanup_s) if cleanup_s else max(4.0, min(30.0, 0.2 * (time_limit or 60)))
                               + (time_limit * _cleanup_extra(sc) if time_limit and not polish_only else 0.0))
@@ -686,6 +687,7 @@ def final_cleanup(m, cfg, sc, best, best_score, population, pop_size, polish_onl
     cleaned = []                             # each candidate after its first clean-up pass
     for i, res0 in enumerate(cands):
         if time.time() > deadline:
+            cut[0] = True
             break
         if _state_key(res0[2]["state"]) in known:
             continue                          # already a local optimum for every small edit
@@ -717,7 +719,10 @@ def final_cleanup(m, cfg, sc, best, best_score, population, pop_size, polish_onl
             todo.append(r)
     for cur in todo:
         for _ in range(int(sc.get("touch_passes", 10 if polish_only else 3))):
-            if time.time() > deadline or _state_key(cur[2]["state"]) in known:
+            if time.time() > deadline:
+                cut[0] = True
+                break
+            if _state_key(cur[2]["state"]) in known:
                 break
             try:
                 st2, r2 = m.final_touch(m.clone(cur[2]["state"]), cur, rngf, deadline)
@@ -741,6 +746,9 @@ def final_cleanup(m, cfg, sc, best, best_score, population, pop_size, polish_onl
     # Time left (the best layouts were already polished): kick the best layout out of its local optimum and
     # polish it again (Iterated Local Search), keeping what beats it. With a fixed clean-up budget
     # (benchmark), `deep_seconds` sets this part's time explicitly (0 = off), so results stay repeatable.
+    if time.time() > deadline or not getattr(m, "TOUCH_FINISHED", True):
+        cut[0] = True                         # the last clean-up pass was cut off by the deadline
+    passes_s = time.time() - t_clean
     deep_s = sc.get("deep_seconds")
     deep_end = (time.time() + float(deep_s)) if (cleanup_s and deep_s) else (None if cleanup_s else deadline)
     if deep_end and time.time() < deep_end and hasattr(m, "deep_polish"):
@@ -781,7 +789,15 @@ def final_cleanup(m, cfg, sc, best, best_score, population, pop_size, polish_onl
                 best_box[0] = best_score
                 if on_best:
                     on_best(best, population)
+    # what the page's run summary reports (js/runkit.js): clean-up time, and whether the clean-up finished (its
+    # passes ended because a pass gained (almost) nothing, not because time ran out; proven = a whole pass of every
+    # small edit found nothing on the layout this run ends with)
+    _LAST_CLEAN[0] = dict(seconds=round(time.time() - t_clean, 2), passes_seconds=round(passes_s, 2), finished=not cut[0],
+                          proven=bool(_state_key(best[2]["state"]) in known), score=best_score)
     return best, best_score, population
+
+
+_LAST_CLEAN = [None]     # the latest final_cleanup's report (sent with run()'s "done" message as `cleanup`)
 
 
 def run(cfg_json, source_path, emit_fn):
@@ -814,6 +830,7 @@ def run(cfg_json, source_path, emit_fn):
     upr = iters + polish
 
     t0 = time.time()
+    _LAST_CLEAN[0] = None
     units = [0]
     last_emit = [0.0]
     stale = [0]
@@ -1034,7 +1051,7 @@ def run(cfg_json, source_path, emit_fn):
     odds = {n: w for n, w in zip(m.OP_NAMES, weights)}
     progress(force=True)
     emit(dict(type="done", reason=reason, restarts=done[0], elapsed=time.time() - t0,
-              layouts=top_layouts(), odds=odds))
+              layouts=top_layouts(), odds=odds, cleanup=_LAST_CLEAN[0]))
 
 
 # ---------------------------------------------------------------------------------------------------------------
@@ -1084,7 +1101,9 @@ def _span(a, b):
 
 def layout_problems(m, st):
     """Why a layout is not legal on this hull, one plain sentence per problem ([] = legal): rooms off the hull or on
-    the wrong kind of tile, rooms on top of each other, lifts and vents on rooms, off the hull or touching."""
+    the wrong kind of tile, rooms on top of each other, lifts and vents on rooms, off the hull or touching. A lift of
+    one tile is legal (in the game it links the rooms on its left and right, like a vent; 8 top-100 ships have one),
+    and game-like vents may touch in any direction."""
     out = []
     tiles = {}
     res_hull = bool(getattr(m, "RES_TILES", None))
@@ -1112,8 +1131,6 @@ def layout_problems(m, st):
             tiles.setdefault(t, r)
     lift_t = {}
     for i, (x, y0, y1) in enumerate(st["lifts"]):
-        if y1 - y0 < 1:
-            out.append(f"The lift at x={x} is only one tile high (a lift needs at least 2).")
         for yy in range(y0, y1 + 1):
             t = (x, yy)
             if not m.free_tile(x, yy):
@@ -1138,7 +1155,7 @@ def layout_problems(m, st):
         elif t in vset:
             out.append(f"Two vents at {x}, {y}.")
         else:
-            near = [v for v in vset if max(abs(v[0] - x), abs(v[1] - y)) == 1 and not (m.VENT_GAME_LINKS and v[1] == y)]
+            near = [] if m.VENT_GAME_LINKS else [v for v in vset if max(abs(v[0] - x), abs(v[1] - y)) == 1]
             if near:
                 out.append(f"The vent at {x}, {y} touches the vent at {near[0][0]}, {near[0][1]} (vents may only sit side by side).")
         vset.add(t)

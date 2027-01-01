@@ -436,9 +436,10 @@ function updateRoomSummary() {
   box.append(el("div", { class: "muted" + (used > hullTiles ? " bad" : ""), text:
     `${parts.join(" · ") || "No rooms"}. Rooms + ${cfgState.settings.ARMOR_COUNT || 0} armor = ${used} of ${hullTiles} hull tiles` + (used > hullTiles ? " (too many!)" : "") }));
   const pw = powerOf(cfgState.rooms);
-  if (pw) box.append(el("div", { class: "muted" + (pw.use > pw.make ? " bad" : ""),
-    title: "Power all systems draw at full power against what the reactors make (game room data, at each room's level or the best your ship level allows)",
-    text: `Power: ${powerText(pw)}` + (pw.use > pw.make ? " - more than the reactors make: add a reactor or fewer power-hungry rooms." : ".") }));
+  if (pw) box.append(el("div", { class: "muted" + (powerOver(pw) ? " bad" : ""),
+    title: "Power all systems draw at full power against what the reactors make (game room data, at each room's level or the best your ship level allows). " +
+      `Top-100 ships draw up to ${Math.round(100 * powerLimit())}% of what their reactors make: the game shares reactor power between the systems.`,
+    text: `Power: ${powerText(pw)}` + (powerOver(pw) ? ` - more than any top-100 ship draws (up to ${Math.round(100 * powerLimit())}% of what its reactors make): add a reactor or fewer power-hungry rooms.` : ".") }));
   updateSteps();
 }
 function buildRooms() {
@@ -612,7 +613,9 @@ let engineRestarting = false;   // after Stop: the engine reloads in the backgro
 
 // Identity of the setup a layout belongs to: hull rows and room list. Saved layouts and results from another setup are never reused.
 function setupSig() {
-  const t = hullRows().join("/") + "|" + cfgState.rooms.filter((r) => (r.count || 0) > 0).map((r) => [r.cat, r.w, r.h, r.count].join(",")).join(";");
+  // command rows are marked: they moved from the combat to the non-combat group, which renumbers the rooms, so layouts
+  // saved before that no longer belong to the room list
+  const t = hullRows().join("/") + "|" + cfgState.rooms.filter((r) => (r.count || 0) > 0).map((r) => [r.cat === "command" ? "command:n" : r.cat, r.w, r.h, r.count].join(",")).join(";");
   let h = 5381;
   for (let i = 0; i < t.length; i++) h = ((h * 33) ^ t.charCodeAt(i)) >>> 0;
   return h.toString(36) + "." + t.length;
@@ -680,6 +683,8 @@ function watchRun() {
   if (running && run && run.sig !== setupSig()) stop("Search stopped because the hull or room list changed. The layouts shown belong to the earlier setup; press Start to search the new one.");
 }
 
+// run experience hooks (js/runkitui.js: run advisor, run summary, done notice, batch queue); no-op without it
+const runHook = (name, ...args) => { try { if (typeof RunKitUI !== "undefined" && RunKitUI[name]) RunKitUI[name](...args); } catch (e) { console.warn("run hook", name, e); } };
 function autoCores() { return Math.max(1, Math.min(8, (navigator.hardwareConcurrency || 2) - 1)); }
 function wantedCores() {
   const n = Math.round(cfgState.search.cores || 0);
@@ -714,7 +719,7 @@ function showError(msg, retry) {
     b.append(" ", rb);
     engineFailed = true;
   }
-  if (running) { pool.forEach((p) => p.w.terminate()); pool = []; ensurePool(1); setIdleUi(); }
+  if (running) { runHook("ended", run, run ? (Date.now() - run.t0) / 1000 : 0, "error", msg); pool.forEach((p) => p.w.terminate()); pool = []; ensurePool(1); setIdleUi(); }
   $("status").textContent = "Error";
   updateSteps();
 }
@@ -782,6 +787,7 @@ function mergeLayouts(list) {
   found = [...all.values()].sort((x, y) => y.score - x.score).slice(0, 5);
   restoredAt = null;
   setLayouts(found, true);
+  if (run) runHook("merged", run);
   if (found[0].score > before) { saveBest(); if (run) run.lastGain = Date.now(); }
   saveResults();
   if (first && window.matchMedia("(max-width: 960px)").matches) { const w = $("layoutWrap"); if (w) w.scrollIntoView({ behavior: "smooth", block: "start" }); }
@@ -808,8 +814,8 @@ function showProgress() {
   const gain = run.lastGain ? ` | last improvement ${fmtDur((Date.now() - run.lastGain) / 1000)} ago` : "";
   $("progressText").textContent = (run.cleanupOnly ? "Cleaning up your layout on 1 core" : `Restart ${doneNow}${total} on ${cores}${round}`) + (best != null ? ` | best score ${best.toFixed(1)}` : "") +
     ` | ${fmtDur(elapsed)} elapsed${left}${gain}`;
-  if (frac != null) document.title = `(${Math.round(Math.min(1, frac) * 100)}%) ${BASE_TITLE}`;
-  else document.title = `(searching) ${BASE_TITLE}`;
+  if (frac != null) document.title = `${Math.round(Math.min(1, frac) * 100)}% · ${BASE_TITLE}`;
+  else document.title = `Searching · ${BASE_TITLE}`;
 }
 function fmtDur(sec) {
   sec = Math.max(0, Math.round(sec));
@@ -842,6 +848,7 @@ function handle(m, slot) {
     case "done":
       mergeLayouts(m.layouts);
       if (m.odds) slot.odds = m.odds;
+      runHook("coreDone", run, m);
       slot.finished = true;
       if (run && pool.every((p) => p.finished)) roundFinished();
       break;
@@ -899,6 +906,7 @@ function roundFinished() {
   if (odds) $("oddsBox").textContent = "Learned move odds: " + Object.entries(odds).map(([k, v]) => `${k} ${(v * 100).toFixed(0)}%`).join(", ");
   updateSavedNote();
   if (typeof Results !== "undefined") Results.recordSearch(r, elapsed);   // js/results.js: search history
+  runHook("ended", r, elapsed, "finished");
   setIdleUi();
 }
 function buildConfig() {
@@ -916,6 +924,7 @@ function buildConfig() {
 // opts (Search from this layout / Clean up this layout): {seeds: [state], cleanupOnly}
 function start(opts) {
   opts = opts && opts.seeds ? opts : {};
+  runHook("starting", layouts[activeIdx]);
   engineRestarting = false;
   const problem = preflight();
   if (problem) { showError(problem); $("status").textContent = "Cannot start yet"; return; }
@@ -956,6 +965,7 @@ function start(opts) {
     (anyReady() ? "..." : " (the engine is still loading, the search begins when it is ready)...") +
     "";
   updateSteps();
+  runHook("started", run);
   startRound();
 }
 function stop(msg) {
@@ -965,6 +975,7 @@ function stop(msg) {
   pool = [];
   engineRestarting = true;
   if (run && typeof Results !== "undefined") Results.recordSearch(run, (Date.now() - run.t0) / 1000, true);
+  if (run) runHook("ended", run, (Date.now() - run.t0) / 1000, "stopped", msg);
   setIdleUi();
   $("status").textContent = (typeof msg === "string" ? msg + " " : "Stopped. Your best layouts are kept. ") + "Restarting engine...";
   $("progressText").textContent += " (stopped)";
@@ -1065,7 +1076,7 @@ function renderCompare(shown) {
   });
   t.replaceChildren(head, ...rows);
 }
-const esc = (t) => String(t).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
+const esc = Util.esc;   // js/util.js
 // colour of a room in the result picture: its category colour (older results without categories: by kind)
 function roomColor(r) {
   if (r.cat && CAT[r.cat]) return CAT[r.cat].color;
@@ -1148,6 +1159,13 @@ function powerOf(list) {
   });
   return p.known ? p : null;
 }
+// Every top-100 ship's rooms draw more at full power than its reactors make (142-234% in the current data: the game
+// shares reactor power between the systems), so only a draw beyond the highest top ship's counts as too much.
+function powerLimit() {
+  const a = Top100.analysis, r = a && a.recommend && a.recommend.power_range;
+  return r && r[0] > 0 ? 1 / r[0] : 1;
+}
+const powerOver = (p) => p.make > 0 ? p.use > p.make * powerLimit() + 1e-9 : p.use > 0;
 function powerText(p) {
   return `${p.use} used / ${p.make} made` + (p.make ? ` (${Math.round((100 * p.use) / p.make)}%)` : "") +
     (p.unknown ? `, ${p.unknown} room${p.unknown > 1 ? "s" : ""} with unknown power not counted` : "");
@@ -1198,7 +1216,7 @@ function renderLayout() {
   if (l.bonus.length) defs.push(["Bonus rooms", `${s.bonus_3x2 ?? l.bonus.filter((b) => !isBonus2x2(b)).length} 3x2, ${s.bonus_2x2 ?? l.bonus.filter(isBonus2x2).length} 2x2`]);
   const pw = layoutPower(l);
   if (pw) defs.unshift(["Power used / made" + (pw.unknown ? `; ${pw.unknown} room${pw.unknown > 1 ? "s" : ""} with unknown power not counted` : ""),
-    `${pw.use} / ${pw.make}` + (pw.make ? ` (${Math.round((100 * pw.use) / pw.make)}%)` : ""), pw.use > pw.make]);
+    `${pw.use} / ${pw.make}` + (pw.make ? ` (${Math.round((100 * pw.use) / pw.make)}%)` : ""), powerOver(pw)]);
   if (s.boosted_rooms != null && l.rooms.some((r) => r.cat === "booster")) defs.push(["Rooms touching their booster", s.boosted_rooms]);
   const gates = gateHabits(l);
   if (gates) defs.push(...gates);
@@ -1256,12 +1274,7 @@ function gateHabits(l) {
   }
   return out;
 }
-function download(name, text, type) {
-  const url = URL.createObjectURL(new Blob([text], { type }));
-  const a = el("a", { href: url, download: name });
-  document.body.append(a); a.click(); a.remove();
-  setTimeout(() => URL.revokeObjectURL(url), 1000);
-}
+function download(name, text, type) { Util.download(name, text, type); }
 // the text Copy coordinates gives (js/layoutio.js; Import a layout reads it back)
 function coordsText(l) { return LayoutIO.coordsText(l); }
 

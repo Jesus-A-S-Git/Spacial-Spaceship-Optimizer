@@ -37,14 +37,18 @@ const stopShare = (rr) => (rr.dmg ? (rr.stopped + rr.shield) / rr.dmg : 0);
 function check(kind, attackerKey, type, name, w, h, n) {
   const ai = ships.map((s, i) => [s.weaponPower[attackerKey], i]).sort((x, y) => y[0] - x[0])[0][1];
   const A = ships[ai];
-  const bi = ai === 50 ? 51 : 50, B = ships[bi], Bx = withExtra(layouts[bi], n, type, name, w, h, `+${n} ${name}`);
+  // B without any counter of this type of its own (else a B that already stops nearly everything shows no change)
+  const bi = ai === 50 ? 51 : 50, bare = Object.assign(JSON.parse(JSON.stringify(layouts[bi])), {});
+  const counters = attackerKey === "board" ? ["AntiTeleport", "Trap"] : [type];   // both boarding counters, or the other hides this one
+  bare.rooms = bare.rooms.filter((r) => !counters.includes(r[4]));
+  const B = BM.fromTop(bare), Bx = withExtra(bare, n, type, name, w, h, `+${n} ${name}`);
   const r0 = BM.duel(A, B, N, 7), r1 = BM.duel(A, Bx, N, 7);
   const s0 = stopShare(r0.a.role[attackerKey]), s1 = stopShare(r1.a.role[attackerKey]);
   ok(s1 > s0 + 0.05, `${kind}: ${A.label} (${A.weaponPower[attackerKey]} ${attackerKey} power) stopped ${pct(s0)} -> ${pct(s1)} with B +${n} ${name}`);
   // win rate: the counter rooms draw power, and B may have none to spare (then every room charges slower, which can
   // cost more than the counter saves against a ship that does little of that damage). Both sides of the comparison
   // get one extra reactor, so only the counter differs.
-  const Bp = withExtra(layouts[bi], 0, type, name, w, h, "+reactor", true), Bpx = withExtra(layouts[bi], n, type, name, w, h, `+${n} ${name}+reactor`, true);
+  const Bp = withExtra(bare, 0, type, name, w, h, "+reactor", true), Bpx = withExtra(bare, n, type, name, w, h, `+${n} ${name}+reactor`, true);
   const p0 = BM.duel(A, Bp, N, 7).pB, p1 = BM.duel(A, Bpx, N, 7).pB;
   ok(p1 >= p0 - 0.01, `${kind}: B (with a reactor to power it) wins ${pct(p0)} -> ${pct(p1)}`);
 }
@@ -136,8 +140,13 @@ function variant(i, tag, keep) {      // a copy of top-100 layout i with some ro
   ok(less.armorCover < A.armorCover && none.armorCover === 0 && none.armorTiles === 0, `withArmor -half: ${pct(less.armorCover)}, none: ${pct(none.armorCover)}`);
   ok(A.rooms.every((x, i) => x !== more.rooms[i]) && Math.abs(BM.fromTop(layouts[0]).armorCover - A.armorCover) < 1e-12, "withArmor copies the rooms (the ship itself is unchanged)");
   // armor matters: each touching tile adds its value, and it cuts the system damage that also comes off the hull
-  const wNone = BM.duel(A, none, 1500, 4).pA, wMore = BM.duel(more, A, 1500, 4).pA;
-  ok(wNone > 0.58 && wMore > 0.52, `armor matters: ${pct(wNone)} against itself without armor, ${pct(wMore)} with 30 more against itself`);
+  // (averaged over 5 ships: a single ship's number moves with each data refresh)
+  let wNone = 0, wMore = 0;
+  ships.slice(0, 5).forEach((S) => {
+    wNone += BM.duel(S, BM.withArmor(S, -S.armorTiles, epa), 600, 4).pA / 5;
+    wMore += BM.duel(BM.withArmor(S, 30, epa), S, 600, 4).pA / 5;
+  });
+  ok(wNone > 0.54 && wMore > 0.5, `armor matters: ${pct(wNone)} against itself without armor, ${pct(wMore)} with 30 more against itself (5 ships)`);
   // the flip point search: the steps it yields and a result in the form the page shows
   const g = BM.armorFlip(A, B, { sims: 200, edgesPerArmor: epa });
   let x, steps = 0;

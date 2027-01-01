@@ -296,6 +296,8 @@ WALK_NONCOMBAT = False
 #       * a vent connects to a room only where it touches that room's BOTTOM row (its floor)
 #       * vents may sit side by side to form a longer horizontal passage; a passage that ends beside a lift
 #         connects to it
+#       * vents may also sit above or diagonally beside each other (nothing in the game forbids it; 15 top-100
+#         ships do); each still links only sideways, on its own row
 #       * a passage counts as useful only if it joins two different rooms/lifts; vents that do not help
 #         crew reach rooms are removed after each search (prune_vents)
 #     False = this optimizer's original vents (single vents between two combat rooms; vents may not touch).
@@ -371,7 +373,7 @@ PLACE_BONUS_2X2 = True  # also place 2x2 bonus rooms (only while PLACE_BONUS_ROO
 # Room kinds in the PixyShip data, mapped onto this optimizer's three kinds of room.
 _T50_PRIORITY = {"Reactor", "Shield"}
 _T50_NONCOMBAT = {"Bedroom", "Storage", "Council", "Research", "Training", "Recycling", "Printer",
-                  "Gas", "Bridge", "Medical", "Reviver"}
+                  "Gas", "Bridge", "Medical", "Reviver", "Command"}
 
 
 def _t50_kind(room_type):
@@ -729,10 +731,11 @@ def occupancy(state):
         t = (x, y)
         if not free_tile(x, y) or t in tiles or t in lifts or t in vents:
             return None
-        for dx in (-1, 0, 1):
-            for dy in (-1, 0, 1):
-                if (dx or dy) and (x + dx, y + dy) in vents and not (VENT_GAME_LINKS and dy == 0):
-                    return None          # vents may not touch (game-like: only side by side, in a passage)
+        if not VENT_GAME_LINKS:          # game-like vents may touch: each still links only sideways, on its own row
+            for dx in (-1, 0, 1):        # (15 top-100 ships stack vents above each other)
+                for dy in (-1, 0, 1):
+                    if (dx or dy) and (x + dx, y + dy) in vents:
+                        return None      # this optimizer's original vents may not touch
         vents.add(t)
     return tiles, lifts, vents
 
@@ -985,27 +988,6 @@ def make_graph(pos, lifts, vents, tiles, walk):
     return build_graph(walk, lifts, extra, vl), reps, vl
 
 
-def walking_metrics(pos, lifts, vents, tiles, blocked, nsrc):
-    walk = walk_set(pos, lifts, vents, blocked)
-    adj, reps, vl = make_graph(pos, lifts, vents, tiles, walk)
-    total = cnt = unreach = 0
-    first_par = None
-    for i in range(min(nsrc, NC)):
-        dist, par = dijkstra(reps[i], adj)
-        if i == 0:
-            first_par = par
-        for j in range(NC):
-            if j == i or (j < nsrc and j < i):
-                continue
-            d = dist.get(reps[j])
-            if d is None:
-                unreach += 1
-            else:
-                total += d
-                cnt += 1
-    return (total / cnt if cnt else 99.0), unreach, first_par, reps, adj
-
-
 def corner_rooms(pos):
     """Combat room nearest each hull corner (all distinct)."""
     used, res = set(), []
@@ -1082,6 +1064,9 @@ def trim_lifts(state):
     f = floor_tiles(state["pos"])
     out = []
     for x, y0, y1 in state["lifts"]:
+        if y0 == y1:                  # a one-tile lift, as some top ships run (a sideways corridor or a filler tile):
+            out.append((x, y0, y1))   # kept as it is; a longer lift trimmed down to one tile is still refused below
+            continue                  # (the engine itself does not make them)
         while y0 <= y1 and (x - 1, y0) not in f and (x + 1, y0) not in f:
             y0 += 1
         while y1 >= y0 and (x - 1, y1) not in f and (x + 1, y1) not in f:
@@ -1090,18 +1075,6 @@ def trim_lifts(state):
             return None
         out.append((x, y0, y1))
     return dict(pos=state["pos"], lifts=out, vents=state["vents"])
-
-
-def noncombat_halo(tiles):
-    """Free-looking tiles orthogonally touching a non-combat room (armor is kept off them)."""
-    halo = set()
-    for (x, y), r in tiles.items():
-        if r >= NC:
-            for dx, dy in NEIGH:
-                t = (x + dx, y + dy)
-                if t not in tiles:
-                    halo.add(t)
-    return halo
 
 
 def near_combat(tiles):
@@ -1180,17 +1153,6 @@ def armor_pick(tiles, lifts, vents, reserved, noarmor, pos=None):
             if cnt[r] < 31:
                 cnt[r] += 1
     return chosen, len(touch)
-
-
-def ring_hits(x, y, w, h, bad):
-    """True if any tile orthogonally touching the rectangle is in `bad` (corners excluded)."""
-    for yy in range(y - 1, y + h + 1):
-        for xx in range(x - 1, x + w + 1):
-            inside = x <= xx < x + w and y <= yy < y + h
-            corner = xx in (x - 1, x + w) and yy in (y - 1, y + h)
-            if not inside and not corner and (xx, yy) in bad:
-                return True
-    return False
 
 
 def priority_spread(pos):
@@ -1326,32 +1288,6 @@ def _pattern_tables():
                 for a in (tags[r] for r in range(NR))]
         _PATTERN_TABLES = (pe_of, adjw)
     return _PATTERN_TABLES
-
-
-def cheap_score(state):
-    """Fast approximate score (no filler rooms, no real post-armor walking)."""
-    occ = occupancy(state)
-    if occ is None:
-        return -1e9
-    tiles, lifts, vents = occ
-    pos = state["pos"]
-    avg, unreach, par, reps, adj = walking_metrics(pos, lifts, vents, tiles, set(), SA_SOURCES)
-    res = corridor_tiles(par, reps, tiles, lifts, vents)
-    halo = set() if ARMOR_BESIDE_NONCOMBAT else noncombat_halo(tiles)
-    top, ncand = armor_pick(tiles, lifts, vents, res, halo)
-    bad = set(lifts) if ARMOR_BESIDE_NONCOMBAT else {t for t, _ in top} | lifts
-    iso = sum(1 for r in range(NC, NR) if ring_hits(pos[r][0], pos[r][1], ROOMS[r][2], ROOMS[r][3], bad))
-    cr = corner_rooms(pos)
-    cmax, cavg = corner_stats({i: dijkstra(reps[i], adj)[0] for i in cr}, reps, cr)
-    vl = vent_links(pos, vents, tiles)
-    s = (W_ARMOR * sum(v for _, v in top) - W_TRAVEL * avg - W_GAP * len(res)
-         - W_DISC * unreach - W_LIFT * lift_penalty(state, tiles) - W_ISO * iso
-         - W_VENT * vent_penalty(vl, lifts) - W_CORNER * 0.5 * (cmax + cavg)
-         + W_SPREAD * priority_spread(pos) - W_CENTER * center_distance(pos)
-         + (W_PATTERN * pattern_score(pos, tiles) if W_PATTERN else 0.0)
-         + (W_GATE * gate_score(pos, tiles, lifts) if W_GATE else 0.0))
-    s -= 60 * max(0, ARMOR_COUNT - ncand)
-    return s
 
 
 # ------------------------------------------------------------- progress -----
@@ -1960,6 +1896,8 @@ def apply_op(st, rng, op, combat_only=False, node=None):
     nr = node if (node is not None and node < NR) else None
     nl = node - NR if (node is not None and node >= NR and node - NR < len(s["lifts"])) else None
     anchors = set()
+    if op in (6, 7, 8) and not s["lifts"]:   # moves of an existing lift: none to move (some top ships fly without one)
+        return st
     if op == 0:                       # local nudge
         r = nr if nr is not None else rng.choice(pool)
         x, y = pos[r]
@@ -2476,7 +2414,7 @@ def finalize(state, final=False, floor=None):
                     k = pl[k]
     reserved = corridor_tiles(par, reps, tiles, lifts, vents)
     rings = [ring_of(x, y, ROOMS[r][2], ROOMS[r][3]) for r, (x, y) in enumerate(pos)]
-    halo = {t for r in range(NC, NR) for t in rings[r] if t not in tiles}       # = noncombat_halo(tiles)
+    halo = {t for r in range(NC, NR) for t in rings[r] if t not in tiles}       # free tiles touching a non-combat room
     top, _ = armor_pick(tiles, lifts, vents, reserved, () if ARMOR_BESIDE_NONCOMBAT else halo, pos)
     armor = [t for t, _ in top]
     g = [row[:] for row in _base_grid()]

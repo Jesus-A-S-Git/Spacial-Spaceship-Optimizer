@@ -92,12 +92,7 @@ function csvName(t) {
   return ["top100", pane && pane.dataset.tab, slug(h && h.textContent) || t.id].filter(Boolean).join("-") + ".csv";
 }
 function downloadCsv(t) {
-  const blob = new Blob(["\ufeff" + tableCsv(t)], { type: "text/csv;charset=utf-8" });
-  const a = el("a", { href: URL.createObjectURL(blob), download: csvName(t) });
-  document.body.append(a);
-  a.click();
-  a.remove();
-  setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+  Util.download(csvName(t), "\ufeff" + tableCsv(t), "text/csv;charset=utf-8");   // BOM: spreadsheets read it as UTF-8
 }
 function addCsvButtons(root) {
   (root || document).querySelectorAll(".tablewrap").forEach((w) => {
