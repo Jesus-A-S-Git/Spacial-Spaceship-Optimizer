@@ -117,7 +117,7 @@ const EditorCore = (() => {
     });
     const liftT = new Map();
     st.lifts.forEach(([x, y0, y1], i) => {
-      if (y1 - y0 < 1) add(`The lift at x=${x} is only one tile high (a lift needs at least 2).`, { lifts: [i] });
+      // (a one-tile lift is legal: in the game it links the rooms on its left and right, like a vent)
       for (let yy = y0; yy <= y1; yy++) {
         const k = x + "," + yy;
         if (!freeTile(hull, x, yy)) { add(`The lift at x=${x} (y ${span(y0, y1)}) leaves the hull or crosses resource space at y=${yy}.`, { lifts: [i] }); break; }
@@ -135,7 +135,7 @@ const EditorCore = (() => {
       else if (vset.has(k)) add(`Two vents at ${x}, ${y}.`, { vents: [vset.get(k), i] });
       else {
         // (the engine looks at the vents before this one, in the order of the list)
-        const near = [...vset.entries()].find(([kk]) => { const [vx, vy] = kk.split(",").map(Number); return Math.max(Math.abs(vx - x), Math.abs(vy - y)) === 1 && !(opts.ventGameLinks && vy === y); });
+        const near = [...vset.entries()].find(([kk]) => { const [vx, vy] = kk.split(",").map(Number); return !opts.ventGameLinks && Math.max(Math.abs(vx - x), Math.abs(vy - y)) === 1; });
         if (near) { const [vx, vy] = near[0].split(","); add(`The vent at ${x}, ${y} touches the vent at ${vx}, ${vy} (vents may only sit side by side).`, { vents: [near[1], i] }); }
       }
       if (!vset.has(k)) vset.set(k, i);

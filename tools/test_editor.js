@@ -143,7 +143,8 @@ ok(legal.length >= docs.length * 0.6, `only ${legal.length} of ${docs.length} to
   const [rx, ry] = d.state.pos[0];
   const p3 = E.problems(with_(E.addLift(d.state, rx, ry, ry + 1)));
   ok(p3.some((p) => /runs through/.test(p.text) && p.rooms.includes(0)), "lift through a room");
-  ok(E.problems(with_(E.addLift(d.state, rx, ry, ry))).some((p) => /only one tile high/.test(p.text)), "one-tile lift");
+  // a one-tile lift is legal (in the game it links the rooms on its left and right); over a room it is still refused
+  ok(!E.problems(with_(E.addLift(d.state, rx, ry, ry))).some((p) => /one tile high/.test(p.text)), "one-tile lift is legal");
   ok(E.problems(with_(E.addVent(d.state, rx, ry))).some((p) => /vent at .* is on /.test(p.text)), "vent on a room");
   const vs = E.freeSpot(d, "vent", 0, 0);
   const sv = E.addVent(d.state, vs[0], vs[1]);

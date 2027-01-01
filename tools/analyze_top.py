@@ -45,9 +45,12 @@ STRUCT = {"Armor": "armor", "Lift": "lift", "Corridor": "corridor", "Wall": "arm
 CAT_KIND = {"reactor": "priority", "shield": "priority", "priority": "priority",
             "laser": "combat", "antiair": "combat", "missile": "combat", "hangar": "combat",
             "antimissile": "combat", "antitele": "combat", "boarding": "combat", "crewsupport": "combat",
-            "cloak": "combat", "shieldsupport": "combat", "command": "combat", "booster": "combat",
+            "cloak": "combat", "shieldsupport": "combat", "command": "noncombat", "booster": "combat",
             "utility": "combat", "combat": "combat", "crew": "noncombat", "noncombat": "noncombat",
             "resource": "resource"}
+# command rooms (Command Center, Computer Room, Mainframe) are non-combat for the optimizer: in the game they draw no
+# power and crew in them add nothing (no crew enhancement), like bedrooms; top ships give them no armor (median 0
+# tiles) and leave about 80% of them where crew cannot walk, often on the bedroom deck
 KIND_ORDER = ["priority", "combat", "noncombat", "resource"]
 CATS = list(CAT_KIND)
 
@@ -492,6 +495,10 @@ def recommendations(ships):
         builds={k: room_profile(v, fam) for k, v in sorted(by_pair.items(), key=lambda kv: -len(kv[1]))},
         primary={k: room_profile(v, fam) for k, v in by_primary.items()},
         power_ratio=[round(v, 3) for v in q3(ratios)] if ratios else None,
+        # lowest / highest share of their rooms' full power that a top ship's reactors make: every top ship draws
+        # more than its reactors make (the game shares reactor power between the systems), so the optimizer page
+        # only warns about power below the lowest top ship
+        power_range=[round(min(ratios), 3), round(max(ratios), 3)] if ratios else None,
     )
 
 

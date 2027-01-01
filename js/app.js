@@ -436,9 +436,10 @@ function updateRoomSummary() {
   box.append(el("div", { class: "muted" + (used > hullTiles ? " bad" : ""), text:
     `${parts.join(" · ") || "No rooms"}. Rooms + ${cfgState.settings.ARMOR_COUNT || 0} armor = ${used} of ${hullTiles} hull tiles` + (used > hullTiles ? " (too many!)" : "") }));
   const pw = powerOf(cfgState.rooms);
-  if (pw) box.append(el("div", { class: "muted" + (pw.use > pw.make ? " bad" : ""),
-    title: "Power all systems draw at full power against what the reactors make (game room data, at each room's level or the best your ship level allows)",
-    text: `Power: ${powerText(pw)}` + (pw.use > pw.make ? " - more than the reactors make: add a reactor or fewer power-hungry rooms." : ".") }));
+  if (pw) box.append(el("div", { class: "muted" + (powerOver(pw) ? " bad" : ""),
+    title: "Power all systems draw at full power against what the reactors make (game room data, at each room's level or the best your ship level allows). " +
+      `Top-100 ships draw up to ${Math.round(100 * powerLimit())}% of what their reactors make: the game shares reactor power between the systems.`,
+    text: `Power: ${powerText(pw)}` + (powerOver(pw) ? ` - more than any top-100 ship draws (up to ${Math.round(100 * powerLimit())}% of what its reactors make): add a reactor or fewer power-hungry rooms.` : ".") }));
   updateSteps();
 }
 function buildRooms() {
@@ -1156,6 +1157,13 @@ function powerOf(list) {
   });
   return p.known ? p : null;
 }
+// Every top-100 ship's rooms draw more at full power than its reactors make (142-234% in the current data: the game
+// shares reactor power between the systems), so only a draw beyond the highest top ship's counts as too much.
+function powerLimit() {
+  const a = Top100.analysis, r = a && a.recommend && a.recommend.power_range;
+  return r && r[0] > 0 ? 1 / r[0] : 1;
+}
+const powerOver = (p) => p.make > 0 ? p.use > p.make * powerLimit() + 1e-9 : p.use > 0;
 function powerText(p) {
   return `${p.use} used / ${p.make} made` + (p.make ? ` (${Math.round((100 * p.use) / p.make)}%)` : "") +
     (p.unknown ? `, ${p.unknown} room${p.unknown > 1 ? "s" : ""} with unknown power not counted` : "");
@@ -1206,7 +1214,7 @@ function renderLayout() {
   if (l.bonus.length) defs.push(["Bonus rooms", `${s.bonus_3x2 ?? l.bonus.filter((b) => !isBonus2x2(b)).length} 3x2, ${s.bonus_2x2 ?? l.bonus.filter(isBonus2x2).length} 2x2`]);
   const pw = layoutPower(l);
   if (pw) defs.unshift(["Power used / made" + (pw.unknown ? `; ${pw.unknown} room${pw.unknown > 1 ? "s" : ""} with unknown power not counted` : ""),
-    `${pw.use} / ${pw.make}` + (pw.make ? ` (${Math.round((100 * pw.use) / pw.make)}%)` : ""), pw.use > pw.make]);
+    `${pw.use} / ${pw.make}` + (pw.make ? ` (${Math.round((100 * pw.use) / pw.make)}%)` : ""), powerOver(pw)]);
   if (s.boosted_rooms != null && l.rooms.some((r) => r.cat === "booster")) defs.push(["Rooms touching their booster", s.boosted_rooms]);
   const gates = gateHabits(l);
   if (gates) defs.push(...gates);

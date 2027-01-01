@@ -549,7 +549,7 @@ def template_state(m, tpl, rng):
     avail = [dict(x=int(r[0]), y=int(r[1]), w=int(r[2]), h=int(r[3]), cat=str(r[4])) for r in tpl.get("rooms", [])]
     used = [False] * len(avail)
     kind_of = {"reactor": "priority", "shield": "priority", "priority": "priority", "crew": "noncombat",
-               "noncombat": "noncombat", "resource": "resource"}
+               "noncombat": "noncombat", "resource": "resource", "command": "noncombat"}
     assigned = set()
     tests = (lambda md, t: md["cat"] == t["cat"],
              lambda md, t: md["kind"] == kind_of.get(t["cat"], "combat"),
@@ -1101,7 +1101,9 @@ def _span(a, b):
 
 def layout_problems(m, st):
     """Why a layout is not legal on this hull, one plain sentence per problem ([] = legal): rooms off the hull or on
-    the wrong kind of tile, rooms on top of each other, lifts and vents on rooms, off the hull or touching."""
+    the wrong kind of tile, rooms on top of each other, lifts and vents on rooms, off the hull or touching. A lift of
+    one tile is legal (in the game it links the rooms on its left and right, like a vent; 8 top-100 ships have one),
+    and game-like vents may touch in any direction."""
     out = []
     tiles = {}
     res_hull = bool(getattr(m, "RES_TILES", None))
@@ -1129,8 +1131,6 @@ def layout_problems(m, st):
             tiles.setdefault(t, r)
     lift_t = {}
     for i, (x, y0, y1) in enumerate(st["lifts"]):
-        if y1 - y0 < 1:
-            out.append(f"The lift at x={x} is only one tile high (a lift needs at least 2).")
         for yy in range(y0, y1 + 1):
             t = (x, yy)
             if not m.free_tile(x, yy):
@@ -1155,7 +1155,7 @@ def layout_problems(m, st):
         elif t in vset:
             out.append(f"Two vents at {x}, {y}.")
         else:
-            near = [v for v in vset if max(abs(v[0] - x), abs(v[1] - y)) == 1 and not (m.VENT_GAME_LINKS and v[1] == y)]
+            near = [] if m.VENT_GAME_LINKS else [v for v in vset if max(abs(v[0] - x), abs(v[1] - y)) == 1]
             if near:
                 out.append(f"The vent at {x}, {y} touches the vent at {near[0][0]}, {near[0][1]} (vents may only sit side by side).")
         vset.add(t)

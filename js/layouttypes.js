@@ -10,7 +10,8 @@
 //   nearestType(f, doc) -> the layout type whose centre is closest
 //   undoDiff(rooms, d) -> the compact room rows before a Player changes diff
 const LayoutTypes = (() => {
-  const KIND = { reactor: "priority", shield: "priority", priority: "priority", crew: "noncombat", noncombat: "noncombat", resource: "resource" };
+  const KIND = { reactor: "priority", shield: "priority", priority: "priority", crew: "noncombat", noncombat: "noncombat", resource: "resource",
+    command: "noncombat" };   // (as tools/analyze_top.py CAT_KIND)
   const kindOf = (cat) => KIND[cat] || "combat";
 
   // tools/layout_types_top.py placement(): tile-weighted centres on the hull box, combat spread, position map

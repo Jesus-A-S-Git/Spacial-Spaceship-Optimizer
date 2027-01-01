@@ -102,6 +102,7 @@ ship-optimizer-site/
 │   ├── test_loadouts.py         checks loadouts_top.py (rank tests, size classes, consensus, the data file)
 │   ├── test_insights.py         checks insights_top.py (typical lists, variants, digest, score vs rank, the data files)
 │   ├── test_insights.js         checks the optimizer's room-list links (#rooms=) for every hull in top_planner.json
+│   ├── test_top_paths.py        checks how top layouts are read (one-tile lifts, stacked vents, command rooms, power band)
 │   ├── test_battle.js           checks the Ship vs ship mock model
 │   ├── test_projects.js         checks projects (round trip, strict import of untrusted files, storage) and presets
 │   ├── test_editor.js           checks the Layout editor logic (moves, swaps, lifts, vents, undo / redo, legality vs the engine, score terms)
@@ -552,8 +553,8 @@ optimizer treats it:
 | Kind | Types | Behaviour |
 |---|---|---|
 | Priority | Reactor, Shield generator, Other priority | gets the most armor |
-| Combat | Laser, Anti-air, Missile, Hangar, Anti-missile (engines, ship thrusters), Anti-teleport (teleport interdictors, repulsors, security gates, traps), Boarding (teleports), Crew support (android studios, med bays, revivers), Cloak & radar, Shield support (batteries, capacitors, overchargers), Command (command center, computer room, mainframe, bridge), Booster, Other utility, Other combat | armored, linked for crew travel; anti-air is also pulled to the middle of the other combat rooms; a booster earns points for every room it boosts that touches it (Gunnery Core: lasers and cannons, Missile Matrix: missile rooms, Flight Controller: hangars, Auxiliary Booster: any combat room; optimizer `ROOM_BOOSTS` / `W_BOOST`, section 15) |
-| Non-combat | Bedroom, Other non-combat | kept away from armor and lifts |
+| Combat | Laser, Anti-air, Missile, Hangar, Anti-missile (engines, ship thrusters), Anti-teleport (teleport interdictors, repulsors, security gates, traps), Boarding (teleports), Crew support (android studios, med bays, revivers), Cloak & radar, Shield support (batteries, capacitors, overchargers), Booster, Other utility, Other combat | armored, linked for crew travel; anti-air is also pulled to the middle of the other combat rooms; a booster earns points for every room it boosts that touches it (Gunnery Core: lasers and cannons, Missile Matrix: missile rooms, Flight Controller: hangars, Auxiliary Booster: any combat room; optimizer `ROOM_BOOSTS` / `W_BOOST`, section 15) |
+| Non-combat | Bedroom, Command (command center, computer room, mainframe, bridge), Other non-combat | kept away from armor and lifts; crew may walk through them, but they need no crew path (see *Crew paths and power in the top 100*) |
 | Resource | Resource | placed on `r` hull tiles (wholly or partly, see Resource space below) |
 
 Type a game room's name (e.g. `Missile Launcher`) and pick it from the suggestions: its real size and
@@ -633,7 +634,40 @@ optimizer learned:
   (optimizer `WALK_NONCOMBAT`), and Service Vents follow the game (optimizer `VENT_GAME_LINKS`, section 13, from the
   Pixel Starships wiki): vents move crew sideways only, connect to a room only where they touch its bottom row, and
   may sit side by side as a passage (a passage beside a lift connects to it). Vents that do not help are removed after
-  each search. With these rules the #1 ship is fully connected through its 9 vents.
+  each search. With these rules the #1 ship of that time was fully connected through its 9 vents.
+* **Crew paths and power in the top 100** (what the game data says). Real top layouts copied into the optimizer
+  used to come out broken: the #1 ship scored -3117 with 82 cut-off combat room pairs and power 102 / 50 (204%). We
+  checked every top-100 layout against the game's own data (the official room list, `RoomService/ListRoomDesigns2`,
+  and research list) and the wiki's movement rule (crew enter or leave a room only through its bottom tile on that
+  side, which must touch a lift, a vent or another room). The layout data looks complete: 57 of the 99 hulls have no
+  free tile at all (every tile is a room, armor, lift or vent) and most others 1-5, so no lift can be missing.
+  What changed, each for a game reason:
+  * *One-tile lifts are legal.* The game allows them (the wiki: a lift on its own works as a horizontal corridor; it
+    links the rooms on its left and right, like a vent); 8 top ships have one, and the page refused to score them ("a lift needs at least 2").
+  * *Game-like vents may touch in any direction.* Nothing in the game forbids a vent above another; 15 top ships stack
+    them. Each vent still links only sideways on its own row. The reader used to drop 37 real vents.
+  * *Command rooms are non-combat* (Command Center, Computer Room, Mainframe, Bridge). In the game they draw no power
+    and crew add nothing there (no crew skill bonus), like bedrooms. Top ships treat them so: median 0 armor tiles, and
+    80% of them where crew cannot walk (often on the bedroom deck). They no longer count as cut-off combat rooms.
+  * *Power above 100% is normal.* Reactors are the only power source in the game data (no hull, research or crew
+    power), and every top-100 ship's rooms draw more at full power than its reactors make: 142-234% (all make 50).
+    The game shares reactor power between the systems. The page now marks power only beyond the highest top ship's
+    share (`recommend.power_range` in `data/top_analysis.json`).
+  Measured on the 99 layouts with the optimizer's walking model (before -> after): ships with a cut-off combat room
+  80 -> 53, cut-off pairs 24558 -> 20928, cut-off rooms 925 -> 830, layouts the page refused 8 -> 0, vents dropped
+  37 -> 0, ships over the power mark 99 -> 0. The #1 ship now scores +248 with no cut-off room (top style).
+  What is left is real: 20 ships have 16 or more combat rooms no crew can walk to, and 8 ships have no lift at all
+  (crew cannot change decks). Those 8 hulls have at most 2 free tiles, so no lift system is missing from the data.
+  These players most likely place their crew in the rooms before a battle, and cut-off rooms also keep boarders out.
+  We did not change the walking rules for them, and the optimizer still connects every combat room by default.
+  Engine check against the old code and data (`tools/benchmark_top.py`, top style, engine on the same hull and rooms as
+  the real ship): fixed work (`--ships 4 --restarts 6 --seed 1,2,3`, 12 runs) armor value 192.4 -> 196.2 (better on
+  7 runs, worse on 2; real ships 177.3), armor on priority rooms 4.09 -> 4.23 (real 2.78), lifts 1.5 -> 1.9 (real
+  2.5); time mode (`--ships 8 --seconds 40 --seed 1,2`, 16 runs) armor 184.3 -> 192.1 (better on 10, worse on 4; real
+  179.0), priority armor 3.87 -> 4.09, travel 26.5 -> 25.6. Scores are not comparable across the change (command rooms
+  no longer count as combat rooms). Every engine layout is connected under the settings it was searched with; the
+  benchmark's judge (original weights, armor kept off non-combat rooms) places armor differently and cuts one run in
+  each mode (the old code had one in fixed work).
 * **Final clean-up** (always on): at the end of each search round the best layouts get a clean-up pass:
   whole decks and columns of rooms are slid by one tile where that scores better (for example moving an armor belt
   from the hull edge to between two decks, where each tile protects two rooms; lifts are stretched with the deck),
@@ -971,11 +1005,11 @@ optimizer learned:
 * Overview tiles include how much of their rooms' full power top ships make and how full their hulls are.
 * **Rooms left off the crew path** (Room placement tab): which combat rooms the real top layouts leave where crew
   cannot walk to them, by the optimizer's walking model, per room type and category, with the armor share of those
-  rooms' outlines; the layout gallery can outline them in red. 80 of 99 top ships leave at least one combat room off
-  the path (median 3): most often Computer Rooms (85%) and Command Centers (77%), and Power Capacitors, Coal Reactors
-  and Interdictor Gates in 38-44% of cases. Rooms off the path usually carry more armor (49 of 60 room types): players
-  seal them in. Either players accept these rooms off the crew path, or the model misses a way crew get there; the
-  optimizer still connects every combat room by default.
+  rooms' outlines; the layout gallery can outline them in red. 53 of 99 top ships leave at least one combat room off
+  the path (median 1; command rooms are non-combat now, see *Crew paths and power in the top 100*): most often
+  Turbo Lasers and other lasers (63-67%), then Power Capacitors, Coal Reactors and Interdictor Gates (38-43%).
+  Rooms off the path usually carry more armor (46 of 57 room types): players seal them in. The optimizer still
+  connects every combat room by default.
 * **Layout structure** (Room placement tab): how top layouts are built up in decks. A typical hull column holds 4
   rooms stacked, one every 2.6 hull rows; 94% of rooms are 2 tiles high; between one deck and the next there is a
   single row (99% of it armor) in 47% of cases and none in 46%. 71% of armor tiles are belts between decks (a room

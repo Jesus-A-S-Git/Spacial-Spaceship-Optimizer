@@ -296,6 +296,8 @@ WALK_NONCOMBAT = False
 #       * a vent connects to a room only where it touches that room's BOTTOM row (its floor)
 #       * vents may sit side by side to form a longer horizontal passage; a passage that ends beside a lift
 #         connects to it
+#       * vents may also sit above or diagonally beside each other (nothing in the game forbids it; 15 top-100
+#         ships do); each still links only sideways, on its own row
 #       * a passage counts as useful only if it joins two different rooms/lifts; vents that do not help
 #         crew reach rooms are removed after each search (prune_vents)
 #     False = this optimizer's original vents (single vents between two combat rooms; vents may not touch).
@@ -371,7 +373,7 @@ PLACE_BONUS_2X2 = True  # also place 2x2 bonus rooms (only while PLACE_BONUS_ROO
 # Room kinds in the PixyShip data, mapped onto this optimizer's three kinds of room.
 _T50_PRIORITY = {"Reactor", "Shield"}
 _T50_NONCOMBAT = {"Bedroom", "Storage", "Council", "Research", "Training", "Recycling", "Printer",
-                  "Gas", "Bridge", "Medical", "Reviver"}
+                  "Gas", "Bridge", "Medical", "Reviver", "Command"}
 
 
 def _t50_kind(room_type):
@@ -729,10 +731,11 @@ def occupancy(state):
         t = (x, y)
         if not free_tile(x, y) or t in tiles or t in lifts or t in vents:
             return None
-        for dx in (-1, 0, 1):
-            for dy in (-1, 0, 1):
-                if (dx or dy) and (x + dx, y + dy) in vents and not (VENT_GAME_LINKS and dy == 0):
-                    return None          # vents may not touch (game-like: only side by side, in a passage)
+        if not VENT_GAME_LINKS:          # game-like vents may touch: each still links only sideways, on its own row
+            for dx in (-1, 0, 1):        # (15 top-100 ships stack vents above each other)
+                for dy in (-1, 0, 1):
+                    if (dx or dy) and (x + dx, y + dy) in vents:
+                        return None      # this optimizer's original vents may not touch
         vents.add(t)
     return tiles, lifts, vents
 
