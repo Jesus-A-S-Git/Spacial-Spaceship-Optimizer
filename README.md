@@ -1024,10 +1024,11 @@ optimizer learned:
   scored with the engine's own score, split into its terms (the engine places armor on the players' layouts too: on the
   median ship all of it lands on the player's own armor tiles, at least 90% on every ship). `benchmark_top.py --into` refreshes it from its `top` config;
   `analyze_top.py --engine-vs-top saved.json` adds it from a `--save` file. Results (16 ships x 40 s, seeds 1-3,
-  48 runs, with armor beside non-combat rooms and the page's gate weights): the engine beats 45 of 48 player layouts on
-  its own score (median +2993; it loses the other 3 by 272-652, ship #24 among them). Most of the margin is crew-path
-  terms the players ignore (cut-off pairs +4206 on average, detours +477), but without any crew-path term it still wins
-  34 of 48 (rooms without armor +328, armor outside its range +112). So the search finds what the score asks for, and
+  48 runs, with armor beside non-combat rooms and the page's gate weights): the engine beats 44 of 48 player layouts on
+  its own score (median +2175; it loses the other 4 by 680-900). Most of the margin is crew-path
+  terms the players ignore (cut-off pairs +3595 on average, detours +370), but without any crew-path term it still wins
+  37 of 48 (rooms without armor +229, armor outside its range +120). Re-run after top layouts were read as the game
+  builds them (one-tile lifts, stacked vents, command rooms as non-combat). So the search finds what the score asks for, and
   the differences below come from the score: the engine uses 1 lift column (players 2) that runs 80% of the hull height
   (players 64%), almost no vents (median 0, players 4; none on the hull edge, players 33%), puts a Security Gate beside
   a lift less often (median 67%, players: every one), puts 28% of its armor on the hull edge (players 13%) and 56% in
