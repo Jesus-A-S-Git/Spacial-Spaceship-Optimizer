@@ -1,0 +1,42 @@
+/* ---- run experience (js/runkitui.js): run advisor, run summary, batch queue ---- */
+.runadvice { margin: 6px 0 4px; padding: 6px 10px; font-size: var(--fs-sm); color: var(--muted); background: var(--panel2); border-left: 3px solid var(--accent); }
+.runadvice.short { border-left-color: var(--gold); }
+.runadvice button { margin-top: 4px; }
+.afterrun { margin-top: 4px; }
+#notifyMsg:not(:empty) { margin: 2px 0 4px 24px; font-size: var(--fs-xs); }
+
+.runsum { margin: 8px 0; padding: 10px 12px; background: var(--panel2); box-shadow: inset 0 0 0 1px var(--border); font-size: var(--fs-sm); }
+.rshead { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px; margin-bottom: 6px; }
+.rshead .rsclose { margin-left: auto; }
+.rsgrid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px 14px; }
+@media (max-width: 600px) { .rsgrid { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); } .rsgrid .rsstat:last-child { grid-column: 1 / -1; } }
+.rsstat { display: flex; flex-direction: column; min-width: 0; }
+.rsstat .rslab { font-size: var(--fs-xs); color: var(--muted); }
+.rsstat b { font-size: var(--fs-lg); font-variant-numeric: tabular-nums; }
+.rsstat b.good, .rstable td.good { color: var(--good); }
+.rstable td.bad { color: var(--warn); }
+.rsnote { font-size: var(--fs-xs); overflow-wrap: anywhere; }
+.rsverdict { margin: 8px 0 4px; padding: 6px 10px; border-left: 3px solid var(--good); background: var(--panel); }
+.rsverdict.warn { border-left-color: var(--gold); }
+.rsbtns { display: flex; flex-wrap: wrap; margin: 6px 0 0; }
+.rsterms:not(:empty), .rstop:not(:empty) { margin-top: 8px; }
+.rstable { border-collapse: collapse; width: 100%; font-size: var(--fs-sm); }
+.rstable th, .rstable td { padding: 3px 6px; border-top: 1px solid var(--border); text-align: left; }
+.rstable th { font-weight: 600; color: var(--muted); }
+.rstable .num { text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.rstop p, .rsterms p { margin: 4px 0 0; }
+
+.queuebox .queueform { margin: 6px 0; }
+.queuepresets { display: flex; flex-wrap: wrap; gap: 2px 12px; margin: 2px 0 6px; }
+.queuepresets label.inline { margin: 0; }
+#queueMsg:not(:empty) { margin: 4px 0; }
+ol.queuelist { list-style: none; padding: 0; margin: 6px 0; display: grid; gap: 4px; }
+ol.queuelist li { display: grid; grid-template-columns: 64px minmax(0, 1fr) auto; gap: 6px; align-items: center; padding: 4px 8px; background: var(--panel2); box-shadow: inset 0 0 0 1px var(--border); font-size: var(--fs-sm); }
+ol.queuelist li.q-running { box-shadow: inset 0 0 0 2px var(--accent); }
+ol.queuelist .qstat { font-size: var(--fs-xs); color: var(--muted); text-transform: uppercase; letter-spacing: .04em; }
+ol.queuelist li.q-done .qstat { color: var(--good); }
+ol.queuelist li.q-failed .qstat, ol.queuelist li.q-stopped .qstat { color: var(--warn); }
+ol.queuelist .qlabel { display: flex; flex-direction: column; min-width: 0; overflow-wrap: anywhere; }
+ol.queuelist .qbtns { display: flex; flex-wrap: wrap; gap: 4px; justify-content: flex-end; }
+@media (max-width: 480px) { ol.queuelist li { grid-template-columns: minmax(0, 1fr); } ol.queuelist .qbtns { justify-content: flex-start; } }
+@media print { .runsum, .runadvice { display: none !important; } }

@@ -657,6 +657,7 @@ def final_cleanup(m, cfg, sc, best, best_score, population, pop_size, polish_onl
     base_seed = int(sc.get("seed", 1))
     pop_size = max(1, pop_size)
     emit(dict(type="log", msg="Final clean-up of the best layouts..."))
+    t_clean, cut = time.time(), [False]      # (for _LAST_CLEAN: did the clean-up passes end before the deadline?)
     rngf = random.Random(base_seed ^ 0xF1)
     deadline = time.time() + (float(cleanup_s) if cleanup_s else max(4.0, min(30.0, 0.2 * (time_limit or 60)))
                               + (time_limit * _cleanup_extra(sc) if time_limit and not polish_only else 0.0))
@@ -686,6 +687,7 @@ def final_cleanup(m, cfg, sc, best, best_score, population, pop_size, polish_onl
     cleaned = []                             # each candidate after its first clean-up pass
     for i, res0 in enumerate(cands):
         if time.time() > deadline:
+            cut[0] = True
             break
         if _state_key(res0[2]["state"]) in known:
             continue                          # already a local optimum for every small edit
@@ -717,7 +719,10 @@ def final_cleanup(m, cfg, sc, best, best_score, population, pop_size, polish_onl
             todo.append(r)
     for cur in todo:
         for _ in range(int(sc.get("touch_passes", 10 if polish_only else 3))):
-            if time.time() > deadline or _state_key(cur[2]["state"]) in known:
+            if time.time() > deadline:
+                cut[0] = True
+                break
+            if _state_key(cur[2]["state"]) in known:
                 break
             try:
                 st2, r2 = m.final_touch(m.clone(cur[2]["state"]), cur, rngf, deadline)
@@ -741,6 +746,9 @@ def final_cleanup(m, cfg, sc, best, best_score, population, pop_size, polish_onl
     # Time left (the best layouts were already polished): kick the best layout out of its local optimum and
     # polish it again (Iterated Local Search), keeping what beats it. With a fixed clean-up budget
     # (benchmark), `deep_seconds` sets this part's time explicitly (0 = off), so results stay repeatable.
+    if time.time() > deadline or not getattr(m, "TOUCH_FINISHED", True):
+        cut[0] = True                         # the last clean-up pass was cut off by the deadline
+    passes_s = time.time() - t_clean
     deep_s = sc.get("deep_seconds")
     deep_end = (time.time() + float(deep_s)) if (cleanup_s and deep_s) else (None if cleanup_s else deadline)
     if deep_end and time.time() < deep_end and hasattr(m, "deep_polish"):
@@ -781,7 +789,15 @@ def final_cleanup(m, cfg, sc, best, best_score, population, pop_size, polish_onl
                 best_box[0] = best_score
                 if on_best:
                     on_best(best, population)
+    # what the page's run summary reports (js/runkit.js): clean-up time, and whether the clean-up finished (its
+    # passes ended because a pass gained (almost) nothing, not because time ran out; proven = a whole pass of every
+    # small edit found nothing on the layout this run ends with)
+    _LAST_CLEAN[0] = dict(seconds=round(time.time() - t_clean, 2), passes_seconds=round(passes_s, 2), finished=not cut[0],
+                          proven=bool(_state_key(best[2]["state"]) in known), score=best_score)
     return best, best_score, population
+
+
+_LAST_CLEAN = [None]     # the latest final_cleanup's report (sent with run()'s "done" message as `cleanup`)
 
 
 def run(cfg_json, source_path, emit_fn):
@@ -814,6 +830,7 @@ def run(cfg_json, source_path, emit_fn):
     upr = iters + polish
 
     t0 = time.time()
+    _LAST_CLEAN[0] = None
     units = [0]
     last_emit = [0.0]
     stale = [0]
@@ -1034,7 +1051,7 @@ def run(cfg_json, source_path, emit_fn):
     odds = {n: w for n, w in zip(m.OP_NAMES, weights)}
     progress(force=True)
     emit(dict(type="done", reason=reason, restarts=done[0], elapsed=time.time() - t0,
-              layouts=top_layouts(), odds=odds))
+              layouts=top_layouts(), odds=odds, cleanup=_LAST_CLEAN[0]))
 
 
 # ---------------------------------------------------------------------------------------------------------------

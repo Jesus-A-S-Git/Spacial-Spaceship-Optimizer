@@ -445,6 +445,7 @@ const Results = (() => {
     afterRender: (l) => drawOverlay(l),
     afterTabs,
     recordSearch,
+    details, openEntry: openHistory,       // (js/runkitui.js: run summary, batch queue results)
     _test: { details, applySetup, shareSetup, openShared },
   };
 })();

@@ -680,6 +680,8 @@ function watchRun() {
   if (running && run && run.sig !== setupSig()) stop("Search stopped because the hull or room list changed. The layouts shown belong to the earlier setup; press Start to search the new one.");
 }
 
+// run experience hooks (js/runkitui.js: run advisor, run summary, done notice, batch queue); no-op without it
+const runHook = (name, ...args) => { try { if (typeof RunKitUI !== "undefined" && RunKitUI[name]) RunKitUI[name](...args); } catch (e) { console.warn("run hook", name, e); } };
 function autoCores() { return Math.max(1, Math.min(8, (navigator.hardwareConcurrency || 2) - 1)); }
 function wantedCores() {
   const n = Math.round(cfgState.search.cores || 0);
@@ -714,7 +716,7 @@ function showError(msg, retry) {
     b.append(" ", rb);
     engineFailed = true;
   }
-  if (running) { pool.forEach((p) => p.w.terminate()); pool = []; ensurePool(1); setIdleUi(); }
+  if (running) { runHook("ended", run, run ? (Date.now() - run.t0) / 1000 : 0, "error", msg); pool.forEach((p) => p.w.terminate()); pool = []; ensurePool(1); setIdleUi(); }
   $("status").textContent = "Error";
   updateSteps();
 }
@@ -782,6 +784,7 @@ function mergeLayouts(list) {
   found = [...all.values()].sort((x, y) => y.score - x.score).slice(0, 5);
   restoredAt = null;
   setLayouts(found, true);
+  if (run) runHook("merged", run);
   if (found[0].score > before) { saveBest(); if (run) run.lastGain = Date.now(); }
   saveResults();
   if (first && window.matchMedia("(max-width: 960px)").matches) { const w = $("layoutWrap"); if (w) w.scrollIntoView({ behavior: "smooth", block: "start" }); }
@@ -808,8 +811,8 @@ function showProgress() {
   const gain = run.lastGain ? ` | last improvement ${fmtDur((Date.now() - run.lastGain) / 1000)} ago` : "";
   $("progressText").textContent = (run.cleanupOnly ? "Cleaning up your layout on 1 core" : `Restart ${doneNow}${total} on ${cores}${round}`) + (best != null ? ` | best score ${best.toFixed(1)}` : "") +
     ` | ${fmtDur(elapsed)} elapsed${left}${gain}`;
-  if (frac != null) document.title = `(${Math.round(Math.min(1, frac) * 100)}%) ${BASE_TITLE}`;
-  else document.title = `(searching) ${BASE_TITLE}`;
+  if (frac != null) document.title = `${Math.round(Math.min(1, frac) * 100)}% · ${BASE_TITLE}`;
+  else document.title = `Searching · ${BASE_TITLE}`;
 }
 function fmtDur(sec) {
   sec = Math.max(0, Math.round(sec));
@@ -842,6 +845,7 @@ function handle(m, slot) {
     case "done":
       mergeLayouts(m.layouts);
       if (m.odds) slot.odds = m.odds;
+      runHook("coreDone", run, m);
       slot.finished = true;
       if (run && pool.every((p) => p.finished)) roundFinished();
       break;
@@ -899,6 +903,7 @@ function roundFinished() {
   if (odds) $("oddsBox").textContent = "Learned move odds: " + Object.entries(odds).map(([k, v]) => `${k} ${(v * 100).toFixed(0)}%`).join(", ");
   updateSavedNote();
   if (typeof Results !== "undefined") Results.recordSearch(r, elapsed);   // js/results.js: search history
+  runHook("ended", r, elapsed, "finished");
   setIdleUi();
 }
 function buildConfig() {
@@ -916,6 +921,7 @@ function buildConfig() {
 // opts (Search from this layout / Clean up this layout): {seeds: [state], cleanupOnly}
 function start(opts) {
   opts = opts && opts.seeds ? opts : {};
+  runHook("starting", layouts[activeIdx]);
   engineRestarting = false;
   const problem = preflight();
   if (problem) { showError(problem); $("status").textContent = "Cannot start yet"; return; }
@@ -956,6 +962,7 @@ function start(opts) {
     (anyReady() ? "..." : " (the engine is still loading, the search begins when it is ready)...") +
     "";
   updateSteps();
+  runHook("started", run);
   startRound();
 }
 function stop(msg) {
@@ -965,6 +972,7 @@ function stop(msg) {
   pool = [];
   engineRestarting = true;
   if (run && typeof Results !== "undefined") Results.recordSearch(run, (Date.now() - run.t0) / 1000, true);
+  if (run) runHook("ended", run, (Date.now() - run.t0) / 1000, "stopped", msg);
   setIdleUi();
   $("status").textContent = (typeof msg === "string" ? msg + " " : "Stopped. Your best layouts are kept. ") + "Restarting engine...";
   $("progressText").textContent += " (stopped)";

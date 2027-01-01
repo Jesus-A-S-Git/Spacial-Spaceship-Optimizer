@@ -39,6 +39,8 @@ ship-optimizer-site/
 │   ├── projects.js              projects: storage, export file and its strict reader (no page code)
 │   ├── projectsui.js            Projects tab: save, open, rename, duplicate, delete, export / import, storage readout
 │   ├── presets.js               settings presets, reset to defaults, what differs from the defaults
+│   ├── runkit.js                run experience, pure parts: run advisor numbers, batch queue storage, run summary
+│   ├── runkitui.js              run experience on the page: advice, run summary card, Polish now, done notice, queue
 │   ├── taptip.js                tap a picture for its hover text (phones); bigger labels on small pictures
 │   ├── tour.js                  first-visit guided tour, Help links, keyboard shortcuts ("?")
 │   ├── analyze.js               Top 100 page charts and layout gallery
@@ -87,6 +89,8 @@ ship-optimizer-site/
 │   ├── benchmark_top.py         measures how close the optimizer gets to real top ships (16 ships, 4 setups); --save / --compare check engine changes
 │   ├── test_layout_tools.py     checks the layout tools (score an imported layout, suggested edits, clean-up only)
 │   ├── test_cleanup_report.py   checks that a timed search shows each clean-up gain at once, with consistent scores
+│   ├── test_run_report.py       checks the clean-up report of a run (time, finished, proven) the run summary reads
+│   ├── test_runkit.js           checks js/runkit.js (advisor numbers, queue rules and storage, summary helpers)
 │   ├── test_layoutio.js         checks that Import a layout reads Copy coordinates (and variations) back exactly
 │   ├── test_layout_details.py   checks the overlays' walking times and the score split (web_driver.layout_details)
 │   ├── test_share.js            checks share links, the search history and the overlays / diff helpers
@@ -407,6 +411,55 @@ hull, 12 hulls, about 1.5 MB at most; the oldest go first, and when the storage 
 Your hull now is listed first and the best of each hull is starred. *Open* shows one as the **History** tab (an own
 tab, re-scored with the current scoring settings when they changed); for another hull or room list it first sets
 those (with *Undo*). *Remove* and *Clear history* delete entries. A layout found again replaces its older entry.
+
+## Run advisor, run summary, batch queue
+
+Short runs leave gains on the table. Measured on the page's timed runs (8 top-100 hulls of 404-438 tiles, 2 or
+more cores): after a 20 s run an extra clean-up still gained on 7 of 8 hulls (130 points on average), after 60 s on
+4 of 8, after 180 s on 1 of 8. A full clean-up of a search result takes 20-85 CPU seconds.
+
+**Run advisor** (Search tab, under the time limit): suggests a run length for your hull and core count: the
+shortest of 30 s, 1, 2, 3, 5, 10 or 15 min after which at most about 3 in 10 runs still leave clean-up undone
+(2 min on a top-size hull), and the length for nearly all. It also says how long a full clean-up takes on this
+hull. A smaller hull needs less time (the time scales with (tiles / 415)^1.5); with one core it needs 1.5 times as
+long (no core cleans up the best layout from round 2 on). The line turns gold when your time limit is shorter, with
+a button to use the suggested length. These are rough guides from the numbers above, not a promise.
+
+**Run summary** (a card above the layout when a run ends, also after Stop): best score, the gain over the start
+(the first layout found, your layout for *Search from this layout*, or the best of earlier searches with
+*Continue*), the time split into search and clean-up (the cores run side by side, so a round's clean-up counts its
+longest core; the core that only cleans up is named apart), the three score terms that changed most since the start
+(the same split as *Compare two layouts*), and the best layout against the top-100 layouts on the same hull (armor
+on reactors and shields, armor on other combat rooms, armor belts, hull tiles used by rooms, lift columns; the
+measures of the Top 100 page's *Your ship* tab, no score, as the top players use other room lists).
+
+It says plainly whether the clean-up finished. The engine reports it with each core's last message
+(`web_driver.final_cleanup`, `cleanup`: its time, `finished` when its passes ended because a pass gained (almost)
+nothing rather than because time ran out, `proven` when a whole pass of every small edit found nothing on the
+layout the run ends with). When it did not finish, **Polish now** runs *Find better edits* on the Best layout
+(20 s) and **Clean up more (1 min)** runs *Clean up this layout* on it. Tick *Polish the best layout after short
+runs* (Search tab, *After the run*) to run Polish now by itself when a run shorter than the suggested length ends
+with the clean-up unfinished.
+
+**Done notice**: while a run goes on the tab title shows its progress (`42% · Ship Layout Optimizer`); when it ends
+while the tab is in the background the title says `Done · <score> · ...` until you come back. Tick *Tell me when a
+long run ends* for a browser notification (the browser asks for permission then, and only then) when a run of 45 s
+or more, or a whole batch queue, ends while the tab is in the background. The settings are kept in
+`localStorage` `shipOptimizerRunKit.v1`.
+
+**Batch queue** (Search tab): queue several runs to run one after another. Set up a hull (and room list), choose
+the length of each run, the presets (each ticked one is a run; *As set now* is your settings as they are) and seeds
+(`1, 2, 5-7`; every preset runs with every seed), then *Add to queue*; pick another hull and add it too. *Run queue*
+runs them in order, each with its own settings and from scratch (*Continue from earlier searches* is off for
+queued runs). Each run's best layout goes to Search history and stays in the queue list (*Open* shows it as a tab;
+the Best and Alt tabs show the last run's layouts). Waiting runs move up and down; *Remove*, *Again* (queue a
+finished one again), *Pause after this run*, *Cancel queue* (stops the run going on) and *Clear finished*. While
+the queue runs, the settings on screen are the queued run's; when it ends, pauses or is cancelled your own settings
+come back. Changing the hull or room list, or pressing Stop, pauses the queue. The queue (at most 24 runs) is kept
+in `localStorage` `shipOptimizerQueue.v1`: after a reload a queue that was running waits for *Resume the queue*,
+and the run that was going on starts again from its beginning (the search itself cannot survive a reload).
+`node tools/test_runkit.js` checks the advisor numbers and the queue rules and storage;
+`PYTHONHASHSEED=0 python3 tools/test_run_report.py` checks the engine's clean-up report.
 
 ## Projects, presets, help
 
