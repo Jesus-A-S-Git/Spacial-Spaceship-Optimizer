@@ -1006,7 +1006,7 @@ if (typeof document !== "undefined") (() => {
     const A = shipOf(sides.a);
     if (!A) return;
     resetAll();
-    const list = layouts.map((l) => ships.get("r" + l.rank)).filter(Boolean);
+    const list = layouts.map((l) => ships.get("r" + l.rank)).filter((s) => s && s.id !== A.id);   // not A against itself
     const job = { stop: false, gen: BattleModel.vsMany(A, list, 200), rows: [], t0: performance.now() };
     allJob = job; allFor = sides.a; allRows = job.rows;
     $("allBtn").hidden = true; $("allCancel").hidden = false;

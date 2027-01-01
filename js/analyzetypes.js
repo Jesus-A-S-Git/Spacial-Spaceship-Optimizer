@@ -406,7 +406,7 @@ async function findClosest() {
   note("warn", st.exclude != null ? [] : R.warn);
   const only = $("clSame").checked ? new Set(Top100.layouts.filter((l) => l.ship_id === R.hull.id).map((l) => l.rank)) : null;
   if (only && only.size - (only.has(st.exclude) ? 1 : 0) <= 0) {
-    note("warn", [`No other top-100 player flies the ${R.hull.name}: showing every hull.`]);
+    note("warn", (st.exclude != null ? [] : R.warn).concat([`No other top-100 player flies the ${R.hull.name}: showing every hull.`]));
   }
   const useOnly = only && only.size - (only.has(st.exclude) ? 1 : 0) > 0 ? only : null;
   st.mine = { f: mine, R };

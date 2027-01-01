@@ -90,6 +90,7 @@ const Tour = (() => {
     next.focus({ preventScroll: true });
   }
   function start() {
+    if (step >= 0) return;          // already open: keep the tab it came from
     if (!card) build();
     hideKeys();
     tabBefore = currentTab();

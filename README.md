@@ -1043,7 +1043,7 @@ armor only cuts the damage a shot does to its room, not the hull damage it also 
 **Ship A against the whole top 100** (on demand, about 8-13 s): ship A (a top-100 ship or My build) fights every top-100
 ship, 200 fights each (`BattleModel.vsMany`), filled in as it goes. It shows the average win share, how many it is
 favoured against and how many are about even, the hardest and easiest opponents, and a table to sort by rank, player,
-hull, win share or fight length; a row makes that ship B. #1 comes out favoured against 54 of 99, average 59%.
+hull, win share or fight length; a row makes that ship B. #1 comes out favoured against 54 of the other 98, average 59%.
 
 The **Weapon matchups** table shows, per weapon type, how much of its damage the enemy's counter stopped (dodged, shot
 down, blocked, soaked by shields or lost to cloak).

@@ -108,8 +108,10 @@ function toolsStatus(msg) {
   document.querySelectorAll(".toolsmsg").forEach((n) => { n.textContent = t; n.hidden = !t; });
   updateButtons();
 }
-// the tools worker starts once the score worker is ready (two Python engines loading at once would slow the first score)
-function warmTools() { if (!Tools.started && Engine.ready) setTimeout(() => { if (!Tools.started) { Tools.start(); toolsStatus(); } }, 1500); }
+// the tools worker starts once the score worker is ready (two Python engines loading at once would slow the first score);
+// on phones and low-memory devices only when Suggest or What if is first used (a second engine costs tens of MB)
+const warmOk = () => !(window.matchMedia && matchMedia("(pointer: coarse)").matches) && (navigator.deviceMemory || 8) >= 4;
+function warmTools() { if (!Tools.started && Engine.ready && warmOk()) setTimeout(() => { if (!Tools.started) { Tools.start(); toolsStatus(); } }, 1500); }
 function engineStatus(msg) {
   const n = $("engineMsg");
   if (Engine.failed) { n.textContent = Engine.failed; n.className = "note warn"; return; }
