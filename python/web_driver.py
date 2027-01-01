@@ -646,10 +646,12 @@ def _cleanup_extra(sc):
 
 
 def final_cleanup(m, cfg, sc, best, best_score, population, pop_size, polish_only, time_limit, t0, emit,
-                  best_box=None):
+                  best_box=None, on_best=None):
     """Final clean-up of the best layouts (the end of run()): slide whole decks/columns (moves armor belts
     between decks), reconnect combat rooms, drop vents that are not needed, every small hand edit, kick and
-    repolish. Returns (best, best_score, population)."""
+    repolish. Returns (best, best_score, population). on_best(best, population) is called each time the best
+    layout improves: the page then shows the cleaned-up layout at once (Best tab), and keeps it when the search
+    is stopped before the clean-up ends."""
     best_box = best_box if best_box is not None else [best_score]
     cleanup_s = sc.get("cleanup_seconds")
     base_seed = int(sc.get("seed", 1))
@@ -701,6 +703,8 @@ def final_cleanup(m, cfg, sc, best, best_score, population, pop_size, polish_onl
             if r2[0] > best_score:
                 best, best_score = r2, r2[0]
                 best_box[0] = best_score
+                if on_best:
+                    on_best(best, population)
     # A second (third...) clean-up pass still gains a lot: each pass's edits open up new swaps, slides and
     # shoves for the next. Repeat on each cleaned candidate (best first; a runner-up can overtake the best)
     # until a pass gains (almost) nothing, at most `touch_passes` more passes (default 3; fixed, so benchmark
@@ -728,6 +732,8 @@ def final_cleanup(m, cfg, sc, best, best_score, population, pop_size, polish_onl
                     emit(dict(type="log", msg=f"Another clean-up pass improved the best layout: {best_score:.1f} -> {r2[0]:.1f}"))
                     best, best_score = r2, r2[0]
                     best_box[0] = best_score
+                    if on_best:
+                        on_best(best, population)
             if gain <= max(1.0, 0.002 * abs(cur[0])):
                 if not cleanup_s and getattr(m, "TOUCH_FINISHED", False) and gain <= 1e-6:
                     known.add(_state_key(cur[2]["state"]))
@@ -748,6 +754,8 @@ def final_cleanup(m, cfg, sc, best, best_score, population, pop_size, polish_onl
             population = m.add_population(population, (r2[0], r2), pop_size)
             best, best_score = r2, r2[0]
             best_box[0] = best_score
+            if on_best:
+                on_best(best, population)
     # Layouts that were not cleaned up but still have cut-off combat rooms: reconnect them too, so the
     # alternatives shown are not cut off either (each repair is bounded by its own, hull-sized budget).
     if getattr(m, "CONNECT_ALL", False) and hasattr(m, "repair_connections"):
@@ -771,6 +779,8 @@ def final_cleanup(m, cfg, sc, best, best_score, population, pop_size, polish_onl
             if r2[0] > best_score:
                 best, best_score = r2, r2[0]
                 best_box[0] = best_score
+                if on_best:
+                    on_best(best, population)
     return best, best_score, population
 
 
@@ -1013,8 +1023,12 @@ def run(cfg_json, source_path, emit_fn):
     # Final clean-up of the best layouts: slide whole decks/columns (moves armor belts between decks),
     # reconnect combat rooms, drop vents that are not needed.
     if best is not None and hasattr(m, "final_touch"):
+        def on_best(b, pop):
+            others = sorted((p for p in pop if p[1][2]["state"] != b[2]["state"]), key=lambda p: -p[0])
+            emit(dict(type="best", score=b[0], layouts=[layout_json(m, b)] + [layout_json(m, r) for _, r in others[:4]],
+                      restart=done[0]))
         best, best_score, population = final_cleanup(m, cfg, sc, best, best_score, population, pop_size,
-                                                     polish_only, time_limit, t0, emit, best_box)
+                                                     polish_only, time_limit, t0, emit, best_box, on_best)
         emit(dict(type="best", score=best_score, layouts=top_layouts(), restart=done[0]))
 
     odds = {n: w for n, w in zip(m.OP_NAMES, weights)}

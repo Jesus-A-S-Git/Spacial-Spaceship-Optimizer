@@ -79,6 +79,7 @@ ship-optimizer-site/
 │   ├── loadouts_top.py          writes top_loadouts.json (Loadouts tab, Hull guide gallery and placement consensus)
 │   ├── benchmark_top.py         measures how close the optimizer gets to real top ships (16 ships, 4 setups); --save / --compare check engine changes
 │   ├── test_layout_tools.py     checks the layout tools (score an imported layout, suggested edits, clean-up only)
+│   ├── test_cleanup_report.py   checks that a timed search shows each clean-up gain at once, with consistent scores
 │   ├── test_layoutio.js         checks that Import a layout reads Copy coordinates (and variations) back exactly
 │   ├── test_layout_details.py   checks the overlays' walking times and the score split (web_driver.layout_details)
 │   ├── test_share.js            checks share links, the search history and the overlays / diff helpers
@@ -656,6 +657,35 @@ optimizer learned:
   early to give the clean-up that time too (`CLEANUP_EXTRA` in `web_driver.py`; the round is as long as before).
   Timed benchmark below: 15% gave +165 to +501 points per config over the old engine, 0% +136 to +257 (seed 2),
   30% only +166 to +342 and one ship cut off.
+* **Clean-up gains shown at once** (`final_cleanup(..., on_best)` in `web_driver.py`): each time the final clean-up
+  improves the best layout, the worker sends it to the page right away. The **Best** tab shows the cleaned-up layout
+  during the clean-up, not only when the round ends, and a search stopped during the clean-up keeps it. Scores are
+  unchanged (`tools/test_cleanup_report.py` checks this and that the page, the editor and the engine score the
+  shown layout the same).
+* **Hand-tweak gap** (measured, nothing else changed): on page-length runs, how much does the clean-up, run to the
+  end on the final Best layout, still gain? That is what a player can still find by hand. Simulated page runs
+  (as `js/app.js`: rounds of 45 s, the round's best layouts seed the next; 1 core, the benchmark's 8 top-100
+  hulls with their rooms and the site's default settings, CPU seconds so machine load does not matter):
+
+  | Time limit | Mean score | Gap: mean | Gap: median | Ships with a gap | Clean-up to the end takes |
+  |---|---|---|---|---|---|
+  | 20 s (run takes 26 s) | -249 | 130 | 32 | 7 of 8 | 37 s |
+  | 60 s (65 s) | 40 | 111 | 1 | 4 of 8 | 25 s |
+  | 180 s (185 s) | 177 | 24 | 0 | 1 of 8 | 18 s |
+
+  So the gap is real on short runs, and small once a run has three or four rounds. Giving the clean-up more of the
+  time closes the gap but loses more search than it gains. Tried and dropped (same runs, compared ship by ship with
+  the table above): cleaning up the best layout as soon as 2 restarts in a row find nothing better gave gaps of 36
+  (60 s) and 2 (180 s) but mean scores -80 (20 s), +38 (60 s), -53 (180 s), worse on 11 of 17 runs; also stopping
+  the search early enough for a full clean-up (time measured on the hull) gave gap 0 at 60 s but scores -236 (20 s)
+  and -64 (60 s). A short last round that only cleans up instead of searching (1 core, same first round for both):
+  +2 points per ship on average, better on 1 of 8, worse on 4. One run of one ship varies by hundreds of points
+  between repeats, so small differences are noise. On a 20 s run the clean-up cannot finish anyway: on these hulls
+  it needs 20-85 s.
+* **Armor placement** (checked, kept as it is): armor goes where it gains the most, one tile at a time (greedy). On
+  48 finished layouts (the runs above, before and after the full clean-up) no exchange of one armor tile for another
+  free tile raises the armor value: the free tiles beside combat rooms are nearly all used (at most 3 spare, and on
+  some hulls fewer than the armor count), so a better armor search has nothing to gain and was not added.
 * **Search speed** (same results, faster): the score of a layout (`finalize`, most of the run time) counts lift
   traffic on the shortest-path tree instead of walking every combat-room pair's path, and its Dijkstra keeps
   plain numbers in the heap (same order, same paths); shoving rooms aside (`legalize`) builds no temporary lists;
