@@ -1065,7 +1065,7 @@ function renderCompare(shown) {
   });
   t.replaceChildren(head, ...rows);
 }
-const esc = (t) => String(t).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
+const esc = Util.esc;   // js/util.js
 // colour of a room in the result picture: its category colour (older results without categories: by kind)
 function roomColor(r) {
   if (r.cat && CAT[r.cat]) return CAT[r.cat].color;
@@ -1256,12 +1256,7 @@ function gateHabits(l) {
   }
   return out;
 }
-function download(name, text, type) {
-  const url = URL.createObjectURL(new Blob([text], { type }));
-  const a = el("a", { href: url, download: name });
-  document.body.append(a); a.click(); a.remove();
-  setTimeout(() => URL.revokeObjectURL(url), 1000);
-}
+function download(name, text, type) { Util.download(name, text, type); }
 // the text Copy coordinates gives (js/layoutio.js; Import a layout reads it back)
 function coordsText(l) { return LayoutIO.coordsText(l); }
 

@@ -654,24 +654,10 @@ if (typeof module !== "undefined" && module.exports) module.exports = Object.ass
 // ---------------------------------------------------------------- page
 if (typeof document !== "undefined") (() => {
   const $ = (id) => document.getElementById(id);
-  const esc = (t) => String(t).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
-  function el(tag, attrs, ...kids) {
-    const e = document.createElement(tag);
-    for (const [k, v] of Object.entries(attrs || {})) {
-      if (k === "class") e.className = v; else if (k === "text") e.textContent = v; else if (k === "style") e.style.cssText = v; else e.setAttribute(k, v);
-    }
-    kids.forEach((k) => e.append(k));
-    return e;
-  }
+  const { el, esc } = Util;   // js/util.js
   const fmt = (v, d = 0) => (v == null || !isFinite(+v) ? "-" : (+v).toFixed(d).replace(/\.0+$/, ""));
-  const pct = (v) => (v == null || !isFinite(+v) ? "-" : Math.round(v * 100) + "%");
-  function inkFor(hex) {   // copied from analyze.js
-    const m = /^#([0-9a-f]{6})$/i.exec(String(hex).trim());
-    if (!m) return "#fff";
-    const lin = [0, 2, 4].map((i) => { const c = parseInt(m[1].slice(i, i + 2), 16) / 255; return c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4; });
-    const L = 0.2126 * lin[0] + 0.7152 * lin[1] + 0.0722 * lin[2];
-    return (L + 0.05) / 0.05 > 1.05 / (L + 0.05) ? "#0c111b" : "#fff";
-  }
+  const pct = Util.pct;
+  const inkFor = (hex) => Util.inkFor(hex, "#0c111b");
   // layout drawing, copied from analyze.js drawShip (kept separate so the two pages can change independently)
   function drawTop(l) {
     // raised-block edges for a room (pixel look): light top/left, dark bottom/right

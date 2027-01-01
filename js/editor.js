@@ -20,7 +20,7 @@ function el(tag, attrs, ...kids) {
   kids.forEach((k) => n.append(k));
   return n;
 }
-const esc = (t) => String(t).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
+const esc = Util.esc;   // js/util.js
 const fmt = (v) => (Math.abs(v) < 0.05 ? "0" : v.toFixed(1));
 const signed = (v) => (Math.abs(v) < 0.05 ? "±0" : (v > 0 ? "+" : "") + v.toFixed(1));
 const readJson = (k) => { try { return JSON.parse(localStorage.getItem(k) || "null"); } catch (e) { return null; } };
@@ -1020,12 +1020,7 @@ async function openPasted() {
 function fileBase() {
   return (doc.name || "layout").replace(/[^\w-]+/g, "-").replace(/^-+|-+$/g, "").toLowerCase().slice(0, 60) || "layout";
 }
-function download(name, blob) {
-  const url = URL.createObjectURL(blob);
-  const a = el("a", { href: url, download: name });
-  document.body.append(a); a.click(); a.remove();
-  setTimeout(() => URL.revokeObjectURL(url), 1000);
-}
+function download(name, blob) { Util.download(name, blob); }
 async function copyText(text, what) {
   try { await navigator.clipboard.writeText(text); saveMsg(`${what} copied.`); }
   catch (e) { prompt("Your browser blocked copying. Select all and copy:", text); saveMsg("Copy by hand."); }
@@ -1070,8 +1065,7 @@ async function exportPng() {
   finally { URL.revokeObjectURL(url); }
 }
 // share link: the document packed into the address (#l=...), deflated when the browser can
-const b64u = (bytes) => { let s = ""; bytes.forEach((b) => { s += String.fromCharCode(b); }); return btoa(s).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, ""); };
-const unb64u = (t) => Uint8Array.from(atob(t.replace(/-/g, "+").replace(/_/g, "/")), (c) => c.charCodeAt(0));
+const { b64u, unb64u } = Util;   // js/util.js
 async function packLink() {
   const sh = doc.shipId != null && Hulls.byId(doc.shipId);
   const o = E.packDoc(doc, sh && sh.rows.join("/") === doc.hull.join("/") ? doc.shipId : null);

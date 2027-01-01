@@ -17,7 +17,7 @@ const ROOT = path.join(__dirname, "..");
 const read = (f) => fs.readFileSync(path.join(ROOT, f), "utf8");
 const ctx = { console, TextEncoder, TextDecoder, CompressionStream, DecompressionStream, Blob, Response, btoa, atob, Uint8Array };
 vm.createContext(ctx);
-for (const f of ["js/categories.js", "js/layoutio.js", "js/share.js", "js/overlays.js"]) vm.runInContext(read(f), ctx, { filename: f });
+for (const f of ["js/util.js", "js/categories.js", "js/layoutio.js", "js/share.js", "js/overlays.js"]) vm.runInContext(read(f), ctx, { filename: f });
 const { LayoutIO, catOf, Share, SearchHistory, Overlays } = vm.runInContext("({ LayoutIO, catOf, Share, SearchHistory, Overlays })", ctx);
 const kindOf = (c) => catOf(c).kind, labelOf = (c) => catOf(c).label;
 

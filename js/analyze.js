@@ -1,15 +1,7 @@
 "use strict";
 // Top 100 analysis page: renders data/top_analysis.json and draws the top layouts from data/top_layouts.json.
 const $ = (id) => document.getElementById(id);
-function el(tag, attrs, ...kids) {
-  const e = document.createElement(tag);
-  for (const [k, v] of Object.entries(attrs || {})) {
-    if (k === "class") e.className = v; else if (k === "text") e.textContent = v; else if (k === "style") e.style.cssText = v; else e.setAttribute(k, v);
-  }
-  kids.forEach((k) => e.append(k));
-  return e;
-}
-const esc = (t) => String(t).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
+const { el, esc } = Util;   // js/util.js
 // number with up to d decimals ("2.50" -> "2.5" is not trimmed, "2.0" -> "2"); never "-0"
 const fmt = (v, d = 1) => {
   if (v == null || !isFinite(+v)) return "-";
@@ -27,16 +19,10 @@ function describeRanks(r) {
     return `ranks ${r[0]} to ${r[r.length - 1]}` + (step === 1 ? "" : step === 2 ? ", every second rank" : `, every ${step} ranks`);
   return r.length <= 8 ? "ranks " + r.join(", ") : `ranks ${r.slice(0, 6).join(", ")} ... ${r[r.length - 1]}`;
 }
-const pct = (v) => (v == null || !isFinite(+v) ? "-" : Math.round(v * 100) + "%");
+const pct = Util.pct;
 const show = (id) => { $(id).hidden = false; };
 // readable text colour (near-black or white) on a #rrggbb background
-function inkFor(hex) {
-  const m = /^#([0-9a-f]{6})$/i.exec(String(hex).trim());
-  if (!m) return "#fff";
-  const lin = [0, 2, 4].map((i) => { const c = parseInt(m[1].slice(i, i + 2), 16) / 255; return c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4; });
-  const L = 0.2126 * lin[0] + 0.7152 * lin[1] + 0.0722 * lin[2];
-  return (L + 0.05) / 0.05 > 1.05 / (L + 0.05) ? "#000" : "#fff";   // pure black/white: always 4.5:1 or more
-}
+const inkFor = (hex) => Util.inkFor(hex);
 const swatch = (c) => el("i", { style: `background:${c}` });
 const optimizerLink = (id) => `index.html?ship=${encodeURIComponent(id)}`;
 const planLink = (key, id) => `index.html?build=${encodeURIComponent(key)}` + (id != null ? `&ship=${encodeURIComponent(id)}` : "");

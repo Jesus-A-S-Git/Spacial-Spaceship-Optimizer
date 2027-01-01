@@ -353,9 +353,7 @@ const Results = (() => {
       g.drawImage(img, pad, pad + head, w, h);
       const blob = await new Promise((res) => cv.toBlob(res, "image/png"));
       if (!blob) throw new Error("the browser could not make a PNG");
-      const a = el("a", { href: URL.createObjectURL(blob), download: layoutFileName("png") });
-      document.body.append(a); a.click(); a.remove();
-      setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+      Util.download(layoutFileName("png"), blob);
       copyMsg("Picture saved as PNG.");
     } catch (e) { copyMsg("Could not save a PNG: " + (e.message || e) + ". Download picture (SVG) works in every browser."); }
     finally { URL.revokeObjectURL(url); }

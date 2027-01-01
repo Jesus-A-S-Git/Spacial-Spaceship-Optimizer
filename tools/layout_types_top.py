@@ -27,6 +27,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 sys.path.insert(0, HERE)
 import analyze_top as A  # noqa: E402
+from jsonout import write_json  # noqa: E402,F401
 
 GX, GY = 8, 5                                    # position maps: the hull's bounding box cut into GX x GY cells
 MAP_KINDS = ["priority", "combat", "noncombat", "resource", "armor"]
@@ -555,22 +556,6 @@ def build(lays_doc, ships_by_id, snaps, log=print):
                            "type": x.get("type")} for r, x in feats.items()},
         "types": types, "neighbours": nb, "changes": ch,
     }
-
-
-def write_json(path, doc):
-    """Write doc; when only `updated` would change, keep the old file's time so the file stays the same."""
-    try:
-        with open(path, encoding="utf-8") as f:
-            old = json.load(f)
-        if {k: v for k, v in old.items() if k != "updated"} == json.loads(json.dumps(doc)):
-            doc = dict(updated=old.get("updated"), **doc)
-    except (OSError, ValueError):
-        pass
-    if not doc.get("updated"):
-        doc = dict(updated=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), **doc)
-    with open(path, "w", encoding="utf-8") as f:
-        json.dump(doc, f, ensure_ascii=False, separators=(",", ":"))
-    return os.path.getsize(path) // 1024
 
 
 def main():

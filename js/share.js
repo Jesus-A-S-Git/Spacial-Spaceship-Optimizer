@@ -109,21 +109,7 @@ const Share = (() => {
   }
 
   // base64url of bytes and back
-  function b64(bytes) {
-    let s = "";
-    for (let i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
-    return btoa(s).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
-  }
-  function unb64(s) {
-    if (!/^[A-Za-z0-9_-]*$/.test(s)) throw new Error("the link has characters that do not belong in it (was it cut off or changed?)");
-    let t = s.replace(/-/g, "+").replace(/_/g, "/");
-    while (t.length % 4) t += "=";
-    let bin;
-    try { bin = atob(t); } catch (e) { throw new Error("the link is damaged (was it cut off?)"); }
-    const out = new Uint8Array(bin.length);
-    for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
-    return out;
-  }
+  const b64 = Util.b64u, unb64 = Util.unb64u;   // js/util.js
   const canZip = () => typeof CompressionStream === "function" && typeof DecompressionStream === "function";
   async function pipe(bytes, stream, limit) {
     const reader = new Blob([bytes]).stream().pipeThrough(stream).getReader();

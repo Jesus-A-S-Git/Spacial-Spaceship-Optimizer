@@ -985,27 +985,6 @@ def make_graph(pos, lifts, vents, tiles, walk):
     return build_graph(walk, lifts, extra, vl), reps, vl
 
 
-def walking_metrics(pos, lifts, vents, tiles, blocked, nsrc):
-    walk = walk_set(pos, lifts, vents, blocked)
-    adj, reps, vl = make_graph(pos, lifts, vents, tiles, walk)
-    total = cnt = unreach = 0
-    first_par = None
-    for i in range(min(nsrc, NC)):
-        dist, par = dijkstra(reps[i], adj)
-        if i == 0:
-            first_par = par
-        for j in range(NC):
-            if j == i or (j < nsrc and j < i):
-                continue
-            d = dist.get(reps[j])
-            if d is None:
-                unreach += 1
-            else:
-                total += d
-                cnt += 1
-    return (total / cnt if cnt else 99.0), unreach, first_par, reps, adj
-
-
 def corner_rooms(pos):
     """Combat room nearest each hull corner (all distinct)."""
     used, res = set(), []
@@ -1092,18 +1071,6 @@ def trim_lifts(state):
     return dict(pos=state["pos"], lifts=out, vents=state["vents"])
 
 
-def noncombat_halo(tiles):
-    """Free-looking tiles orthogonally touching a non-combat room (armor is kept off them)."""
-    halo = set()
-    for (x, y), r in tiles.items():
-        if r >= NC:
-            for dx, dy in NEIGH:
-                t = (x + dx, y + dy)
-                if t not in tiles:
-                    halo.add(t)
-    return halo
-
-
 def near_combat(tiles):
     """Tiles orthogonally touching a combat room."""
     near = set()
@@ -1180,17 +1147,6 @@ def armor_pick(tiles, lifts, vents, reserved, noarmor, pos=None):
             if cnt[r] < 31:
                 cnt[r] += 1
     return chosen, len(touch)
-
-
-def ring_hits(x, y, w, h, bad):
-    """True if any tile orthogonally touching the rectangle is in `bad` (corners excluded)."""
-    for yy in range(y - 1, y + h + 1):
-        for xx in range(x - 1, x + w + 1):
-            inside = x <= xx < x + w and y <= yy < y + h
-            corner = xx in (x - 1, x + w) and yy in (y - 1, y + h)
-            if not inside and not corner and (xx, yy) in bad:
-                return True
-    return False
 
 
 def priority_spread(pos):
@@ -1326,32 +1282,6 @@ def _pattern_tables():
                 for a in (tags[r] for r in range(NR))]
         _PATTERN_TABLES = (pe_of, adjw)
     return _PATTERN_TABLES
-
-
-def cheap_score(state):
-    """Fast approximate score (no filler rooms, no real post-armor walking)."""
-    occ = occupancy(state)
-    if occ is None:
-        return -1e9
-    tiles, lifts, vents = occ
-    pos = state["pos"]
-    avg, unreach, par, reps, adj = walking_metrics(pos, lifts, vents, tiles, set(), SA_SOURCES)
-    res = corridor_tiles(par, reps, tiles, lifts, vents)
-    halo = set() if ARMOR_BESIDE_NONCOMBAT else noncombat_halo(tiles)
-    top, ncand = armor_pick(tiles, lifts, vents, res, halo)
-    bad = set(lifts) if ARMOR_BESIDE_NONCOMBAT else {t for t, _ in top} | lifts
-    iso = sum(1 for r in range(NC, NR) if ring_hits(pos[r][0], pos[r][1], ROOMS[r][2], ROOMS[r][3], bad))
-    cr = corner_rooms(pos)
-    cmax, cavg = corner_stats({i: dijkstra(reps[i], adj)[0] for i in cr}, reps, cr)
-    vl = vent_links(pos, vents, tiles)
-    s = (W_ARMOR * sum(v for _, v in top) - W_TRAVEL * avg - W_GAP * len(res)
-         - W_DISC * unreach - W_LIFT * lift_penalty(state, tiles) - W_ISO * iso
-         - W_VENT * vent_penalty(vl, lifts) - W_CORNER * 0.5 * (cmax + cavg)
-         + W_SPREAD * priority_spread(pos) - W_CENTER * center_distance(pos)
-         + (W_PATTERN * pattern_score(pos, tiles) if W_PATTERN else 0.0)
-         + (W_GATE * gate_score(pos, tiles, lifts) if W_GATE else 0.0))
-    s -= 60 * max(0, ARMOR_COUNT - ncand)
-    return s
 
 
 # ------------------------------------------------------------- progress -----
@@ -2476,7 +2406,7 @@ def finalize(state, final=False, floor=None):
                     k = pl[k]
     reserved = corridor_tiles(par, reps, tiles, lifts, vents)
     rings = [ring_of(x, y, ROOMS[r][2], ROOMS[r][3]) for r, (x, y) in enumerate(pos)]
-    halo = {t for r in range(NC, NR) for t in rings[r] if t not in tiles}       # = noncombat_halo(tiles)
+    halo = {t for r in range(NC, NR) for t in rings[r] if t not in tiles}       # free tiles touching a non-combat room
     top, _ = armor_pick(tiles, lifts, vents, reserved, () if ARMOR_BESIDE_NONCOMBAT else halo, pos)
     armor = [t for t, _ in top]
     g = [row[:] for row in _base_grid()]

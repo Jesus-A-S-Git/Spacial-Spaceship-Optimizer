@@ -23,6 +23,7 @@ ship-optimizer-site/
 │   ├── editor.css               Layout editor page
 │   └── extras.css               Projects tab, presets, guided tour, shortcut sheet, tap tooltips (optimizer and Top 100 pages)
 ├── js/
+│   ├── util.js                  small helpers every page shares (HTML escaping, elements, base64url, downloads); loaded first
 │   ├── app.js                   settings forms, start/stop, SVG layout drawing, downloads
 │   ├── hulls.js                 "Find a ship hull" box (browser version of tools/grab_hull.py)
 │   ├── gamerooms.js             room-name autocomplete with real game sizes and types
@@ -102,9 +103,15 @@ ship-optimizer-site/
 │   ├── test_editor.js           checks the Layout editor logic (moves, swaps, lifts, vents, undo / redo, legality vs the engine, score terms)
 │   ├── test_pwa.js              checks sw.js in a fake browser (install list, network first, stale-while-revalidate, offline)
 │   ├── test_roomwhy.js          checks the "Why is this room here?" text and helpers
+│   ├── test_util.js             checks js/util.js and that every page loads it first
+│   ├── run_tests.py             runs every check above with a summary table (see Running the tests)
+│   ├── find_unused.py           lists functions nothing calls (a quick dead-code check)
+│   ├── jsonout.py               write_json for the data files (shared by layout_types_top.py and loadouts_top.py)
+│   ├── smoke_pages.js           browser check: the four pages load on desktop and phone with no errors (needs Playwright)
 │   ├── build_sw_version.py      sets sw.js VERSION from the site files (optional before a deploy)
 │   └── check_a11y.js            browser check of all pages: contrast, names, keyboard, focus (needs Playwright)
 ├── .github/workflows/refresh-ships.yml   rebuilds all data every two weeks (ships, rooms, top 100)
+├── .github/workflows/tests.yml  runs the tests, the browser smoke test and the accessibility check on pull requests
 ├── .nojekyll                    tells GitHub Pages to serve files as-is
 └── README.md
 ```
@@ -1371,6 +1378,44 @@ python3 -m http.server 8000
 ```
 
 Open http://localhost:8000
+
+## Running the tests
+
+One command runs every check: the syntax of every script (`node --check`), that `sw.js` VERSION is up to date,
+that no function is left unused, and every `tools/test_*.py` (with `PYTHONHASHSEED=0`) and `tools/test_*.js`.
+It needs only `python3` and `node` (18 or newer).
+
+```
+python3 tools/run_tests.py              # everything, 4 at a time (about 70 s)
+python3 tools/run_tests.py --fast       # skip the slow tests (a few seconds)
+python3 tools/run_tests.py --only share # only the checks whose name contains "share"
+python3 tools/run_tests.py --jobs 1 -v  # one at a time, with every check's output
+python3 tools/run_tests.py --list       # the checks, the slow ones marked
+```
+
+It prints one line per check as it ends, then a table with each check's result and time. A failing check's last
+output lines come under the table. The exit code is 1 when a check failed.
+
+If the `sw-version` check fails, run `python3 tools/build_sw_version.py` after changing site files. If `unused`
+fails, `python3 tools/find_unused.py` lists the functions nothing calls: remove them, or mark one you keep on
+purpose with a `keep: unused` comment on its line.
+
+Two checks run in a real browser and need Playwright (`npm install playwright`, then `npx playwright install chromium`):
+
+```
+node tools/smoke_pages.js                     # serves the site itself, loads the four pages on desktop and phone
+node tools/smoke_pages.js --pyodide-local node_modules/pyodide/   # without access to the Pyodide CDN
+node tools/smoke_pages.js --shots shots/      # also save a screenshot of each page
+python3 -m http.server 8000 --bind 127.0.0.1 &
+node tools/check_a11y.js http://127.0.0.1:8000/   # contrast, control names, keyboard, focus rings
+```
+
+The smoke test fails on any console error, uncaught error or failed request to the site. On the optimizer page
+it waits for the engine to load and runs a 5-second search; on the Top 100 page it opens every section tab.
+`--pyodide-local DIR` answers the Pyodide CDN from a local copy (the `pyodide` npm package has the files).
+
+On GitHub, `.github/workflows/tests.yml` runs `tools/run_tests.py`, the smoke test and the accessibility check on
+every pull request and every push to `main`. The smoke test's screenshots are saved with the run.
 
 ## Publish on GitHub Pages
 
