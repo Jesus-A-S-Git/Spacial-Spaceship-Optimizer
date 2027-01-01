@@ -46,6 +46,7 @@ ship-optimizer-site/
 │   ├── layouttypes.js           layout-type measures, likeness and differences of two layouts, undo of a player's change
 │   ├── analyzetypes.js          Top 100 page: Layout types, Room pairs, Player changes and Closest ship tabs
 │   ├── analyzeloadouts.js       Top 100 page: Loadouts tab, hull gallery, Copy to optimizer links, Download CSV
+│   ├── analyzeinsights.js       Top 100 page: Room list planner, What changed and Score vs rank tabs
 │   ├── battle.js                Ship vs ship page and its mock battle model
 │   ├── editorcore.js            Layout editor logic: rooms in engine order, edits, legality checks, undo / redo, setup signatures,
 │   │                            room list edits, shoves, deck copy / paste, What if spots
@@ -67,7 +68,11 @@ ship-optimizer-site/
 │   ├── top_history.json         every saved top-100 snapshot, measured (Trends tab, loaded on open)
 │   ├── top_types.json           layout types, room pairs against chance, every top ship's type measures (loaded on open)
 │   ├── top_changes.json         what each player changed between two refreshes (Player changes tab, loaded on open)
-│   └── top_loadouts.json        loadouts by rank and hull size, rank tests, hull placement consensus (loaded on open)
+│   ├── top_loadouts.json        loadouts by rank and hull size, rank tests, hull placement consensus (loaded on open)
+│   ├── top_planner.json         room lists per hull and rank bracket: typical list, variants (Room list planner tab)
+│   ├── top_digest.json          the latest refresh against the one before (What changed tab)
+│   ├── top_digest.md            the same summary as markdown, ready to post
+│   └── top_score_rank.json      the engine's score of every top layout against rank and trophies (Score vs rank tab)
 ├── tools/
 │   ├── grab_hull.py             command-line hull grabber
 │   ├── build_ship_list.py       writes data/ships.json (reuses grab_hull.py)
@@ -77,6 +82,7 @@ ship-optimizer-site/
 │   ├── history_top.py           measures every top-100 snapshot in the git history (Trends tab)
 │   ├── layout_types_top.py      writes top_types.json and top_changes.json (Layout types, Room pairs, Player changes, Closest ship)
 │   ├── loadouts_top.py          writes top_loadouts.json (Loadouts tab, Hull guide gallery and placement consensus)
+│   ├── insights_top.py          writes top_planner.json, top_digest.json / .md and top_score_rank.json
 │   ├── benchmark_top.py         measures how close the optimizer gets to real top ships (16 ships, 4 setups); --save / --compare check engine changes
 │   ├── test_layout_tools.py     checks the layout tools (score an imported layout, suggested edits, clean-up only)
 │   ├── test_cleanup_report.py   checks that a timed search shows each clean-up gain at once, with consistent scores
@@ -89,6 +95,8 @@ ship-optimizer-site/
 │   ├── test_layout_types.py     checks layout_types_top.py (grouping, room pairs, change diffs, real snapshots, data files)
 │   ├── test_layout_types.js     checks js/layouttypes.js against the Python numbers on every top layout
 │   ├── test_loadouts.py         checks loadouts_top.py (rank tests, size classes, consensus, the data file)
+│   ├── test_insights.py         checks insights_top.py (typical lists, variants, digest, score vs rank, the data files)
+│   ├── test_insights.js         checks the optimizer's room-list links (#rooms=) for every hull in top_planner.json
 │   ├── test_battle.js           checks the Ship vs ship mock model
 │   ├── test_projects.js         checks projects (round trip, strict import of untrusted files, storage) and presets
 │   ├── test_editor.js           checks the Layout editor logic (moves, swaps, lifts, vents, undo / redo, legality vs the engine, score terms)
@@ -138,13 +146,16 @@ for the sample hull. The optimizer page loads `data/top_page.json` (patterns, pr
 benchmark's armor totals), not the whole `top_analysis.json`; it falls back to that file when `top_page.json` is
 missing.
 
-**Top 100 page.** Fourteen tabs: **Overview** (key numbers, top 10 vs the rest, trophies), **Compare your ship** (paste
+**Top 100 page.** Seventeen tabs: **Overview** (key numbers, top 10 vs the rest, trophies), **Compare your ship** (paste
 your layout or pick a top one and see where it differs from the top 100), **Builds** (build explorer,
 offense/defense builds, power), **Loadouts** (room mix by rank bracket and hull size, which rooms go up or down with
 rank), **Ships & layouts** (hulls and the layout gallery), **Room placement** (rooms per ship,
 gates, hull edge, neighbours, armor and lifts), **Room guide** (a card per room type and design), **Hull guide** (a
-card per hull flown, with its typical layout, placement consensus and every layout side by side), **Trends** (the top 100 over time), **Layout types**, **Room pairs**,
-**Player changes**, **Closest ship** (see below) and **Optimizer check** (benchmark). Each tab starts with one line on
+card per hull flown, with its typical layout, placement consensus and every layout side by side), **Room list planner**
+(the room list top players fly on a hull, ready for the optimizer), **Trends** (the top 100 over time), **What changed**
+(the latest refresh against the one before), **Layout types**, **Room pairs**,
+**Player changes**, **Closest ship** (see below), **Optimizer check** (benchmark) and **Score vs rank** (does the
+engine's score say anything about rank). Each tab starts with one line on
 what it shows; long tabs have quick links to their sections. Links can point at a tab (`analyze.html#builds`) or a
 section (`analyze.html#secGates`). Every table has **Download CSV** (the table as shown, for a spreadsheet), and top
 layouts have **Copy to optimizer** (see [More on the Top 100 page](#more-on-the-top-100-page)).
@@ -842,6 +853,38 @@ optimizer learned:
   places the armor. Extended hulls keep their resource tiles, except where the player put another room, a lift or a
   vent. The optimizer's *Undo* brings your own hull and room list back. Until the link is made (a moment), and if a
   layout is too big for a link, it opens the hull only (`?ship=`).
+* **Room list planner** (tab, `data/top_planner.json`, `tools/insights_top.py`): pick a hull and, if you like, a rank
+  bracket (1-10, 11-25, 26-50, 51-100). The table lists every room design its players run: size, how many players run
+  it, and how many copies each runs ("1: 12 · none: 11" = 12 players run one, 11 run none). The **typical list** takes,
+  for each room type, the median number of rooms over these players and gives them one by one to the design most of
+  them run. Then it is fitted to the hull: it may not use more room tiles than any of these players does, nor more
+  than the hull has once the median armor, lift tiles and vents are on it (copies few players run go first); when
+  it is under the players' median room tiles, copies a quarter or more of them run are added. **Variants**: the
+  typical list of each build flown on the hull by 2+ players (when they fly more than one build), with its changes
+  against the typical list, and the real list closest to all the others (the medoid). **Use in optimizer** (on the
+  typical list and each variant) opens `index.html#rooms=...`: a room-list link (`Share.encodeRooms`, the same code
+  format as a share link but without a layout) that sets the optimizer's hull (Extended resource tiles marked) and
+  room list and the median armor; *Undo* brings yours back. Until the link is made it opens the hull only (`?ship=`).
+  *Players on this hull* lists each player's build and how many rooms their list is off the typical one. On a mixed
+  hull the typical list mixes builds too (it is the median); the build variants are the coherent lists.
+* **What changed** (tab, `data/top_digest.json` and `data/top_digest.md`): the latest snapshot of
+  `data/top_history.json` against the one before, with `data/top_changes.json`: new players in the top 100 and those
+  who left, the biggest climbs and drops, hulls gaining and losing players, rooms trending (share of ships that run
+  a design, copies per ship), builds, and notable layout reworks (new hull, rebuilt, reworked). A big jump in the
+  trophies is flagged as a likely new season. **Copy as markdown** copies the summary; the same text is
+  `data/top_digest.md`, and the Action also writes it to the run's summary page. With one snapshot only it says so.
+* **Score vs rank** (tab, `data/top_score_rank.json`): the engine scores every real top-100 layout (the same score
+  and settings as Engine vs top 100: the website's defaults, the top style, the player's own armor and vent count;
+  about 6 s for 99 ships). A scatter plot (log-scaled score, hover or tap a dot, arrow keys, *Show as a table*) shows
+  score against rank or trophies, or score per room; *Mark a hull* picks out one hull's ships. Spearman's rho with a
+  5000-shuffle permutation test, over all ships and within hulls flown by 4+ players (shuffled only inside each hull,
+  so the hull and room list do not stand in for rank). On the current data there is **no link**: rho +0.04 with rank
+  (p 0.70), +0.04 with trophies, -0.04 within hulls (9 hulls, 69 ships). The page says so plainly: rank depends on crew,
+  room levels, research and how the player fights, none of which the layout score sees. *Which parts of the score go
+  with rank* tests each score term (with q-values): better-ranked ships lose more points to armor outside a room's
+  range (rho -0.33, q 0.02), the only clear one; they do not score better in sum.
+* `tools/insights_top.py` runs in the Action after the loadouts (`--only planner,digest,score` picks parts).
+  `PYTHONHASHSEED=0 python3 tools/test_insights.py` and `node tools/test_insights.js` check it.
 * **Download CSV** (above every table): the table as shown (current filter and view), UTF-8 with a BOM so
   spreadsheets read names in any script; link-button columns are left out, and text that a spreadsheet would run as a
   formula gets a leading apostrophe.

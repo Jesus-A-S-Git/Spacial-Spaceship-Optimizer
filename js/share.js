@@ -77,19 +77,23 @@ const Share = (() => {
     return [VERSION, p.name || "", rleHull(p.hull), rows, p.pos, p.lifts.flat(), p.vents.flat(), p.armor == null ? -1 : p.armor, p.score == null ? null : p.score];
   }
   const int = (v, lo, hi) => Number.isInteger(v) && v >= lo && v <= hi;
-  function expand(a) {
-    if (!Array.isArray(a) || a[0] !== VERSION) throw new Error(Array.isArray(a) && typeof a[0] === "number" && a[0] > VERSION ? "the link was made by a newer version of this page" : "the link is not a layout link from this page");
-    const [, name, hullS, rows, pos, lifts, vents, armor, score] = a;
-    const hull = unrleHull(hullS);
-    const W = hull[0].length, H = hull.length;
+  // the room-list rows of a link, checked (each row [name, cat, w, h, count, armor, level, short])
+  function readRows(rows) {
     if (!Array.isArray(rows) || !rows.length || rows.length > 120) throw new Error("the room list in the link is not readable");
-    const rooms = rows.map((r) => {
+    return rows.map((r) => {
       if (!Array.isArray(r) || typeof r[0] !== "string" || typeof r[1] !== "string" || !int(r[2], 1, 20) || !int(r[3], 1, 20) || !int(r[4], 1, 99) || r[0].length > 80 || r[1].length > 30 || /[\u0000-\u001f\u007f]/.test(r[0] + r[1])) throw new Error("the room list in the link is not readable");
       if (r[5] != null && (typeof r[5] !== "string" || !/^(\s*\d+\s*-\s*\d+\s*)?$/.test(r[5]))) throw new Error("a room's armor sweet spot in the link is not readable");
       if (r[6] != null && r[6] !== "" && !int(r[6], 0, 99)) throw new Error("a room level in the link is not readable");
       if (r[7] != null && (typeof r[7] !== "string" || r[7].length > 8)) throw new Error("a room label in the link is not readable");
       return rowObj(r);
     });
+  }
+  function expand(a) {
+    if (!Array.isArray(a) || a[0] !== VERSION) throw new Error(Array.isArray(a) && typeof a[0] === "number" && a[0] > VERSION ? "the link was made by a newer version of this page" : "the link is not a layout link from this page");
+    const [, name, hullS, rows, pos, lifts, vents, armor, score] = a;
+    const hull = unrleHull(hullS);
+    const W = hull[0].length, H = hull.length;
+    const rooms = readRows(rows);
     const n = rooms.reduce((s, r) => s + r.count, 0);
     const coords = (v, k) => Array.isArray(v) && v.length % k === 0 && v.every((x) => int(x, 0, 400));
     if (!coords(pos, 2) || pos.length !== 2 * n) throw new Error("the room positions in the link do not match its room list");
@@ -142,7 +146,7 @@ const Share = (() => {
     if (!noZip && canZip()) return "z" + b64(await pipe(json, new CompressionStream("deflate-raw")));
     return "j" + b64(json);
   }
-  async function decode(code) {
+  async function decodeArray(code) {
     code = String(code || "").trim();
     if (!code) throw new Error("the link has no layout in it");
     if (code.length > MAX_CODE) throw new Error(`the link is too long (${code.length} characters)`);
@@ -156,10 +160,34 @@ const Share = (() => {
       if (bytes.length > MAX_JSON) throw new Error("the link holds far more than a layout");
       json = bytes;
     } else throw new Error("the link is not a layout link from this page");
-    let a;
-    try { a = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(json)); } catch (e) { throw new Error("the link is damaged (was it cut off?)"); }
-    return expand(a);
+    try { return JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(json)); } catch (e) { throw new Error("the link is damaged (was it cut off?)"); }
   }
+  async function decode(code) { return expand(await decodeArray(code)); }
+  // Room-list link (Top 100 page, Room list planner): a hull and a room list without a layout, #rooms=<code>; the
+  // optimizer takes them as its hull and room list. Same code format as a layout link, array [VERSION, name, hull,
+  // rows, armor, "rooms"].
+  async function encodeRooms(p, noZip) {
+    const rows = p.rooms.map((r) => {
+      const a = [r.name, r.cat, r.w, r.h, r.count, r.armor || "", r.level == null ? "" : r.level, r.short || ""];
+      while (a.length > 5 && a[a.length - 1] === "") a.pop();
+      return a;
+    });
+    const json = new TextEncoder().encode(JSON.stringify([VERSION, p.name || "", rleHull(p.hull), rows, p.armor == null ? -1 : p.armor, "rooms"]));
+    if (!noZip && canZip()) return "z" + b64(await pipe(json, new CompressionStream("deflate-raw")));
+    return "j" + b64(json);
+  }
+  async function decodeRooms(code) {
+    const a = await decodeArray(code);
+    if (!Array.isArray(a) || a[0] !== VERSION || a[5] !== "rooms") throw new Error("the link is not a room-list link from this page");
+    const [, name, hullS, rows, armor] = a;
+    return { v: VERSION, name: typeof name === "string" ? name.replace(/[\u0000-\u001f\u007f]+/g, " ").slice(0, 120) : "", hull: unrleHull(hullS),
+      rooms: readRows(rows), armor: int(armor, 0, 2000) ? armor : null };
+  }
+  function roomsCodeFrom(s) {
+    const m = /(?:^|[#&?])rooms=([^&#\s]*)/.exec(String(s || ""));
+    return m ? decodeURIComponent(m[1]) : null;
+  }
+
   // the code from a page URL or hash ("...#layout=z...", "#layout=z...", or the bare code)
   function codeFrom(s) {
     const m = /(?:^|[#&?])layout=([^&#\s]*)/.exec(String(s || ""));
@@ -179,7 +207,7 @@ const Share = (() => {
     p.vents.forEach(([x, y]) => lines.push(`Vent (1x1) -> ${x}, ${y}`));
     return lines.join("\n");
   }
-  return { encode, decode, codeFrom, payloadFrom, importText, rleHull, unrleHull, canZip, LINK_WARN, MAX_CODE };
+  return { encode, decode, codeFrom, encodeRooms, decodeRooms, roomsCodeFrom, payloadFrom, importText, rleHull, unrleHull, canZip, LINK_WARN, MAX_CODE };
 })();
 
 // ---------------------------------------------------------------- search history

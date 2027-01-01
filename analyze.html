@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="description" content="How the top 100 Pixel Starships ladder players build their ships: builds, loadouts by rank and hull size, rooms, power, gate placement, layouts, room and hull guides, trends over time, layout types, room pairs, player changes and the closest top ship to yours.">
+  <meta name="description" content="How the top 100 Pixel Starships ladder players build their ships: builds, loadouts by rank and hull size, rooms, power, gate placement, layouts, room and hull guides, a room list planner, trends over time, what changed since the last refresh, engine score vs rank, layout types, room pairs, player changes and the closest top ship to yours.">
   <meta name="color-scheme" content="dark">
   <title>Top 100 Analysis</title>
   <meta name="theme-color" content="#0a0d18">
@@ -23,6 +23,7 @@
   <link rel="stylesheet" href="css/analyze.css">
   <link rel="stylesheet" href="css/analyzetypes.css">
   <link rel="stylesheet" href="css/extras.css">
+  <link rel="stylesheet" href="css/analyzeinsights.css">
 </head>
 <body>
   <header>
@@ -42,12 +43,15 @@
       <a href="#placement" role="tab" data-tab="placement">Room placement</a>
       <a href="#rooms" role="tab" data-tab="rooms">Room guide</a>
       <a href="#hullguide" role="tab" data-tab="hullguide">Hull guide</a>
+      <a href="#planner" role="tab" data-tab="planner">Room list planner</a>
       <a href="#trends" role="tab" data-tab="trends">Trends</a>
+      <a href="#digest" role="tab" data-tab="digest">What changed</a>
       <a href="#types" role="tab" data-tab="types">Layout types</a>
       <a href="#pairs" role="tab" data-tab="pairs">Room pairs</a>
       <a href="#changes" role="tab" data-tab="changes">Player changes</a>
       <a href="#closest" role="tab" data-tab="closest">Closest ship</a>
       <a href="#optimizer" role="tab" data-tab="optimizer">Optimizer check</a>
+      <a href="#scorerank" role="tab" data-tab="scorerank">Score vs rank</a>
     </nav>
     <div class="tabpane" data-tab="overview" hidden>
       <p class="tabintro">The big picture: what the top 100 have in common and what sets the top 10 apart.</p>
@@ -330,6 +334,30 @@
       <div id="hgCard"></div>
     </section>
     </div>
+    <div class="tabpane" data-tab="planner" hidden>
+      <p class="tabintro">Pick a hull and get the room list its top players fly: every room with how many players run it, a typical list fitted to the hull, and the common alternatives. Open any of them in the optimizer.</p>
+    <section class="panel" id="secPlanner">
+      <h2>Room list planner</h2>
+      <div id="plMsg" class="muted" role="status" aria-live="polite"></div>
+      <div class="toolbar"><label for="plHull" class="muted">Hull</label><select id="plHull"></select>
+        <label for="plBracket" class="muted">Ranks</label><select id="plBracket"></select></div>
+      <div id="plTiles" class="tiles"></div>
+      <p id="plText" class="muted"></p>
+      <div class="toolbar"><a id="plUse" class="btnlink" href="#">Use in optimizer</a>
+        <label class="muted"><input type="checkbox" id="plAll"> Also show rooms that are not in the typical list</label></div>
+      <div class="tablewrap tall"><table id="plTable"></table></div>
+    </section>
+    <section class="panel" id="secPlanVariants">
+      <h2>Variants</h2>
+      <p class="muted">The typical list of each build flown on this hull (when players fly more than one), and the real room list closest to all the others. The changes are against the typical list above.</p>
+      <div id="plVariants" class="plvariants"></div>
+    </section>
+    <section class="panel" id="secPlanPlayers">
+      <h2>Players on this hull</h2>
+      <p class="muted">How many rooms each player's list differs from the typical list (one room more or fewer of a design counts as one).</p>
+      <div class="tablewrap tall"><table id="plPlayers"></table></div>
+    </section>
+    </div>
     <div class="tabpane" data-tab="trends" hidden>
       <p class="tabintro">How the top 100 change from one refresh to the next: rooms, builds, hulls, layout structure, and who entered and left the ladder's top 100. Every refresh of the data is a snapshot.</p>
     <section class="panel" id="secTrendSum">
@@ -375,6 +403,43 @@
       <h3>Biggest rank moves among players in both</h3>
       <p class="muted">Players in the top 100 on both dates, by how far their rank moved (up first).</p>
       <div class="tablewrap tall"><table id="trClimb"></table></div>
+    </section>
+    </div>
+    <div class="tabpane" data-tab="digest" hidden>
+      <p class="tabintro">A short summary of the latest refresh against the one before: new players, biggest rank moves, hulls and rooms gaining and losing players, and layout reworks. Copy it as markdown to post it somewhere.</p>
+    <section class="panel" id="secDigest">
+      <h2>What changed</h2>
+      <div id="dgMsg" class="muted" role="status" aria-live="polite"></div>
+      <div id="dgTiles" class="tiles"></div>
+      <p id="dgText" class="muted"></p>
+      <div class="toolbar"><button type="button" id="dgCopy">Copy as markdown</button>
+        <a id="dgDownload" class="btnlink" href="data/top_digest.md" download="top_digest.md">Download top_digest.md</a>
+        <span id="dgCopyMsg" class="muted" role="status" aria-live="polite"></span></div>
+    </section>
+    <section class="panel" id="secDigestPlayers">
+      <h2>Players</h2>
+      <div class="grid2col">
+        <div><h3 id="dgInHead">New in the top 100</h3><div class="tablewrap tall"><table id="dgIn"></table></div></div>
+        <div><h3 id="dgOutHead">Left the top 100</h3><div class="tablewrap tall"><table id="dgOut"></table></div></div>
+        <div><h3>Biggest climbs</h3><div class="tablewrap tall"><table id="dgUp"></table></div></div>
+        <div><h3>Biggest drops</h3><div class="tablewrap tall"><table id="dgDown"></table></div></div>
+      </div>
+    </section>
+    <section class="panel" id="secDigestMeta">
+      <h2>Hulls, rooms and builds</h2>
+      <div class="grid2col">
+        <div><h3>Hulls gaining and losing players</h3><div class="tablewrap tall"><table id="dgHulls"></table></div></div>
+        <div><h3>Builds</h3><div class="tablewrap tall"><table id="dgBuilds"></table></div></div>
+      </div>
+      <h3>Rooms trending</h3>
+      <p class="muted">Share of top ships that run the room, and copies per ship, the biggest changes first.</p>
+      <div class="tablewrap tall"><table id="dgRooms"></table></div>
+    </section>
+    <section class="panel" id="secDigestReworks">
+      <h2>Notable layout reworks</h2>
+      <p class="muted">Players who changed hull, rebuilt (a third or more of their rooms moved, added or removed) or reworked their layout. The <i>Player changes</i> tab shows every change.</p>
+      <p id="dgReworkText" class="muted"></p>
+      <div class="tablewrap tall"><table id="dgReworks"></table></div>
     </section>
     </div>
     <div class="tabpane" data-tab="types" hidden>
@@ -515,6 +580,28 @@
       <div class="tablewrap free"><table id="evtShipTable"></table></div>
     </section>
     </div>
+    <div class="tabpane" data-tab="scorerank" hidden>
+      <p class="tabintro">Does the optimizer's score of a layout say anything about how well its player ranks? Every real top-100 layout scored by the engine, against rank and trophies.</p>
+    <section class="panel" id="secScoreRank">
+      <h2>Score vs rank</h2>
+      <div id="srMsg" class="muted" role="status" aria-live="polite"></div>
+      <div id="srNote"></div>
+      <div id="srTiles" class="tiles"></div>
+      <div class="toolbar"><label for="srX" class="muted">Across</label><select id="srX"><option value="rank">Rank</option><option value="trophies">Trophies</option></select>
+        <label for="srY" class="muted">Up</label><select id="srY"><option value="score">Engine score</option><option value="per_room">Score per room</option></select>
+        <label for="srHull" class="muted">Mark a hull</label><select id="srHull"></select></div>
+      <p class="muted">One dot per top ship. Higher is a better score. The score axis is log-scaled (scores run from a few hundred to many thousands of penalty points).
+        Hover or tap a dot, or tab into the chart and use the arrow keys; <i>Show as a table</i> lists every ship.</p>
+      <div id="srChart" class="chart"></div>
+      <details id="srTableBox"><summary>Show as a table</summary><div class="tablewrap tall"><table id="srTable"></table></div></details>
+    </section>
+    <section class="panel" id="secScoreTerms">
+      <h2>Which parts of the score go with rank</h2>
+      <p class="muted">Each part of the engine's score (points, negative = penalty) against rank over all top ships. Positive rho: better-ranked ships get more points on it.
+        q corrects for testing many parts at once; below 0.1 is worth a look.</p>
+      <div class="tablewrap tall"><table id="srTerms"></table></div>
+    </section>
+    </div>
   </main>
 
   <footer class="muted">Data: top 100 of the PixyShip ladder, refreshed every two weeks (1st and 15th of the month) by the repository's GitHub Action
@@ -532,6 +619,7 @@
   <script src="js/analyzetypes.js"></script>
   <script src="js/share.js"></script>
   <script src="js/analyzeloadouts.js"></script>
+  <script src="js/analyzeinsights.js"></script>
   <script src="js/taptip.js"></script>
   <script src="js/pwa.js"></script>
 </body>
