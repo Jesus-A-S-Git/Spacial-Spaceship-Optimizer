@@ -219,3 +219,64 @@ td.typecell { white-space: nowrap; }
   p > button.linkbtn { min-height: 0; padding-block: 10px; margin-block: -10px; }
 }
 .editsbox:focus { outline: none; }
+
+/* ---- results extras (js/results.js): overlays, Compare two layouts, share link note, search history ---- */
+.zoombar { flex-wrap: wrap; justify-content: space-between; }
+.ovbar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.ovbar button[aria-pressed="true"] { --face: var(--accent-dim); --bc: var(--accent); color: var(--text); }
+.ovlegend { align-items: center; margin-top: 4px; }
+.ovlegend i.mk { width: auto; min-width: 22px; height: 16px; padding: 0 3px; font: 600 10px/16px var(--font-body); color: #0c111b; text-align: center; font-style: normal; vertical-align: 0; }
+.ovlegend .ovnote { flex-basis: 100%; }
+#layoutSvg .ovcell { cursor: help; }
+#shareNote:not(.warn) { background: var(--panel2); padding: 10px 12px 10px 16px; font-size: var(--fs-sm); margin: var(--s2) 0; box-shadow: inset 4px 0 0 var(--accent), inset 0 0 0 1px var(--border); }
+#historyBox, #diffBox { margin: 0 0 6px; }
+.histlist { list-style: none; padding: 0; margin: 6px 0; display: grid; gap: 6px; }
+.histlist li { display: grid; grid-template-columns: 64px minmax(0, 1fr) auto auto; gap: 10px; align-items: center; padding: 6px 8px; background: var(--panel2); box-shadow: inset 0 0 0 1px var(--border); }
+.histlist .hscore { font: 600 var(--fs-md)/1.2 var(--font-body); color: var(--gold); text-align: right; }
+.histlist .hscore.best::after { content: " \2605"; font-size: 11px; }
+.histlist .hwhen { font-size: var(--fs-sm); min-width: 0; }
+.diffpick label { display: inline-flex; gap: 6px; align-items: center; font-size: var(--fs-sm); }
+.diffpick select { max-width: 200px; }
+.diffhead { margin: 8px 0; font-size: var(--fs-sm); }
+.diffhead .good, table.difftable td.good { color: var(--good); }
+.diffhead .bad, table.difftable td.bad { color: var(--warn); }
+.diffsvg { overflow-x: auto; padding: 8px; background: var(--well); box-shadow: inset 0 0 0 2px var(--border); margin: 6px 0; }
+.diffsvg svg { max-width: 100%; height: auto; display: block; margin: 0 auto; }
+.movedlist { margin: 6px 0; padding-left: 20px; font-size: var(--fs-sm); columns: 2 260px; }
+table.difftable tr.total th, table.difftable tr.total td { border-top: 2px solid var(--border-hi); font-weight: 600; }
+.printonly { display: none; }
+@media (max-width: 600px) {
+  .ovbar { width: 100%; }
+  .ovbar .muted { flex-basis: 100%; }
+  .ovbar button { flex: 1 1 calc(50% - 6px); }
+  .zoombar #zoomBtn { margin-left: auto; }
+  .histlist li { grid-template-columns: auto minmax(0, 1fr); }
+  .histlist li button { grid-row: 2; }
+  .diffpick label { flex: 1 1 100%; }
+  .diffpick select { max-width: none; flex: 1; }
+}
+
+/* ---- print view (Print view button, or the browser's Print): the layout, its numbers and coordinates ---- */
+@media print {
+  @page { margin: 12mm; }
+  html, body { background: #fff !important; color: #000; }
+  body { background-image: none !important; }
+  header, footer, aside.settings, .toolbar, .bar, #progressText, #altTabs, #scoreNote, #compareBox, #diffBox, #historyBox, #shareNote,
+  #importBox, #editsBox, #editMsg, #emptyMsg, #sampleNote, #staleNote, #restoredNote, #errorBox, #oddsBox, .zoombar { display: none !important; }
+  main { display: block; padding: 0; max-width: none; }
+  .panel { box-shadow: none !important; background: none !important; padding: 0 !important; }
+  .printonly { display: block; margin-bottom: 8px; }
+  .printonly h2 { font-size: 16pt; margin: 0 0 4px; color: #000; }
+  #layoutSvg { background: none; box-shadow: none; padding: 0; overflow: visible; }
+  #layoutSvg svg { max-width: 100%; max-height: 60vh; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+  .legend, .muted, .stat, .stat b, h3, td, th, summary { color: #000 !important; }
+  .legend i { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+  .stats { grid-template-columns: repeat(4, 1fr); gap: 4px; }
+  .stat { background: none; box-shadow: inset 0 0 0 1px #999; padding: 4px 6px; break-inside: avoid; }
+  #scoreVal { color: #000; }
+  table { border-collapse: collapse; }
+  td, th { border-bottom: 1px solid #ccc; }
+  details > summary { list-style: none; }
+  .tablewrap { overflow: visible !important; max-height: none !important; background: none !important; }
+  th { position: static !important; background: none !important; }
+}

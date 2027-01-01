@@ -34,7 +34,10 @@ async function handle(msg) {
     const py = await getPython();
     // start = a search (web_driver.run); score / edits = the layout tools (score one given layout, or find its
     // best single hand edits; web_driver.score_layout / suggest_edits), answered with "scored" / "edits"
-    const entry = { start: "run", score: "score_layout", edits: "suggest_edits" }[msg.type];
+    // terms = the layout editor's score split (web_driver.score_breakdown); details = read-only per-room walking times
+    // and the score split (web_driver.layout_details: overlays, Compare two layouts); many = one room at many spots
+    // (web_driver.score_many: the editor's What if heatmap, answered with "many_part" messages, then "many")
+    const entry = { start: "run", score: "score_layout", edits: "suggest_edits", terms: "score_breakdown", details: "layout_details", many: "score_many" }[msg.type];
     if (!entry) return;
     py.globals.set("CFG_JSON", JSON.stringify(msg.type === "start" ? msg.cfg : Object.assign({}, msg.cfg, { id: msg.id })));
     py.globals.set("EMIT", (s) => postMessage(JSON.parse(s)));

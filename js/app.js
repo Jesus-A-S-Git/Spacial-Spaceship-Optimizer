@@ -891,6 +891,7 @@ function roundFinished() {
   $("status").textContent = r.timeLimit && r.rounds ? "Finished: time limit reached" : "Finished";
   if (odds) $("oddsBox").textContent = "Learned move odds: " + Object.entries(odds).map(([k, v]) => `${k} ${(v * 100).toFixed(0)}%`).join(", ");
   updateSavedNote();
+  if (typeof Results !== "undefined") Results.recordSearch(r, elapsed);   // js/results.js: search history
   setIdleUi();
 }
 function buildConfig() {
@@ -956,6 +957,7 @@ function stop(msg) {
   pool.forEach((p) => p.w.terminate());
   pool = [];
   engineRestarting = true;
+  if (run && typeof Results !== "undefined") Results.recordSearch(run, (Date.now() - run.t0) / 1000, true);
   setIdleUi();
   $("status").textContent = (typeof msg === "string" ? msg + " " : "Stopped. Your best layouts are kept. ") + "Restarting engine...";
   $("progressText").textContent += " (stopped)";
@@ -1000,7 +1002,7 @@ function renderTabs() {
     const l = layouts[i];
     const old = isMine(l) ? l.scoreSig !== scoreSig() : foundScoreSig != null && foundScoreSig !== scoreSig();
     const b = el("button", { class: (i === activeIdx ? "active" : "") + (isMine(l) ? " minetab" : ""), text: tabName(i) + ` (${l.score.toFixed(0)}${old ? "*" : ""})`,
-      title: (isMine(l) ? (l.origin === "Imported" ? "The layout you imported" : "A layout with your applied edits") + " (kept in this browser)" : "") +
+      title: (isMine(l) ? ({ Imported: "The layout you imported", Shared: "A layout opened from a share link", History: "A layout from your search history", Saved: "The search's best layout, kept with a project" }[l.origin] || "A layout with your applied edits") + " (kept in this browser)" : "") +
         (old ? (isMine(l) ? " *scored with earlier scoring settings, re-scored when shown" : " *scored with earlier scoring settings") : "") });
     b.setAttribute("aria-pressed", String(i === activeIdx));
     b.onclick = () => { followBest = false; activeIdx = i; renderTabs(); renderLayout(); };
@@ -1015,6 +1017,7 @@ function renderTabs() {
   note.hidden = !bits.length;
   renderCompare(shown);
   updateResultNotes();
+  if (typeof Results !== "undefined") Results.afterTabs(shown);      // js/results.js: Compare two layouts
 }
 // side-by-side numbers of the found layouts, best value of each row marked
 const COMPARE_ROWS = [
@@ -1215,6 +1218,7 @@ function renderLayout() {
     t.append(tr);
   });
   l.bonus.forEach((r) => t.append(el("tr", {}, el("td", { text: r.name }), el("td", { class: "typecell" }, el("i", { style: `background:${bonusColor(r)}` }), el("span", { class: "tlabel", text: "Bonus" })), el("td", { text: `${r.w}x${r.h}` }), el("td", { text: `${r.x}, ${r.y}` }), el("td"))));
+  if (typeof Results !== "undefined") Results.afterRender(l);        // js/results.js: overlays
 }
 // how the result places its anti-teleport gates, in the top ships' terms (Top 100 page, Gate placement)
 function gateHabits(l) {
@@ -1306,7 +1310,10 @@ function toolReset(why, noRestart) {
   if (!noRestart) toolWorker();
 }
 const toolBusy = (type) => [...toolWaiting.values()].some((p) => !type || p.type === type);
-function toolCall(type, extra) {
+async function toolCall(type, extra) {
+  // the score uses the learned top-100 patterns: wait for that data first (Top100.load keeps one request), or a
+  // layout re-scored right after the page opens would be scored without them
+  if (cfgState.learn_top) await Top100.load({ page: true }).catch(() => null);
   const w = toolWorker();
   const id = ++toolSeq;
   const cfg = Object.assign(buildConfig(), extra);
@@ -1402,7 +1409,9 @@ function importNote(cls, lines, ...extra) {
   if (extra.length) n.append(el("div", { class: "toolbar tight" }, ...extra));
   $("importOut").replaceChildren(n);
 }
-async function runImport() {
+// origin: the tab name ("Imported"; "Shared" for a share link). (As a click handler it gets the event: "Imported".)
+async function runImport(origin) {
+  origin = typeof origin === "string" ? origin : "Imported";
   const parsed = importParsed = LayoutIO.parse($("importText").value);
   if (!parsed.rooms.length) {
     const why = parsed.skipped.slice(0, 3).map((k) => `Line ${k.line} ("${k.text.slice(0, 40)}"): ${k.why || "not understood"}.`);
@@ -1421,7 +1430,7 @@ async function runImport() {
       cfgState.rooms = fix.rows;
       saveSettings(); buildRooms();
       $("roomsMsg").textContent = `Room list set from the imported layout (${fix.rows.length} room types).`;
-      runImport();
+      runImport(origin);
     };
     const notes = mt.problems.slice(0, 8);
     if (mt.problems.length > 8) notes.push(`... and ${mt.problems.length - 8} more.`);
@@ -1447,10 +1456,10 @@ async function runImport() {
     importNote("warn", [`The layout does not fit this hull (${rows[0] ? rows[0].length : 0}x${rows.length}) as it is:`, ...notes, "Check that the Hull tab has the ship this layout was made for."]);
     return;
   }
-  const l = Object.assign(r.layout, { origin: "Imported", edits: 0, sig: setupSig(), scoreSig: scoreSig(), undo: [] });
+  const l = Object.assign(r.layout, { origin, edits: 0, sig: setupSig(), scoreSig: scoreSig(), undo: [] });
   addMine(l);
   $("importBox").hidden = true;
-  const msg = [`Imported: score ${(l.final_score ?? l.score).toFixed(1)}.`];
+  const msg = [`${origin}: score ${(l.final_score ?? l.score).toFixed(1)}.`];
   if (parsed.armor.length) {
     const had = new Set(parsed.armor.map(([x, y]) => x + "," + y));
     const same = l.armor.filter(([x, y]) => had.has(x + "," + y)).length;

@@ -1,0 +1,87 @@
+/* Optimizer page extras: Projects tab, presets, guided tour, keyboard shortcut sheet; tap tooltips (also the Top 100 page). */
+
+/* ---- tap tooltips on SVG pictures (js/taptip.js) ---- */
+.taptip {
+  position: fixed; z-index: 60; max-width: min(320px, calc(100vw - 16px)); padding: 7px 10px;
+  background: var(--panel2); color: var(--text); font-size: var(--fs-sm); line-height: 1.4;
+  box-shadow: 0 0 0 2px var(--accent), 0 6px 18px rgba(0, 0, 0, .55); pointer-events: none;
+}
+.tapmark { stroke: #fff; stroke-width: 3; }
+
+/* ---- help row under the page title, tour (js/tour.js) ---- */
+.helprow { display: flex; flex-wrap: wrap; gap: 4px 18px; margin: 4px 0 6px; font-size: var(--fs-sm); }
+.helprow button.linkbtn { min-height: 0; padding: 2px 0; }
+@media (max-width: 600px) { .helprow button.linkbtn { min-height: 36px; } }
+.tourring {
+  position: fixed; z-index: 55; pointer-events: none; box-shadow: 0 0 0 3px var(--gold), 0 0 0 9999px rgba(4, 6, 14, .45);
+  transition: left .15s, top .15s, width .15s, height .15s;
+}
+@media (prefers-reduced-motion: reduce) { .tourring { transition: none; } }
+.tourcard {
+  position: fixed; z-index: 56; width: min(360px, calc(100vw - 16px)); padding: 12px 14px 10px;
+  background: var(--panel); color: var(--text); box-shadow: 0 0 0 2px var(--gold), 0 10px 30px rgba(0, 0, 0, .6);
+}
+.tourcard.phone { left: 8px; right: 8px; bottom: 8px; top: auto; width: auto; }
+.tourcard p { margin: 6px 0 8px; font-size: var(--fs-sm); }
+.tourhead { display: flex; align-items: center; gap: 10px; }
+.tourhead b { font: 600 var(--fs-md)/1.3 var(--font-display); color: var(--gold); }
+.tourhead .muted { font-size: var(--fs-xs); margin-left: auto; }
+.tourcard .toolbar { margin: 0; align-items: center; }
+.tourcard .linkbtn { margin-left: auto; }
+
+/* ---- keyboard shortcut sheet ---- */
+dialog.keysheet {
+  border: 0; padding: 14px 18px; max-width: min(520px, calc(100vw - 24px)); max-height: calc(100vh - 40px);
+  background: var(--panel); color: var(--text); box-shadow: 0 0 0 2px var(--accent), 0 10px 30px rgba(0, 0, 0, .6);
+}
+dialog.keysheet::backdrop { background: rgba(4, 6, 14, .65); }
+dialog.keysheet h3 { margin: 0 0 8px; }
+dialog.keysheet table { border-collapse: collapse; width: 100%; font-size: var(--fs-sm); }
+dialog.keysheet td { padding: 4px 6px; vertical-align: top; border-top: 1px solid var(--border); }
+dialog.keysheet td:first-child { white-space: nowrap; width: 1%; }
+.keysheet kbd, .tourcard kbd {
+  display: inline-block; min-width: 22px; margin-right: 3px; text-align: center;
+  font: 12px/1.5 var(--font-mono); background: var(--panel2); padding: 1px 6px;
+  box-shadow: inset 0 -2px 0 var(--shade), inset 0 0 0 1px var(--border-hi); color: var(--text);
+}
+.keytoast {
+  position: fixed; z-index: 61; left: 50%; bottom: 18px; transform: translateX(-50%); padding: 6px 12px;
+  background: var(--panel2); box-shadow: 0 0 0 2px var(--border-hi); font-size: var(--fs-sm);
+}
+
+/* ---- Projects tab (js/projectsui.js) ---- */
+.projform { display: grid; gap: 6px; margin: 6px 0; }
+.projform input[type="text"], .projform textarea { width: 100%; }
+.projform textarea { font: 400 var(--fs-sm)/1.45 var(--font-body); resize: vertical; }
+.projform label.off { opacity: .55; }
+#projMsg { min-height: 1.5em; margin: 4px 0; }
+ol.projlist { list-style: none; padding: 0; margin: 4px 0 8px; display: grid; gap: 8px; }
+ol.projlist li { padding: 8px 10px; background: var(--panel2); box-shadow: inset 0 0 0 1px var(--border); }
+ol.projlist li.open { box-shadow: inset 0 0 0 2px var(--accent); }
+.projname { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.projname b { overflow-wrap: anywhere; }
+.projname input { flex: 1 1 160px; min-width: 0; }
+.projmeta { font-size: var(--fs-xs); }
+.projnotes { font-size: var(--fs-sm); white-space: pre-wrap; overflow-wrap: anywhere; margin-top: 2px; }
+ol.projlist .toolbar { margin: 6px 0 0; }
+.projusage { margin-top: 10px; font-size: var(--fs-xs); }
+.usagebar { height: 8px; background: var(--well); box-shadow: inset 0 0 0 1px var(--border); margin-bottom: 4px; }
+.usagebar i { display: block; height: 100%; background: var(--accent); }
+.usagebar i.full { background: var(--bad); }
+
+/* ---- presets (js/presets.js) ---- */
+.presetgrid { display: grid; gap: 6px; margin: 6px 0; }
+.presetcard { display: grid; grid-template-columns: 150px minmax(0, 1fr); gap: 10px; align-items: start; font-size: var(--fs-sm); }
+.presetcard button { text-align: left; }
+@media (max-width: 420px) { .presetcard { grid-template-columns: minmax(0, 1fr); gap: 2px; } }
+table.presetdiff { border-collapse: collapse; font-size: var(--fs-sm); width: 100%; }
+table.presetdiff th, table.presetdiff td { padding: 3px 6px; border-top: 1px solid var(--border); text-align: left; }
+table.presetdiff .num { text-align: right; white-space: nowrap; }
+table.presetdiff td.changed { color: var(--gold); }
+
+@media print { .helprow, .tourcard, .tourring, .taptip, .keytoast { display: none !important; } }
+
+/* five settings tabs (Projects added): a little tighter so they stay on one row in the side panel */
+@media (min-width: 601px) { .paneltabs { gap: 0; } .paneltabs button { padding-inline: 8px; } }
+/* touch-only devices have no keyboard for the shortcuts */
+@media (hover: none) and (pointer: coarse) { #keysBtn { display: none; } }

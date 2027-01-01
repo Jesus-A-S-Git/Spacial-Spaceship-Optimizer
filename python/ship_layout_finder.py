@@ -1580,22 +1580,6 @@ def legalize(s, anchors, rng, max_iter=60):
     for vx, vy in s["vents"]:
         fixed[(vx, vy)] = (vx, vy, 1, 1)
 
-    # fast path: nothing overlaps and every room is on legal tiles (the usual case after a swap) - the full
-    # pass below would find no conflict either
-    seen, n = {}, 0
-    for r, (x, y) in enumerate(pos):
-        w, h = ROOMS[r][2], ROOMS[r][3]
-        if not rect_ok(x, y, w, h, r):
-            break
-        rt = rect_tiles(x, y, w, h)
-        seen.update(dict.fromkeys(rt))
-        n += len(rt)
-        if len(seen) != n:
-            break
-    else:
-        if not any(t in seen for t in fixed):
-            return True
-
     def free_spot(r, x, y):
         w, h = ROOMS[r][2], ROOMS[r][3]
         if not rect_ok(x, y, w, h, r):
@@ -1630,13 +1614,23 @@ def legalize(s, anchors, rng, max_iter=60):
         return False
 
     bad = set()
+    # off_ok[r]: room r is on legal hull tiles and on no lift or vent (only changes when r itself moves)
+    off_ok = [True] * NR
+    fixed_t = fixed.keys()
+    occ_t = occ.keys()
     for r in range(NR):                    # one pass, rooms in index order (lower rooms already placed)
         x, y = pos[r]
-        ts = tiles_of(r)
-        if not rect_ok(x, y, ROOMS[r][2], ROOMS[r][3], r) or any(t in fixed or occ.get(t) for t in ts):
+        w, h = ROOMS[r][2], ROOMS[r][3]
+        ts = rect_tiles(x, y, w, h)
+        if not rect_ok(x, y, w, h, r) or not fixed_t.isdisjoint(ts):
+            off_ok[r] = False
+            bad.add(r)
+        elif not occ_t.isdisjoint(ts):
             bad.add(r)
         for t in ts:
             occ[t].add(r)
+    if not bad:                            # (the usual case after a swap: nothing to shove)
+        return True
 
     for _ in range(max_iter):
         if not bad:
@@ -1679,14 +1673,22 @@ def legalize(s, anchors, rng, max_iter=60):
         new_tiles = tiles_of(mover)
         for t in new_tiles:
             occ[t].add(mover)
+        off_ok[mover] = True               # (free_spot: on legal hull tiles, no lift or vent)
         touched = {mover}
         for t in old_tiles + new_tiles:
             touched.update(occ[t])
-        for q in touched:
-            if first_conflict(q) is False:
-                bad.discard(q)
-            else:
+        for q in touched:                  # the same answers as first_conflict(q) is not False, faster
+            if not off_ok[q]:
                 bad.add(q)
+                continue
+            x, y = pos[q]
+            for t in rect_tiles(x, y, ROOMS[q][2], ROOMS[q][3]):
+                on = occ[t]
+                if len(on) > 1 and min(on) < q:
+                    bad.add(q)
+                    break
+            else:
+                bad.discard(q)
     return not bad and False
 
 
@@ -1740,8 +1742,9 @@ def vent_gap_spots(s):
 
 
 OP_NAMES = ["nudge", "snap", "relocate", "swap", "slide", "reorder",
-            "lift_move", "lift_snap", "lift_fit", "lift_addrem", "vent", "deck"]
-OP_WEIGHTS = [0.13, 0.19, 0.05, 0.10, 0.10, 0.08, 0.08, 0.05, 0.08, 0.06, 0.08, 0.06]   # starting odds, then adapted
+            "lift_move", "lift_snap", "lift_fit", "lift_addrem", "vent", "deck", "lift_open", "lift_split",
+            "vent_gap"]
+OP_WEIGHTS = [0.13, 0.19, 0.05, 0.10, 0.10, 0.08, 0.08, 0.05, 0.08, 0.06, 0.08, 0.06, 0.04, 0.03, 0.04]   # starting odds, then adapted
 NOPS = len(OP_NAMES)
 ROOM_OPS = (0, 1, 2, 3, 4, 5)            # moves that only touch rooms (used in the combat-only phase)
 ROOM_ALL = list(range(NR))
@@ -1774,6 +1777,179 @@ def fit_lift(st, rng):
             if ((x - 1 in floors[a]) or (x + 1 in floors[a])) and ((x - 1 in floors[b]) or (x + 1 in floors[b]))
             and all(free_tile(x, y) and (x, y) not in tiles and (x, y) not in lift_tiles for y in range(a, b + 1))]
     return (rng.choice(cols), a, b) if cols else None
+
+
+def _push_chain(pos, movers, d, blocked):
+    """Shove rooms sideways (d < 0 left, d > 0 right): every room in `movers` {room: tiles to move} moves that far,
+    and every room it then runs into moves on by as much as it is in the way, chain by chain, as a player shoves a
+    row of rooms along a deck into its spare tiles. `blocked` (lift and vent tiles) and the hull edge stop it.
+    Returns the new positions, or None when the shove does not fit."""
+    new = list(pos)
+    need = dict(movers)
+    done = {}
+    owner = {}
+    for q, (qx, qy) in enumerate(pos):
+        for t in rect_tiles(qx, qy, ROOMS[q][2], ROOMS[q][3]):
+            owner[t] = q
+    guard = 0
+    while need:
+        guard += 1
+        if guard > 4 * NR:
+            return None
+        r = min(need, key=lambda q: pos[q][0] * (-1 if d > 0 else 1))     # nearest the cut first
+        k = need.pop(r)
+        if done.get(r, 0) >= k:
+            continue
+        k = max(k, done.get(r, 0))
+        done[r] = k
+        x, y = pos[r]
+        w, h = ROOMS[r][2], ROOMS[r][3]
+        nx = x + (k if d > 0 else -k)
+        if not rect_ok(nx, y, w, h, r):
+            return None
+        new[r] = (nx, y)
+        for t in rect_tiles(nx, y, w, h):
+            if t in blocked:
+                return None
+            q = owner.get(t)
+            if q is not None and q != r and q not in movers:
+                qx = pos[q][0]
+                qw = ROOMS[q][2]
+                more = (nx + w - qx) if d > 0 else (qx + qw - nx)      # how far q is in the way
+                if more > done.get(q, 0) and more > need.get(q, 0):
+                    need[q] = more
+    return new
+
+
+def _open_col(st, x, a, b, rng, lifts, vents, side=0):
+    """Shove the rooms that overlap column x on rows a..b out of it: each to the side its larger part is on
+    (side 0), or all to the left (-1) / right (+1); the rooms beyond them on their rows move along as far as they
+    are in the way. New room positions, or None when the shove does not fit."""
+    pos = st["pos"]
+    left, right = {}, {}
+    for r, (rx, ry) in enumerate(pos):
+        w, h = ROOMS[r][2], ROOMS[r][3]
+        if rx <= x < rx + w and ry <= b and ry + h - 1 >= a:
+            lpart, rpart = x - rx, rx + w - 1 - x
+            if side < 0 or (side == 0 and (lpart > rpart or (lpart == rpart and rng.random() < 0.5))):
+                left[r] = rx + w - x                  # its right edge to x - 1
+            else:
+                right[r] = x + 1 - rx                 # its left edge to x + 1
+    col = {(x, y) for y in range(a, b + 1)}
+    blocked = {(lx, y) for lx, y0, y1 in lifts for y in range(y0, y1 + 1)} | {tuple(v) for v in vents} | col
+    new = list(pos)
+    for movers, d in ((left, -1), (right, 1)):
+        if movers:
+            new = _push_chain(new, movers, d, blocked)
+            if new is None:
+                return None
+    return new
+
+
+def open_column(st, x, a, b, rng, extra=None, side=None):
+    """A lift at column x from row a to b in a full hull, as a player makes room for one: the rooms the column runs
+    through are shoved aside, each to the side its larger part is on (left part left, right part right), and the
+    rooms beyond them on their rows move along as far as they are in the way (into the spare tiles of the deck).
+    When one side has no spare tiles, everything is shoved to the other side. side: only that way (0 = split).
+    `extra` = lifts to put in place of the layout's (e.g. a lift cut short when splitting). Returns the new layout
+    (legal, lift ends trimmed) or None."""
+    if b - a < 1 or not all(free_tile(x, y) for y in range(a, b + 1)):
+        return None
+    lifts = list(st["lifts"] if extra is None else extra)
+    for lx, y0, y1 in lifts:
+        if lx == x and y0 <= b + 1 and y1 >= a - 1:
+            return None                               # (on or right next to a lift of the same column)
+    col = {(x, y) for y in range(a, b + 1)}
+    vents = [v for v in st["vents"] if tuple(v) not in col]
+    for sd in ((0, -1, 1) if rng.random() < 0.5 else (0, 1, -1)) if side is None else (side,):
+        new = _open_col(st, x, a, b, rng, lifts, vents, sd)
+        if new is None:
+            continue
+        s = trim_lifts(dict(pos=new, lifts=lifts + [(x, a, b)], vents=vents))
+        if s and occupancy(s) is not None:
+            return s
+    return None
+
+
+def open_vent_gap(st, r, d, rng):
+    """A 1-tile gap beside room r (d = -1 left, +1 right) with a vent on r's floor row, as top players set
+    side-by-side rooms apart: the rooms beyond r on its rows are shoved one tile further, the vent keeps the floor
+    walkable, and the tiles above it (between the two rooms) are free for armor that touches both."""
+    if VENT_COUNT <= 0 or len(st["vents"]) >= VENT_COUNT:
+        return None
+    x, y = st["pos"][r]
+    w, h = ROOMS[r][2], ROOMS[r][3]
+    gx = x + w if d > 0 else x - 1
+    fy = y + h - 1
+    if not free_tile(gx, fy):
+        return None
+    new = _open_col(st, gx, y, fy, rng, st["lifts"], st["vents"], d)
+    if new is None:
+        return None
+    s = trim_lifts(dict(pos=new, lifts=st["lifts"], vents=list(st["vents"]) + [(gx, fy)]))
+    return s if s and occupancy(s) is not None else None
+
+
+def _floor_rows(pos):
+    """Floor rows of the combat rooms (walking model: of every room), sorted."""
+    return sorted({pos[r][1] + ROOMS[r][3] - 1 for r in range(NR if WALK_NONCOMBAT else NC)})
+
+
+def open_column_cand(st, rng, x=None):
+    """A random open_column: a column (x, or one far from the lifts there are), spanning 2-3 neighbouring floor
+    rows (top ships: a lift serves ~3 floors over ~64% of the hull height)."""
+    rows = _floor_rows(st["pos"])
+    if len(rows) < 2:
+        return None
+    if x is None:
+        xs = sorted({t[0] for t in ALL_TILES})
+        cols = sorted({lx for lx, _, _ in st["lifts"]})
+        if cols and rng.random() < 0.7:               # in the widest stretch between lift columns / hull ends
+            cuts = [xs[0] - 1] + cols + [xs[-1] + 1]
+            i = max(range(len(cuts) - 1), key=lambda k: cuts[k + 1] - cuts[k] + rng.random())
+            lo, hi = cuts[i] + 2, cuts[i + 1] - 2
+            if lo > hi:
+                return None
+            x = rng.randint(lo, hi)
+        else:
+            x = rng.choice(xs)
+    i = rng.randrange(len(rows) - 1)
+    j = min(len(rows) - 1, i + rng.choice((1, 1, 2, 2, 3)))
+    return open_column(st, x, rows[i], rows[j], rng)
+
+
+def split_lift_cand(st, rng, i=None):
+    """Split a tall lift into two shorter ones, as top players run them: keep the lift from one end to a floor row
+    in its middle, and open a new column a few tiles to the side from that floor row to the other end (the two
+    meet on that deck)."""
+    if not st["lifts"] or len(st["lifts"]) >= MAX_LIFTS:
+        return None
+    i = rng.randrange(len(st["lifts"])) if i is None else i
+    x, y0, y1 = st["lifts"][i]
+    mids = [y for y in _floor_rows(st["pos"]) if y0 < y < y1]
+    if not mids:
+        return None
+    m = rng.choice(mids)
+    keep_top = rng.random() < 0.5
+    rest = [l for j, l in enumerate(st["lifts"]) if j != i]
+    kept = (x, y0, m) if keep_top else (x, m, y1)
+    a, b = (m, y1) if keep_top else (y0, m)
+    nx = x + rng.choice((-1, 1)) * rng.randint(3, max(3, HULL_WIDTH // 3))
+    return open_column(st, nx, a, b, rng, extra=rest + [kept])
+
+
+def merge_lift_cand(st, rng):
+    """The reverse of split_lift_cand: two lifts that meet on (or near) a deck become one column at the first's
+    x, over both spans; rooms in its way are shoved aside, the second lift's tiles are freed."""
+    if len(st["lifts"]) < 2 or len(st["lifts"]) <= MIN_LIFTS:
+        return None
+    i, j = rng.sample(range(len(st["lifts"])), 2)
+    x, a0, a1 = st["lifts"][i]
+    _, b0, b1 = st["lifts"][j]
+    rest = [l for k, l in enumerate(st["lifts"]) if k not in (i, j)]
+    lo, hi = min(a0, b0), max(a1, b1)
+    s = dict(pos=st["pos"], lifts=rest, vents=st["vents"])
+    return open_column(s, x, lo, hi, rng)
 
 
 def apply_op(st, rng, op, combat_only=False, node=None):
@@ -1908,6 +2084,26 @@ def apply_op(st, rng, op, combat_only=False, node=None):
             ext = stretch_lifts(s, d)
             if ext is not None:
                 s = dict(pos=s["pos"], lifts=list(ext["lifts"]), vents=s["vents"])
+    elif op == 12:                    # open a lift column through a full deck (rooms shoved aside), or move one there
+        base = s
+        if len(s["lifts"]) >= MAX_LIFTS or (len(s["lifts"]) > MIN_LIFTS and rng.random() < 0.3):
+            k = nl if nl is not None else rng.randrange(len(s["lifts"]))
+            base = dict(pos=s["pos"], lifts=[l for j, l in enumerate(s["lifts"]) if j != k], vents=s["vents"])
+        cand = open_column_cand(base, rng)
+        return cand if cand is not None else st
+    elif op == 13:                    # split a tall lift into two shorter columns, or merge two into one
+        can_merge = len(s["lifts"]) > max(1, MIN_LIFTS)
+        if can_merge and (len(s["lifts"]) >= MAX_LIFTS or rng.random() < 0.3):
+            cand = merge_lift_cand(s, rng)
+        elif len(s["lifts"]) < MAX_LIFTS:
+            cand = split_lift_cand(s, rng, nl)
+        else:
+            cand = None
+        return cand if cand is not None else st
+    elif op == 14:                    # set two side-by-side rooms one tile apart, with a vent on the floor between
+        r = nr if nr is not None else rng.choice(pool)
+        cand = open_vent_gap(s, r, rng.choice((-1, 1)), rng)
+        return cand if cand is not None else st
     else:                             # vents: add / move / remove
         if VENT_COUNT <= 0:
             return st
@@ -2034,6 +2230,7 @@ def _crossover_once(a, b, rng):
 
 
 _CACHE = {}
+BOUND_PRUNE = True       # hill climbs skip the shortest paths of layouts that cannot be kept (same results, faster)
 
 
 _LAST = [None, None]     # the layout score_only last finalized, and its full result
@@ -2049,19 +2246,31 @@ def finalize_again(state):
     return finalize(state)
 
 
-def score_only(state):
-    """Full finalized score, cached per process by layout hash. -inf for illegal layouts."""
+def score_only(state, floor=None):
+    """Full finalized score, cached per process by layout hash. -inf for illegal layouts.
+    floor: the caller only keeps the layout when it scores at least this much. When finalize can tell early that
+    it will not, the answer is an upper bound below `floor` instead of the score (not cached): the caller rejects
+    the layout just the same, sooner (see finalize)."""
     key = (tuple(state["pos"]), tuple(state["lifts"]), tuple(state["vents"]))
     k = hash(key)
     v = _CACHE.get(k)
     if v is None:
-        r = finalize(state)
+        r = finalize(state, floor=floor if BOUND_PRUNE else None)
+        if type(r) is Bound:
+            return r
         _LAST[0], _LAST[1] = key, r
         v = r[0] if r else float("-inf")
         if len(_CACHE) > 150000:
             _CACHE.clear()
         _CACHE[k] = v
     return v
+
+
+def finalize_above(state, floor):
+    """finalize(state), or None when the layout is illegal or cannot score `floor` or more (then it is rejected
+    sooner, see finalize). For hill climbs that keep a layout only above a known score."""
+    r = finalize(state, floor=floor if BOUND_PRUNE else None)
+    return None if type(r) is Bound else r
 
 
 def score_state(state):
@@ -2097,12 +2306,27 @@ def anneal(rng, iters, start=None, t0=24.0, weights=None, phase_frac=0.4, policy
                 policy.record(act, NOOP_REWARD)
             continue
         att[op] += 1
-        ns = score_only(nxt)
+        ns = score_only(nxt, cs if policy is None else None)
         if ns == float("-inf"):
             if policy is not None:
                 policy.record(act, BAD_REWARD)
             continue
         d = ns - cs
+        if type(ns) is Bound:
+            # Worse than the current layout for sure (an upper bound below cs, see score_only): the same random
+            # draw as below decides, and when even the bound would be rejected the exact score is never needed.
+            # Same decisions and same random numbers as scoring every layout in full.
+            u = rng.random()
+            if u >= math.exp(max(-700.0, d / T)):
+                continue
+            ns = score_only(nxt)
+            d = ns - cs
+            if u < math.exp(max(-700.0, d / T)):
+                cur, cs = nxt, ns
+                if cs > bs:
+                    best, bs = cur, cs
+                    _PARTIAL[0] = best
+            continue
         if policy is not None:
             policy.record(act, max(-1.0, min(1.0, d / REWARD_SCALE)))
         if d > 1e-9:
@@ -2148,7 +2372,85 @@ def _pockets(g, skip=()):
     return out
 
 
-def finalize(state, final=False):
+_BOUND_OK = None
+
+
+class Bound(float):
+    """What finalize(state, floor=...) returns when the layout cannot reach `floor`: an upper bound on its score
+    (below floor), not the score itself."""
+    __slots__ = ()
+
+
+def _bound_ok():
+    """True when finalize's bound check is safe: the walking terms can only cost points (no negative weight) and
+    no step is cheaper than one tile across or 1 + LIFT_COST per row up (so a trip is never shorter than the
+    straight line the bound assumes)."""
+    global _BOUND_OK
+    if _BOUND_OK is None:
+        _BOUND_OK = (NC >= 2 and min(W_TRAVEL, W_DISC, W_REACH, W_REACH_MAX, W_DETOUR, W_DETOUR_MAX, W_CORNER,
+                                     W_LIFT_BALANCE, CORNER_UNREACHABLE) >= 0 and VENT_LINK_COST >= 1 and LIFT_COST >= 0)
+    return _BOUND_OK
+
+
+def _pair_sum(vals):
+    """Sum of |a - b| over every pair of the values."""
+    vs = sorted(vals)
+    n1 = len(vs) - 1
+    return sum(v * (2 * k - n1) for k, v in enumerate(vs))
+
+
+def _score_bound(pos, reps, ri, nbr, arm_sum, n_unarmored, unarmored_priority, under_units, over_units, n_reserved, lift_pen,
+                 long_extra, iso, lift_touch_bad, vpen, floating, spread, empty_unused, pockets, n_lifts, res_off,
+                 side_bonus, center_dist, pattern, boosted, gate, shell, nc_alone, lift_density_pen):
+    """Upper bound on finalize's score (final=False) from every term but the walking ones (see finalize)."""
+    rest = (W_ARMOR * arm_sum - W_UNARMORED * n_unarmored - W_PRIORITY_UNARMORED * unarmored_priority
+            - W_ARMOR_UNDER * under_units - W_ARMOR_OVER * over_units - W_GAP * n_reserved
+            - W_LIFT * lift_pen - W_RUN * long_extra - W_ISO * iso - W_LTOUCH * lift_touch_bad
+            - W_VENT * vpen - W_FLOAT * floating + W_SPREAD * spread - W_EMPTY * empty_unused - W_POCKET * pockets
+            - W_LIFT_COUNT * n_lifts - W_RES_OFF * res_off + side_bonus - W_CENTER * center_dist
+            + W_PATTERN * pattern + W_BOOST * boosted + W_GATE * gate)
+    # Cut-off pairs are exact (groups of the walking graph that is searched below); each trip between rooms of
+    # one group is at least the straight line (across, plus 1 + LIFT_COST per row up)
+    comp = [-1] * len(nbr)
+    groups = {}
+    for i, si in enumerate(ri):
+        if si is None:
+            groups[("alone", i)] = [i]
+            continue
+        if comp[si] < 0:
+            comp[si] = si
+            stack = [si]
+            while stack:
+                u = stack.pop()
+                for v, _ in nbr[u]:
+                    if comp[v] < 0:
+                        comp[v] = si
+                        stack.append(v)
+        groups.setdefault(comp[si], []).append(i)
+    vstep = 1 + LIFT_COST
+    npairs = NC * (NC - 1) // 2
+    cnt = sum(len(m) * (len(m) - 1) // 2 for m in groups.values())
+    unreach = npairs - cnt
+    if cnt:
+        tot = sum(_pair_sum([reps[i][0] for i in m]) + vstep * _pair_sum([reps[i][1] for i in m])
+                  for m in groups.values() if len(m) > 1)
+        travel = tot / cnt
+    else:
+        travel = 99.0
+    cr = corner_rooms(pos)
+    cd = [CORNER_UNREACHABLE if ri[a] is None or ri[b] is None or comp[ri[a]] != comp[ri[b]] else
+          abs(reps[a][0] - reps[b][0]) + vstep * abs(reps[a][1] - reps[b][1]) for k, a in enumerate(cr) for b in cr[k + 1:]]
+    corner = 0.5 * (max(cd) + sum(cd) / len(cd)) if cd else 0.0
+    best = rest - W_TRAVEL * travel - W_DISC * unreach - W_CORNER * corner
+    if unreach:            # a room with a cut-off partner has a detour of CORNER_UNREACHABLE (see finalize)
+        cut = sum(len(m) for m in groups.values() if len(m) < NC)
+        best -= W_DETOUR * cut * CORNER_UNREACHABLE / (NC + (NNC if WALK_NONCOMBAT else 0)) + W_DETOUR_MAX * CORNER_UNREACHABLE
+    if TOP50 and not unreach:
+        best += W_SHELL * shell - W_NC_CLUSTER * nc_alone - W_LIFT_DENSITY * lift_density_pen
+    return best + 1e-7 * (1.0 + abs(best))
+
+
+def finalize(state, final=False, floor=None):
     """Finished layout and its score. final=True is only for OUTPUT (the driver's results, the CLI report): it
     adds the 2x2 bonus rooms and the per-room bonus reward. The search always scores with final=False, so it
     runs exactly as without those extras."""
@@ -2350,6 +2652,69 @@ def finalize(state, final=False):
     else:
         iso = sum(1 for n, s, w, h, x, y, c in out if not c and adj_bad(x, y, w, h))
 
+    # Empty interior cells not reserved for walking are genuinely underused space.
+    # Required corridors stay exempt so the optimizer doesn't fill in its own routes.
+    empty_unused = len(dots) - sum(1 for t in reserved if g[t[1]][t[0]] == ".")
+    pockets = len(_pockets(g, reserved)) if W_POCKET else 0
+    # Armor touching each room, judged against that room's sweet-spot range.
+    touch = Counter()
+    for x, y in armor:
+        for dx, dy in NEIGH:
+            r = tiles.get((x + dx, y + dy))
+            if r is not None:
+                touch[r] += 1
+    arm_sum = 0.0
+    under_units = 0.0
+    over_units = 0
+    for r in range(NC):
+        t, rg = touch[r], ARMOR_RANGES[r]
+        na = min(t, rg[1]) if rg else t                            # reward stops at the top of the range
+        if PRIORITY_FULL_ARMOR and r in PRIORITY_SET and na > PRIORITY_FULL_ARMOR:
+            arm_sum += ROOMS[r][4] * PRIORITY_FULL_ARMOR + (na - PRIORITY_FULL_ARMOR)
+        else:
+            arm_sum += ROOMS[r][4] * na
+        if rg:
+            if t < rg[0]:
+                under_units += (rg[0] - t) * (PRIORITY_UNDER_MULT if r in PRIORITY_SET else 1.0)
+            elif t > rg[1]:
+                over_units += t - rg[1]
+    side_bonus = 0.0
+    if SIDE_PREF:
+        for r in range(NC):
+            pref = SIDE_PREF.get(ROOMS[r][1], 0.0)
+            if pref:
+                side_bonus += W_SIDE * pref * 2.0 * ((pos[r][0] + ROOMS[r][2] / 2.0) / W - 0.5)
+    if near_c is None:
+        near_c = _near_combat(rings)
+    floating = sum(1 for t in armor if t not in near_c)
+    spread = priority_spread(pos)
+    vl = vent_links(pos, vents, tiles)
+    vpen = vent_penalty(vl, lifts)
+    unarmored_rooms = [r for r in range(NC) if touch[r] == 0]
+    unarmored_priority = sum(1 for r in unarmored_rooms if r in PRIORITY_SET)
+    center_dist = center_distance(pos)
+    res_off = resource_off(pos)
+    pattern = pattern_score(pos, tiles, rings) if W_PATTERN else 0.0
+    boosted = boost_count(pos, tiles)
+    gate = gate_score(pos, tiles, lifts) if W_GATE else 0.0
+    # Top-50 lessons: outer shell of non-combat rooms, non-combat rooms grouped, lifts spaced like top ships
+    shell = 0.0
+    nc_alone = 0
+    lift_density_pen = 0.0
+    edge_tiles, ring_tiles = Counter(), Counter()
+    if TOP50:
+        pref = TOP50["edge_pref"]
+        for r, (x, y) in enumerate(pos):
+            k = ROOM_KIND[r]
+            ring = rings[r]
+            e = ring_edge(x, y, ROOMS[r][2], ROOMS[r][3])
+            edge_tiles[k] += e
+            ring_tiles[k] += len(ring)
+            shell += pref[k] * e
+            if k == "noncombat" and NNC > 1 and not any(tiles.get(t, -1) >= NC and tiles[t] != r for t in ring):
+                nc_alone += 1
+        nl = len(state["lifts"])
+        lift_density_pen = max(0.0, LIFT_BAND[0] - nl, nl - LIFT_BAND[1])
     # True walking metrics on the finished grid (armor, fillers and non-combat rooms now block)
     walk = set(lifts)
     walk |= floor_tiles(pos)
@@ -2360,16 +2725,31 @@ def finalize(state, final=False):
         if reach_on and WALK_NONCOMBAT else []
     if nc_reps:
         reps = reps_of(pos)
-        vl = vent_links(pos, vents, tiles)
         extra = set(reps) | set(nc_reps)
         for _, links in vl:
             for ft, _, _ in links:
                 extra.add(ft)
         adj = build_graph(walk, lifts, extra, vl)
-    else:
-        adj, reps, vl = make_graph(pos, lifts, vents, tiles, walk)
+    else:                                   # (make_graph, with the vent links found above)
+        reps = reps_of(pos)
+        extra = set(reps)
+        for _, links in vl:
+            for ft, _, _ in links:
+                extra.add(ft)
+        adj = build_graph(walk, lifts, extra, vl)
     nodes, idx, nbr = index_graph(adj)
     ri = [idx.get(t) for t in reps]
+    # Bound check (hill climbs only: floor = the score a layout must reach to be kept). Every term above is
+    # final; the shortest paths below can only cost points. When even the best they could be (every trip
+    # straight across, no detour, no cut-off room) leaves the score under `floor`, stop here: the caller
+    # rejects the layout either way, and the slow part (every shortest path) is skipped.
+    if floor is not None and not final and _bound_ok():
+        ub = _score_bound(pos, reps, ri, nbr, arm_sum, len(unarmored_rooms), unarmored_priority, under_units, over_units,
+                          len(reserved), lift_penalty(state, tiles), long_extra, iso, lift_touch_bad, vpen, floating,
+                          spread, empty_unused, pockets, len(state["lifts"]), res_off, side_bonus, center_dist,
+                          pattern, boosted, gate, shell, nc_alone, lift_density_pen)
+        if ub < floor:
+            return Bound(ub)
     nci = [idx.get(t) for t in nc_reps]
     nc_ids = {k for k in nci if k is not None}
     ecc = [0.0] * (NC + len(nc_reps)) if reach_on else None
@@ -2494,68 +2874,6 @@ def finalize(state, final=False):
     else:
         lift_balance_pen = 0.0
 
-    # Empty interior cells not reserved for walking are genuinely underused space.
-    # Required corridors stay exempt so the optimizer doesn't fill in its own routes.
-    empty_unused = len(dots) - sum(1 for t in reserved if g[t[1]][t[0]] == ".")
-    pockets = len(_pockets(g, reserved)) if W_POCKET else 0
-    # Armor touching each room, judged against that room's sweet-spot range.
-    touch = Counter()
-    for x, y in armor:
-        for dx, dy in NEIGH:
-            r = tiles.get((x + dx, y + dy))
-            if r is not None:
-                touch[r] += 1
-    arm_sum = 0.0
-    under_units = 0.0
-    over_units = 0
-    for r in range(NC):
-        t, rg = touch[r], ARMOR_RANGES[r]
-        na = min(t, rg[1]) if rg else t                            # reward stops at the top of the range
-        if PRIORITY_FULL_ARMOR and r in PRIORITY_SET and na > PRIORITY_FULL_ARMOR:
-            arm_sum += ROOMS[r][4] * PRIORITY_FULL_ARMOR + (na - PRIORITY_FULL_ARMOR)
-        else:
-            arm_sum += ROOMS[r][4] * na
-        if rg:
-            if t < rg[0]:
-                under_units += (rg[0] - t) * (PRIORITY_UNDER_MULT if r in PRIORITY_SET else 1.0)
-            elif t > rg[1]:
-                over_units += t - rg[1]
-    side_bonus = 0.0
-    if SIDE_PREF:
-        for r in range(NC):
-            pref = SIDE_PREF.get(ROOMS[r][1], 0.0)
-            if pref:
-                side_bonus += W_SIDE * pref * 2.0 * ((pos[r][0] + ROOMS[r][2] / 2.0) / W - 0.5)
-    if near_c is None:
-        near_c = _near_combat(rings)
-    floating = sum(1 for t in armor if t not in near_c)
-    spread = priority_spread(pos)
-    vpen = vent_penalty(vl, lifts)
-    unarmored_rooms = [r for r in range(NC) if touch[r] == 0]
-    unarmored_priority = sum(1 for r in unarmored_rooms if r in PRIORITY_SET)
-    center_dist = center_distance(pos)
-    res_off = resource_off(pos)
-    pattern = pattern_score(pos, tiles, rings) if W_PATTERN else 0.0
-    boosted = boost_count(pos, tiles)
-    gate = gate_score(pos, tiles, lifts) if W_GATE else 0.0
-    # Top-50 lessons: outer shell of non-combat rooms, non-combat rooms grouped, lifts spaced like top ships
-    shell = 0.0
-    nc_alone = 0
-    lift_density_pen = 0.0
-    edge_tiles, ring_tiles = Counter(), Counter()
-    if TOP50:
-        pref = TOP50["edge_pref"]
-        for r, (x, y) in enumerate(pos):
-            k = ROOM_KIND[r]
-            ring = rings[r]
-            e = ring_edge(x, y, ROOMS[r][2], ROOMS[r][3])
-            edge_tiles[k] += e
-            ring_tiles[k] += len(ring)
-            shell += pref[k] * e
-            if k == "noncombat" and NNC > 1 and not any(tiles.get(t, -1) >= NC and tiles[t] != r for t in ring):
-                nc_alone += 1
-        nl = len(state["lifts"])
-        lift_density_pen = max(0.0, LIFT_BAND[0] - nl, nl - LIFT_BAND[1])
     score = (W_ARMOR * arm_sum - W_UNARMORED * len(unarmored_rooms)
              - W_PRIORITY_UNARMORED * unarmored_priority
              - W_ARMOR_UNDER * under_units - W_ARMOR_OVER * over_units
@@ -2613,7 +2931,7 @@ def polish(state, rng, steps, weights=None, policy=None):
                 policy.record(act, NOOP_REWARD)
             continue
         att[op] += 1
-        sc = score_only(n)
+        sc = score_only(n, cs if policy is None else None)      # (below cs: rejected, so a bound will do)
         if policy is not None:
             policy.record(act, BAD_REWARD if sc == float("-inf") else max(-1.0, min(1.0, (sc - cs) / REWARD_SCALE)))
         if sc != float("-inf") and sc >= cs:
@@ -2755,7 +3073,7 @@ GNN_F = 20                       # features per node
 GNN_D = 48                       # hidden width
 GNN_L = 3                        # message-passing layers
 NN = NR + MAX_LIFTS              # node slots: every room, then every possible lift
-NEEDS_NODE = [True] * 9 + [False, False, False]          # moves 0-8 act on one room/lift; add/remove lift, vent and deck (room optional) do not need one
+NEEDS_NODE = [True] * 9 + [False] * 6          # moves 0-8 act on one room/lift; add/remove lift, vent, deck (room optional), open / split a lift column (lift optional), vent gap (room optional) do not need one
 REWARD_SCALE = 20.0              # a 20-point score change = reward 1.0
 NOOP_REWARD = -0.05              # wasted proposal (no legal change)
 BAD_REWARD = -0.3                # proposal that produced an illegal layout
@@ -2853,9 +3171,9 @@ def masks_for(ntype, combat_only):
     node_valid = np.zeros((NOPS, NN), bool)
     rooms = (ntype == 1) if combat_only else ((ntype == 1) | (ntype == 2))
     for o in range(NOPS):
-        if o in ROOM_OPS:
+        if o in ROOM_OPS or o == 14:
             node_valid[o] = rooms
-        elif o in (6, 7, 8):
+        elif o in (6, 7, 8, 12, 13):
             node_valid[o] = ntype == 3
     op_valid = np.ones(NOPS, bool)
     for o in range(NOPS):
@@ -2866,7 +3184,7 @@ def masks_for(ntype, combat_only):
         keep[list(ROOM_OPS)] = True
         op_valid &= keep
     if VENT_COUNT <= 0:
-        op_valid[10] = False
+        op_valid[10] = op_valid[14] = False
     return op_valid, node_valid
 
 
@@ -3148,7 +3466,7 @@ def prune_vents(st, res):
         changed = False
         for v in list(cur["vents"]):
             cand = dict(pos=cur["pos"], lifts=cur["lifts"], vents=[x for x in cur["vents"] if x != v])
-            r = finalize(cand)
+            r = finalize_above(cand, best[0] - 1e-9)
             if r and r[0] >= best[0] - 1e-9 and not (CONNECT_ALL and r[2]["unreach"] > best[2]["unreach"]):
                 cur, best, changed = cand, r, True
                 break
@@ -3292,7 +3610,7 @@ def swap_polish(st, res, deadline=None, passes=3, rng=None):
             pos = list(cur["pos"])
             pos[a], pos[b] = pos[b], pos[a]
             cand = dict(pos=pos, lifts=cur["lifts"], vents=cur["vents"])
-            r = finalize(cand)
+            r = finalize_above(cand, best[0] + 1e-6)
             if r and r[0] > best[0] + 1e-6:
                 cur, best, improved = cand, r, True
         if not improved:
@@ -3450,7 +3768,7 @@ def compact_polish(st, res, deadline=None, passes=2):
                     cand = trim_lifts(dict(pos=pos, lifts=cur["lifts"], vents=cur["vents"]))
                     if cand is None or occupancy(cand) is None:
                         continue
-                    rr = finalize(cand)
+                    rr = finalize_above(cand, (top[1][0] if top else best[0] + 1e-6))
                     if (rr and rr[0] > best[0] + 1e-6 and rr[2]["unreach"] <= best[2]["unreach"]
                             and (top is None or rr[0] > top[1][0])):
                         top = (cand, rr)
@@ -3460,7 +3778,7 @@ def compact_polish(st, res, deadline=None, passes=2):
         for cand in lift_reach_cands(cur) + gravity_cands(cur) + gap_slides(cur):
             if deadline and time.time() > deadline:
                 return cur, best
-            rr = finalize(cand)
+            rr = finalize_above(cand, best[0] + 1e-6)
             if rr and rr[0] > best[0] + 1e-6 and rr[2]["unreach"] <= best[2]["unreach"]:
                 cur, best, improved = cand, rr, True
                 break
@@ -3566,7 +3884,8 @@ def room_tweaks(st, r, rng, kinds=("free", "nudge", "swap")):
 
 def lift_tweaks(st, rng):
     """Every small hand edit of the lifts: move a lift 1-2 columns, make it 1-2 tiles longer or shorter at
-    either end, remove it (above MIN_LIFTS), or add one placed straight between two decks (below MAX_LIFTS)."""
+    either end, remove it (above MIN_LIFTS), or add one placed straight between two decks (below MAX_LIFTS); also
+    a new lift column opened through full decks (rooms shoved aside) and a tall lift split into two."""
     out = []
     lifts = st["lifts"]
     for i, (x, y0, y1) in enumerate(lifts):
@@ -3595,6 +3914,47 @@ def lift_tweaks(st, rng):
                 c = _with(st, lifts=list(lifts) + [lf])
                 if c:
                     out.append(c)
+    out += lift_open_cands(st, rng)
+    return out
+
+
+LIFT_OPEN_FLOORS = 3       # lift_open_cands: new lift columns span up to this many floor rows past the first
+
+
+def lift_open_cands(st, rng):
+    """Every new lift column a player could open through full decks (open_column at every hull column, from each
+    floor row up to LIFT_OPEN_FLOORS floor rows further down; below MAX_LIFTS), every split of a tall lift into two
+    (each middle floor row, either half kept, the new half 2 to a third of the hull width to either side) and every
+    merge of two lifts into one column; distinct legal layouts only. Most fail at once (no spare tiles on the deck to
+    shove the rooms into), so this is cheap: ~0.1 s on a top-100 hull."""
+    out, seen = [], set()
+
+    def add(c):
+        if c is not None:
+            k = (tuple(c["pos"]), tuple(c["lifts"]))
+            if k not in seen:
+                seen.add(k)
+                out.append(c)
+    lifts = st["lifts"]
+    rows = _floor_rows(st["pos"])
+    if len(lifts) < MAX_LIFTS:
+        for x in sorted({t[0] for t in ALL_TILES}):
+            for i in range(len(rows) - 1):
+                for j in range(i + 1, min(len(rows), i + 1 + LIFT_OPEN_FLOORS)):
+                    add(open_column(st, x, rows[i], rows[j], rng))
+        for i, (x, y0, y1) in enumerate(lifts):
+            rest = [l for k, l in enumerate(lifts) if k != i]
+            for m in (y for y in rows if y0 < y < y1):
+                for kept, (a, b) in (((x, y0, m), (m, y1)), ((x, m, y1), (y0, m))):
+                    for off in range(2, max(3, HULL_WIDTH // 3) + 1):
+                        for nx in (x - off, x + off):
+                            add(open_column(st, nx, a, b, rng, extra=rest + [kept]))
+    if len(lifts) >= 2 and len(lifts) > MIN_LIFTS:
+        for i, (x, a0, a1) in enumerate(lifts):
+            for j, (_, b0, b1) in enumerate(lifts):
+                if i != j:
+                    rest = [l for k, l in enumerate(lifts) if k not in (i, j)]
+                    add(open_column(dict(st, lifts=rest), x, min(a0, b0), max(a1, b1), rng))
     return out
 
 
@@ -3619,8 +3979,9 @@ def lift_shove_cands(st, rng, reach=4):
     return out
 
 
-def vent_tweaks(st):
-    """Every small hand edit of the vents: remove one, move one to another gap, or add one (up to VENT_COUNT)."""
+def vent_tweaks(st, rng=None):
+    """Every small hand edit of the vents: remove one, move one to another gap, or add one (up to VENT_COUNT); also
+    two side-by-side rooms set one tile apart with a vent between them (open_vent_gap, every room and side)."""
     if VENT_COUNT <= 0:
         return []
     out = []
@@ -3634,6 +3995,8 @@ def vent_tweaks(st):
             out.append(_with(st, vents=vs))
     if len(vents) < VENT_COUNT:
         out += [_with(st, vents=vents + [sp]) for sp in spots]
+        rng = rng or random.Random(0)
+        out += [open_vent_gap(st, r, d, rng) for r in range(NR) for d in (-1, 1)]
     return [c for c in out if c]
 
 
@@ -3665,13 +4028,14 @@ def tweak_polish(st, res, rng, deadline=None, passes=10, kinds=TWEAK_KINDS):
             elif kind == "lifts":
                 cands = lift_tweaks(cur, rng)
             else:
-                cands = vent_tweaks(cur)
+                cands = vent_tweaks(cur, rng)
             top = None
             for cand in cands:
                 if deadline and time.time() > deadline:
                     break
-                sc = score_only(cand)
-                if sc <= (top[1][0] if top else best[0]) + 1e-6:
+                need = (top[1][0] if top else best[0]) + 1e-6
+                sc = score_only(cand, need)
+                if sc <= need:
                     continue
                 rr = finalize_again(cand)
                 if rr and rr[2]["unreach"] <= best[2]["unreach"] and (top is None or rr[0] > top[1][0]):

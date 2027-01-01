@@ -1,0 +1,205 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="Hand-edit a Pixel Starships ship layout: drag rooms, lifts and vents, see the optimizer engine's score after every edit, and send the result back to the optimizer.">
+  <meta name="color-scheme" content="dark">
+  <title>Layout editor</title>
+  <meta name="theme-color" content="#0a0d18">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono&family=IBM+Plex+Sans:wght@400;500;600&family=Pixelify+Sans:wght@500;600&family=Silkscreen&display=swap">
+  <link rel="stylesheet" href="css/theme.css">
+  <link rel="stylesheet" href="css/style.css">
+  <link rel="stylesheet" href="css/editor.css">
+</head>
+<body>
+  <header>
+    <nav class="topnav" aria-label="Site"><a href="index.html">Optimizer</a><a href="analyze.html">Top 100 analysis</a><a href="battle.html">Ship vs ship</a><a href="editor.html" class="active" aria-current="page">Layout editor</a></nav>
+    <h1>Layout editor</h1>
+    <p>Small hand tweaks to a finished layout: drag rooms, lifts and vents, see the engine's score after every edit, then send it back to the optimizer.</p>
+  </header>
+
+  <main class="editor">
+    <section class="panel edcanvas" aria-labelledby="docTitle">
+      <div class="edhead">
+        <h2 id="docTitle">No layout open</h2>
+        <div class="edscore" aria-live="polite" aria-atomic="true">
+          <span class="muted">Score</span> <b id="scoreBig">-</b> <span id="scoreDelta" class="delta"></span>
+        </div>
+      </div>
+      <div class="toolbar edtools" role="toolbar" aria-label="Editing tools" aria-controls="canvas">
+        <div class="seg" role="radiogroup" aria-label="Tool">
+          <button type="button" role="radio" aria-checked="true" data-tool="select" title="Select and drag rooms, lifts and vents">Move</button>
+          <button type="button" role="radio" aria-checked="false" data-tool="lift" title="Drag down a free column to draw a lift">Draw lift</button>
+          <button type="button" role="radio" aria-checked="false" data-tool="vent" title="Tap a free tile to add a vent, tap a vent to remove it">Vents</button>
+        </div>
+        <button type="button" id="undoBtn" class="small" title="Undo (Ctrl+Z)" aria-keyshortcuts="Control+Z" disabled>Undo</button>
+        <button type="button" id="redoBtn" class="small" title="Redo (Ctrl+Y or Ctrl+Shift+Z)" aria-keyshortcuts="Control+Y" disabled>Redo</button>
+        <button type="button" id="swapBtn" class="small" title="Swap the two selected rooms (S)" aria-keyshortcuts="S" disabled>Swap</button>
+        <button type="button" id="delBtn" class="small" title="Remove the selected rooms, lifts and vents (Delete)" aria-keyshortcuts="Delete" disabled>Remove</button>
+        <button type="button" id="addLiftBtn" class="small" title="Add a lift on a free spot near the selection (L)" aria-keyshortcuts="L" disabled>+ Lift</button>
+        <button type="button" id="addVentBtn" class="small" title="Add a vent on a free spot near the selection (E)" aria-keyshortcuts="E" disabled>+ Vent</button>
+        <button type="button" id="multiBtn" class="small" aria-pressed="false" title="Tap adds to the selection (or hold Shift)">Multi-select</button>
+        <button type="button" id="copyDeckBtn" class="small" title="Copy the deck (the rows the selected rooms cover) to paste it on another deck of the same width (Ctrl+C)" aria-keyshortcuts="Control+C" disabled>Copy deck</button>
+        <span class="zoom">
+          <button type="button" id="zoomOut" class="small icon" title="Zoom out (-)" aria-label="Zoom out">&minus;</button>
+          <button type="button" id="zoomFit" class="small" title="Fit to the width">Fit</button>
+          <button type="button" id="zoomIn" class="small icon" title="Zoom in (+)" aria-label="Zoom in">+</button>
+        </span>
+      </div>
+      <div class="liftbar toolbar tight" id="liftBar" hidden role="group" aria-label="Selected lift">
+        <span class="muted">Lift:</span>
+        <button type="button" class="small" data-lift="-1,0" title="Longer at the top (Shift+Up)">Top &uarr;</button>
+        <button type="button" class="small" data-lift="1,0" title="Shorter at the top (Alt+Down)">Top &darr;</button>
+        <button type="button" class="small" data-lift="0,-1" title="Shorter at the bottom (Alt+Up)">Bottom &uarr;</button>
+        <button type="button" class="small" data-lift="0,1" title="Longer at the bottom (Shift+Down)">Bottom &darr;</button>
+      </div>
+      <div class="shovebar" id="shoveBar" hidden role="group" aria-label="Rooms in the way">
+        <span id="shoveText"></span>
+        <span class="toolbar tight"><button type="button" id="shoveBtn" class="small primary" aria-keyshortcuts="Enter">Shove</button><button type="button" id="shoveSwap" class="small" hidden>Swap instead</button><button type="button" id="shoveNo" class="small">Leave</button></span>
+      </div>
+      <div class="pastebar toolbar tight" id="pasteBar" hidden role="group" aria-label="Paste the copied deck">
+        <span id="pasteInfo" class="muted"></span>
+        <select id="pasteAt" aria-label="Deck to paste on"></select>
+        <button type="button" id="pasteGo" class="small primary" aria-keyshortcuts="Control+V">Paste</button>
+        <button type="button" id="pasteNo" class="small" aria-label="Forget the copied deck">&times;</button>
+      </div>
+      <div id="canvasWrap" class="edwrap fit">
+        <svg id="canvas" tabindex="0" role="application" aria-roledescription="layout editor" aria-describedby="selInfo edHelpShort"
+          aria-label="Layout. Arrow keys move the selection, ] and [ pick the next or previous piece." xmlns="http://www.w3.org/2000/svg"></svg>
+        <div id="emptyMsg" class="edempty">
+          <p><b>Open a layout to start.</b> Pick one of your optimizer results, a top-100 ship, or paste a layout's text (<i>Copy coordinates</i>).</p>
+        </div>
+      </div>
+      <p id="selInfo" class="selinfo" aria-live="polite"></p>
+      <p id="edHelpShort" class="muted vh">Select a piece with the mouse, a tap, or the ] and [ keys. Arrow keys move it one tile. S swaps two selected rooms, Enter shoves rooms in the way, Delete removes the selection, L and E add a lift or vent, H shows the What if heatmap, Ctrl+C and Ctrl+V copy and paste a deck, Ctrl+Z and Ctrl+Y undo and redo, Escape clears the selection.</p>
+      <div id="problems" class="problems" aria-live="polite"></div>
+      <details class="edhelp">
+        <summary>How to edit (mouse, touch, keyboard)</summary>
+        <ul class="muted">
+          <li><b>Move</b>: drag a room, lift or vent; it snaps to whole tiles. Click a piece to select it, Shift+click (or <i>Multi-select</i> on a phone) to add more, and drag one of them to move them all. Drag on an empty spot to select everything in a box.</li>
+          <li><b>Lifts</b>: drag the small bars at the ends of a selected lift to make it longer or shorter, or use the <i>Lift</i> buttons. <i>Draw lift</i>: drag down a free column. <i>+ Lift</i> puts a 3-tile lift on the nearest free spot.</li>
+          <li><b>Vents</b>: with <i>Vents</i>, tap a free tile to add one and a vent to remove it; <i>+ Vent</i> adds one near the selection.</li>
+          <li><b>Swap</b>: select two rooms and press <i>Swap</i> (S): each takes the other's floor row, left edges lined up, as in the engine's swap.</li>
+          <li><b>Shove</b>: drop a room on others (or swap two rooms of different widths) and the bar above the layout offers <i>Shove</i> (Enter): the rooms in the way move sideways along their deck into free tiles, as far as needed, and the rooms they bump move on too. It is only offered when the result is legal. While you drag, dashed outlines show where they would go. A room dropped on one other room can also <i>Swap instead</i>.</li>
+          <li><b>Rooms</b>: the <i>Rooms</i> panel lists the room list. <i>+</i> adds one more of a kind on the nearest free spot, <i>&minus;</i> removes one, a game room's name and <i>Add</i> adds any room, <i>Change selected</i> turns the selected room into another. Delete removes the selected rooms too. Room list edits are steps of the history like any other.</li>
+          <li><b>Decks</b>: select a room (or several) and press <i>Copy deck</i> (Ctrl+C): the rows they cover are the deck. Pick another deck of the same width in the bar and press <i>Paste</i> (Ctrl+V): its rooms and vents give way to copies of the copied ones (the room list follows), lifts stay.</li>
+          <li><b>Keyboard</b> (click the layout or Tab to it): <kbd>]</kbd> / <kbd>[</kbd> next / previous piece, arrows move one tile,
+            <kbd>Shift</kbd>+<kbd>&uarr;</kbd>/<kbd>&darr;</kbd> make the selected lift longer at the top / bottom, <kbd>Alt</kbd>+<kbd>&darr;</kbd>/<kbd>&uarr;</kbd> shorter at the top / bottom,
+            <kbd>S</kbd> swap, <kbd>Delete</kbd> remove, <kbd>L</kbd> / <kbd>E</kbd> add a lift / vent, <kbd>Ctrl</kbd>+<kbd>A</kbd> all rooms, <kbd>Esc</kbd> clear,
+            <kbd>Ctrl</kbd>+<kbd>Z</kbd> / <kbd>Ctrl</kbd>+<kbd>Y</kbd> undo / redo, <kbd>+</kbd> / <kbd>-</kbd> zoom.</li>
+          <li>Red outlines mark what is not legal (checked at once in the page, then by the engine). <b>Armor and bonus rooms are placed by the engine</b> each time it scores; after an edit they are faded until the new score arrives.</li>
+        </ul>
+      </details>
+    </section>
+
+    <aside class="edside">
+      <section class="panel" aria-labelledby="openTitle">
+        <h2 id="openTitle">Open a layout</h2>
+        <div class="seg opentabs" role="tablist" aria-label="Where the layout comes from">
+          <button type="button" role="tab" id="tabOpt" aria-selected="true" aria-controls="paneOpt">Optimizer</button>
+          <button type="button" role="tab" id="tabTop" aria-selected="false" aria-controls="paneTop" tabindex="-1">Top 100</button>
+          <button type="button" role="tab" id="tabPaste" aria-selected="false" aria-controls="panePaste" tabindex="-1">Paste</button>
+        </div>
+        <div id="paneOpt" role="tabpanel" aria-labelledby="tabOpt" class="pane">
+          <label for="optPick" class="muted">Your search results and own tabs saved by the optimizer page in this browser:</label>
+          <select id="optPick" size="5"></select>
+          <div class="toolbar tight"><button type="button" id="optOpen" class="primary small">Open</button><span id="optMsg" class="muted"></span></div>
+        </div>
+        <div id="paneTop" role="tabpanel" aria-labelledby="tabTop" class="pane" hidden>
+          <label for="topFind" class="muted">A ship of the top-100 ladder, on its own hull:</label>
+          <input type="search" id="topFind" placeholder="Search rank, player or hull" autocomplete="off" aria-controls="topPick">
+          <select id="topPick" size="6" aria-label="Top-100 ships"></select>
+          <div class="toolbar tight"><button type="button" id="topOpen" class="primary small">Open</button><span id="topMsg" class="muted"></span></div>
+        </div>
+        <div id="panePaste" role="tabpanel" aria-labelledby="tabPaste" class="pane" hidden>
+          <label for="pasteText" class="muted">The text <i>Copy coordinates</i> gives, or a layout JSON (Download layout, or this editor's):</label>
+          <textarea id="pasteText" rows="6" spellcheck="false" placeholder="Small Reactor #1 [Reactor] (3x2) -> 4, 7&#10;Lift column x=9: y 1-6&#10;Vent (1x1) -> 15, 4"></textarea>
+          <label for="pasteHull" class="muted">Hull (empty: the optimizer's hull if the layout fits it, else a guess):</label>
+          <input type="text" id="pasteHull" list="shipNames" placeholder="Ship name" autocomplete="off">
+          <datalist id="shipNames"></datalist>
+          <div class="toolbar tight"><button type="button" id="pasteOpen" class="primary small" aria-keyshortcuts="Control+Enter">Open</button><button type="button" id="pasteFileBtn" class="small">Load file</button><input type="file" id="pasteFile" accept=".txt,.json,text/plain,application/json" hidden></div>
+          <div id="pasteMsg" class="muted" role="status"></div>
+        </div>
+      </section>
+
+      <section class="panel" aria-labelledby="scoreTitle">
+        <h2 id="scoreTitle">Engine score</h2>
+        <p id="engineMsg" class="muted" role="status">Loading the engine (about 10 s the first time)...</p>
+        <div class="toolbar tight armorrow">
+          <label for="armorCount" class="muted">Armor tiles</label>
+          <input type="number" id="armorCount" min="0" max="999" step="1" inputmode="numeric">
+          <span class="muted" id="setupNote"></span>
+        </div>
+        <div class="tablewrap free"><table id="terms" aria-label="Score by term"></table></div>
+        <div id="edStats" class="edstats"></div>
+      </section>
+
+      <section class="panel" aria-labelledby="suggTitle">
+        <h2 id="suggTitle">Suggest next edit</h2>
+        <p class="muted">The engine tries every single hand edit (moves, nudges, swaps, lifts, vents) for 5 seconds and lists the best ones. It runs in a second engine, so the score keeps updating while it looks.</p>
+        <p class="muted toolsmsg" hidden></p>
+        <div class="toolbar tight"><button type="button" id="suggBtn" disabled>Suggest next edit</button><button type="button" id="suggCancel" class="small" hidden>Cancel</button></div>
+        <div id="suggBox" class="editsbox" hidden aria-live="polite"></div>
+      </section>
+
+      <section class="panel" aria-labelledby="whatTitle">
+        <h2 id="whatTitle">What if</h2>
+        <p class="muted">Select one room: the heatmap shows the score change of every legal spot it could move to, on the layout. Green is better, red is worse. Each square marks where the room's top-left tile would go; the squares with a white edge are its one-tile moves. Click a square to move the room there.</p>
+        <div class="toolbar tight"><button type="button" id="whatBtn" aria-keyshortcuts="H" disabled>Show heatmap</button><button type="button" id="whatCancel" class="small" hidden>Cancel</button><button type="button" id="whatClear" class="small" hidden>Hide</button>
+          <label class="inline"><input type="checkbox" id="whatNear" checked> Only spots within 6 tiles</label></div>
+        <p class="muted toolsmsg" hidden></p>
+        <div id="whatBox" aria-live="polite"></div>
+      </section>
+
+      <section class="panel" aria-labelledby="roomsTitle">
+        <h2 id="roomsTitle">Rooms</h2>
+        <p class="muted"><span id="roomCountNote"></span> Add, remove or change rooms: a new room goes on the nearest free spot (near the selection) and the score updates.</p>
+        <div class="tablewrap free roomlistwrap"><table id="roomList" class="roomlist" aria-label="Room list"></table></div>
+        <div class="toolbar tight addroom">
+          <label for="roomName" class="vh">Game room</label>
+          <input type="text" id="roomName" list="gameRoomNames" placeholder="Game room, e.g. Ion Cannon" autocomplete="off">
+          <datalist id="gameRoomNames"></datalist>
+          <button type="button" id="roomAdd" class="small" disabled>Add</button>
+          <button type="button" id="roomChange" class="small" disabled title="Turn the selected room into this one">Change selected</button>
+        </div>
+        <p id="roomMsg" class="muted" role="status"></p>
+      </section>
+
+      <section class="panel" aria-labelledby="histTitle">
+        <h2 id="histTitle">History</h2>
+        <p class="muted">Every edit with its score change. Pick a step to go back to it (later steps stay as redo).</p>
+        <ol id="history" class="history"></ol>
+      </section>
+
+      <section class="panel" aria-labelledby="saveTitle">
+        <h2 id="saveTitle">Save</h2>
+        <div class="toolbar tight">
+          <button type="button" id="copyBtn" disabled>Copy coordinates</button>
+          <button type="button" id="dlJsonBtn" class="small" disabled>Download JSON</button>
+          <button type="button" id="dlPngBtn" class="small" disabled>Download picture</button>
+          <button type="button" id="shareBtn" class="small" disabled>Copy share link</button>
+        </div>
+        <div class="sendbox">
+          <button type="button" id="sendBtn" class="primary" disabled>Send to optimizer</button>
+          <label class="inline" id="switchRow" hidden><input type="checkbox" id="switchSetup" checked> Also set the optimizer's hull, room list and armor count to this layout's</label>
+          <p id="sendNote" class="muted"></p>
+        </div>
+        <p id="saveMsg" class="muted" role="status"></p>
+      </section>
+    </aside>
+  </main>
+
+  <footer class="muted">The score and the legality checks come from the optimizer's engine (python/web_driver.py), with the optimizer page's scoring settings from this browser.</footer>
+
+  <script src="js/categories.js"></script>
+  <script src="js/hulls.js"></script>
+  <script src="js/gamerooms.js"></script>
+  <script src="js/top.js"></script>
+  <script src="js/layoutio.js"></script>
+  <script src="js/editorcore.js"></script>
+  <script src="js/editor.js"></script>
+</body>
+</html>

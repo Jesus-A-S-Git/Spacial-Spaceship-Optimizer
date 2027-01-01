@@ -171,3 +171,52 @@ td.standcell { min-width: 150px; }
   #myTable td:nth-child(5) { grid-column: 1 / -1; padding: 0 4px 6px; }
   #myTable td:nth-child(2)::before, #myTable td:nth-child(3)::before, #myTable td:nth-child(4)::before { display: block; font-size: 11px; }
 }
+
+/* ---- Trends: line charts (js/analyzeguides.js lineChart) ---- */
+.chart { position: relative; margin: 8px 0 4px; }
+.chart svg { display: block; max-width: 100%; height: auto; font-family: var(--font-body); }
+.chart svg:focus-visible { outline: 2px solid var(--gold); outline-offset: 2px; }
+.chart .tip {
+  position: absolute; z-index: 2; pointer-events: none; min-width: 150px; max-width: 260px; padding: 8px 10px;
+  background: var(--panel2); box-shadow: inset 0 0 0 1px var(--border-hi), 3px 3px 0 var(--shade); font-size: var(--fs-xs);
+}
+.chart .tiph { color: var(--muted); margin-bottom: 4px; }
+.chart .tipr { display: flex; align-items: center; gap: 6px; line-height: 1.5; }
+.chart .tipr i { flex: none; width: 14px; height: 2px; }
+.chart .tipr b { color: var(--text); font-variant-numeric: tabular-nums; min-width: 38px; }
+.chart .tipr span { color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.legend.linekeys .lk { display: inline-block; width: 16px; height: 0; border-top: 2px solid var(--c); vertical-align: middle; margin-right: 6px; background: none; }
+.legend.linekeys .lk.dash { border-top-style: dashed; }
+.tableview { margin-top: 6px; font-size: var(--fs-sm); }
+.tableview summary { cursor: pointer; color: var(--muted); }
+
+/* ---- Room guide: searchable list + card ---- */
+.guide { display: grid; grid-template-columns: 270px minmax(0, 1fr); gap: var(--s4); align-items: start; }
+.guidelist { position: sticky; top: 70px; display: flex; flex-direction: column; gap: 6px; }
+.guidelist input { width: 100%; flex: none; }
+ul.pick { list-style: none; margin: 0; padding: 4px; max-height: 70vh; overflow-y: auto; background: var(--well); box-shadow: inset 0 0 0 2px var(--border); }
+.pickitem {
+  display: flex; align-items: center; gap: 6px; width: 100%; text-align: left; padding: 5px 8px 5px 22px; margin: 0;
+  font-size: var(--fs-sm); background: none; box-shadow: none; color: var(--text); min-height: 32px;
+}
+.pickitem.cat { padding-left: 6px; font-weight: 600; margin-top: 6px; }
+.pickitem span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.pickitem small { color: var(--muted); font-variant-numeric: tabular-nums; }
+.pickitem[aria-pressed="true"] { background: var(--accent-dim); box-shadow: inset 3px 0 0 var(--accent); }
+.guidecard h3 { margin-top: 0; display: flex; align-items: center; gap: 6px; font-size: var(--fs-lg); }
+.guidecard h4, #hgCard h4 { margin: var(--s4) 0 6px; }
+.guidecard .tiles { margin-top: 8px; }
+.heatbox svg { display: block; width: 100%; max-width: 420px; height: auto; shape-rendering: crispEdges; }
+.minis { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(260px, 100%), 1fr)); gap: 10px; }
+.minis figure { margin: 0; }
+.minis .layoutbox { margin: 0; padding: 6px; }
+.minis svg { width: 100%; height: auto; }
+.minis figcaption { margin-top: 4px; }
+#hgCard .layoutbox svg { width: 100%; max-width: 560px; }
+@media (max-width: 860px) {
+  .guide { grid-template-columns: minmax(0, 1fr); }
+  .guidelist { position: static; }
+  ul.pick { max-height: 260px; }
+  .pickitem { min-height: 40px; }
+}
+#rgCard { scroll-margin-top: 80px; }

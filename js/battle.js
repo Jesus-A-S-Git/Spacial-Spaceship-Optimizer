@@ -453,13 +453,27 @@ const BattleModel = (() => {
     }
     for (const x of en.radars) if (up(x, t) && x.next <= t) { x.next = t + Math.max(1, x.r.reload) / powerFactor(en); if (st.cloakUntil > t) st.cloakUntil = t; }
   }
-  function fight(a, b, R) {
+  // trace (optional, for the replay): {samples: [{t, hull: [A, B], shield: [A, B], hp: [[share of each room's HP
+  // left] for A, for B]}] every second, events: rooms
+  // destroyed [{t, side, k (room index of that ship), name, role}]}. Without it the fight runs as before.
+  function fight(a, b, R, trace) {
     const A = state(a, R), B = state(b, R);
     let t = 0;
+    const note = (t) => {
+      const hp = (S) => S.rooms.map((x) => Math.round(100 * Math.max(0, x.hp) / (C.ROOM_HP_PER_TILE * x.r.w * x.r.h)) / 100);
+      trace.samples.push({ t, hull: [Math.max(0, A.hull), Math.max(0, B.hull)], shield: [A.shield, B.shield], hp: [hp(A), hp(B)] });
+    };
+    if (trace) note(0);
     for (; t < C.MAX_TIME; t += C.DT) {
       defend(A, B, t, R); defend(B, A, t, R);
       // both sides fire against the state at the start of the step (random order: neither side always shoots first)
       if (R() < 0.5) { fire(A, B, t, R); fire(B, A, t, R); } else { fire(B, A, t, R); fire(A, B, t, R); }
+      if (trace) {
+        [[A, "a"], [B, "b"]].forEach(([S, side]) => S.rooms.forEach((x, k) => {
+          if (x.hp <= 0 && x.deadAt == null) { x.deadAt = t + C.DT; trace.events.push({ t: t + C.DT, side, k, name: x.r.name, role: x.r.role }); }
+        }));
+        if (Math.abs((t + C.DT) % 1) < 1e-9 || A.hull <= 0 || B.hull <= 0) note(t + C.DT);
+      }
       if (A.hull <= 0 || B.hull <= 0) break;
     }
     let win;
@@ -490,7 +504,109 @@ const BattleModel = (() => {
     roles.forEach((ro) => rk.forEach((k) => { tot.a.role[ro][k] /= n; tot.b.role[ro][k] /= n; }));
     return { pA: wins / n, pB: 1 - wins / n, n, avgTime: time / n, timeouts: timeouts / n, draws: draws / n, a: tot.a, b: tot.b };
   }
-  return { setup, fromTop, fromBuild, learnCategories, measureArmor, duel, reduction, dps, get constants() { return C; },
+  // ---------------------------------------------------------------- one fight, turn by turn (Replay)
+  // Runs `pool` fights (each with its own seed), then replays the typical one: won by the side that won most of
+  // them, lasting about the median time of those. Returns {win, time, timeout, samples, events, index, pool, wonA}.
+  function replay(a, b, opts) {
+    opts = opts || {};
+    const pool = opts.pool || 60, base = (opts.seed == null ? seedOf(a, b) : opts.seed) >>> 0;
+    const seedAt = (i) => (base + Math.imul(i + 1, 0x9e3779b1)) >>> 0;
+    const runs = [];
+    for (let i = 0; i < pool; i++) { const f = fight(a, b, rng(seedAt(i))); runs.push({ i, win: f.win, time: f.time }); }
+    const wonA = runs.reduce((t, r) => t + r.win, 0) / pool;
+    const want = wonA > 0.5 ? 1 : wonA < 0.5 ? 0 : 0.5;
+    let cand = runs.filter((r) => r.win === want);
+    if (!cand.length) cand = runs;
+    const times = cand.map((r) => r.time).sort((x, y) => x - y), med = times[Math.floor(times.length / 2)];
+    const pick = cand.slice().sort((x, y) => Math.abs(x.time - med) - Math.abs(y.time - med) || x.i - y.i)[0];
+    const trace = { samples: [], events: [] };
+    const f = fight(a, b, rng(seedAt(pick.i)), trace);
+    return { win: f.win, time: f.time, timeout: f.timeout, samples: trace.samples, events: trace.events, index: pick.i, pool, wonA,
+      hullMax: C.HULL_HP, shieldMax: [a.shieldPool, b.shieldPool] };
+  }
+
+  // ---------------------------------------------------------------- armor: what more (or less) armor does
+  // A copy of ship s with k armor tiles more (k < 0: fewer). Added tiles touch the ship's systems evenly, as many room
+  // edges per tile as in the top 100 (edgesPerArmor); removed tiles take their share of every room's coverage away.
+  function withArmor(s, k, edgesPerArmor) {
+    const rooms = s.rooms.map((r) => Object.assign({}, r));
+    const T = s.armorTiles;
+    const shielded = rooms.filter((r) => r.role !== "other" && r.role !== "crew");
+    const edge = shielded.reduce((t, r) => t + 2 * (r.w + r.h), 0);
+    const a = design("Armor", "Wall"), pctArmor = s.armorPct || (a ? a.capacity : 0);
+    if (k >= 0) {
+      const add = edge ? (k * (edgesPerArmor || 2)) / edge : 0;
+      shielded.forEach((r) => { r.cover = Math.min(1, r.cover + add); r.armorPct = r.armorPct || pctArmor; });
+    } else {
+      const f = T > 0 ? Math.max(0, (T + k) / T) : 0;
+      rooms.forEach((r) => { r.cover *= f; });
+    }
+    return finish(Object.assign({}, s, { id: s.id + "@armor" + k, rooms, armorTiles: Math.max(0, T + k), armorPct: pctArmor }));
+  }
+  // How many armor tiles flip this fight? The side that loses (by A's win share) gets armor added until it is
+  // favoured; the favourite loses armor until it is not. A generator: each step yields {side, k, p} (p = that side's
+  // win share), so a page can run it a step at a time; the result is {start, under: {side, k | null, curve},
+  // fav: {side, k | null, curve}} (k = tiles added / removed at the flip, null = no flip within the range tried).
+  function* armorFlip(a, b, opts) {
+    opts = opts || {};
+    const n = opts.sims || 500, seed = opts.seed == null ? 12345 : opts.seed, epa = opts.edgesPerArmor || 2;
+    const maxAdd = opts.maxAdd || 120;
+    const p0 = duel(a, b, n, seed).pA;
+    const win = (side, ka, kb) => {
+      const A = ka ? withArmor(a, ka, epa) : a, B = kb ? withArmor(b, kb, epa) : b;
+      const pA = duel(A, B, n, seed).pA;
+      return side === "a" ? pA : 1 - pA;
+    };
+    const under = p0 < 0.5 ? "a" : "b", fav = under === "a" ? "b" : "a";
+    const start = { a: p0, b: 1 - p0 };
+    // the underdog adds armor: coarse steps, then halve the gap to the flip
+    const search = function* (side, steps, flipped) {
+      const curve = [[0, start[side]]];
+      let lo = 0, hi = null;
+      for (const k of steps) {
+        const p = win(side, side === "a" ? k : 0, side === "b" ? k : 0);
+        curve.push([k, p]);
+        yield { side, k, p };
+        if (flipped(p)) { hi = k; break; }
+        lo = k;
+      }
+      if (hi === null) return { side, k: null, curve };
+      while (Math.abs(hi - lo) > 2) {
+        const mid = Math.round((lo + hi) / 2);
+        const p = win(side, side === "a" ? mid : 0, side === "b" ? mid : 0);
+        curve.push([mid, p]);
+        yield { side, k: mid, p };
+        if (flipped(p)) hi = mid; else lo = mid;
+      }
+      curve.sort((x, y) => x[0] - y[0]);
+      return { side, k: hi, curve };
+    };
+    const addSteps = [5, 10, 20, 30, 45, 60, 80, 100, 120].filter((k) => k <= maxAdd);
+    const u = start[under] >= 0.5 ? { side: under, k: 0, curve: [[0, start[under]]] } : yield* search(under, addSteps, (p) => p >= 0.5);
+    const F = fav === "a" ? a : b;
+    const T = F.armorTiles;
+    const cut = [0.1, 0.25, 0.4, 0.55, 0.7, 0.85, 1].map((f) => -Math.max(1, Math.round(T * f))).filter((k, i, all) => T > 0 && all.indexOf(k) === i);
+    const f = T > 0 ? yield* search(fav, cut, (p) => p < 0.5) : { side: fav, k: null, curve: [[0, start[fav]]] };
+    return { start, under: u, fav: f, sims: n };
+  }
+
+  // ---------------------------------------------------------------- one ship against many (a win-rate table)
+  // A generator: yields {k, of, row} for each opponent; row = {id, pA, avgTime, timeouts}
+  function* vsMany(a, list, n, seed) {
+    for (let k = 0; k < list.length; k++) {
+      const r = duel(a, list[k], n || 200, seed);
+      yield { k, of: list.length, row: { id: list[k].id, pA: r.pA, avgTime: r.avgTime, timeouts: r.timeouts } };
+    }
+  }
+  function summarize(rows) {
+    if (!rows.length) return null;
+    const avg = rows.reduce((t, r) => t + r.pA, 0) / rows.length;
+    const wins = rows.filter((r) => r.pA > 0.5).length, even = rows.filter((r) => Math.abs(r.pA - 0.5) <= 0.05).length;
+    const sorted = rows.slice().sort((x, y) => x.pA - y.pA);
+    return { n: rows.length, avg, wins, even, worst: sorted.slice(0, 3), best: sorted.slice(-3).reverse() };
+  }
+
+  return { setup, fromTop, fromBuild, learnCategories, measureArmor, duel, reduction, dps, replay, withArmor, armorFlip, vsMany, summarize, get constants() { return C; },
     get catalogue() { return catalogue; } };
 })();
 if (typeof module !== "undefined" && module.exports) module.exports = Object.assign(BattleModel, { BATTLE_CONSTANTS });
@@ -539,7 +655,7 @@ if (typeof document !== "undefined") (() => {
     p.rooms.forEach(([x, y, rw, rh, cat, short, name]) => {
       const c = catOf(cat);
       const label = (short || "").slice(0, rw >= 3 ? 4 : 3);
-      out.push(`<g><title>${esc(name)} [${esc(c.label)}] ${rw}x${rh} at ${x}, ${y}</title>` +
+      out.push(`<g data-xy="${x},${y}"><title>${esc(name)} [${esc(c.label)}] ${rw}x${rh} at ${x}, ${y}</title>` +
         `<rect x="${(x - x0) * T + 1}" y="${(y - y0) * T + 1}" width="${rw * T - 2}" height="${rh * T - 2}" fill="${c.color}" stroke="#060912"/>` + bevel((x - x0) * T + 1, (y - y0) * T + 1, rw * T - 2, rh * T - 2) +
         (rw > 1 ? `<text x="${(x - x0 + rw / 2) * T}" y="${(y - y0 + rh / 2) * T + 4}" text-anchor="middle" fill="${inkFor(c.color)}" font-size="10" font-weight="600">${esc(label)}</text>` : "") + "</g>");
     });
@@ -725,7 +841,222 @@ if (typeof document !== "undefined") (() => {
     box.append(draw);
     if (!l) box.append(el("p", { class: "muted", text: "Room positions are not saved by the optimizer page, so armor is assumed to be spread evenly over your combat rooms." + (s.unknown ? ` ${s.unknown} room(s) not found in the game data use the typical top-100 room of their type.` : "") }));
   }
-  let timer = null;
+  // ---------------------------------------------------------------- Replay one fight
+  const SVGNS = "http://www.w3.org/2000/svg";
+  let rp = null, rpTimer = null, rpPool = 0;
+  // the room drawings of a card, by model room index (top-100 ships: matched by position)
+  function roomMarks(side, s) {
+    const box = $("ship" + side.toUpperCase()), svg = box.querySelector(".layoutbox svg");
+    if (!svg || s.rank == null) return null;
+    const byXY = new Map([...svg.querySelectorAll("g[data-xy]")].map((g) => [g.dataset.xy, g]));
+    return s.rooms.map((r) => {
+      const g = byXY.get(r.x + "," + r.y);
+      if (!g) return null;
+      const base = g.querySelector("rect");
+      if (!g.querySelector(".dmg")) {
+        const o = document.createElementNS(SVGNS, "rect");
+        ["x", "y", "width", "height"].forEach((k) => o.setAttribute(k, base.getAttribute(k)));
+        o.setAttribute("class", "dmg"); o.setAttribute("fill", "#ff5a5a"); o.setAttribute("fill-opacity", "0");
+        const x0 = +base.getAttribute("x"), y0 = +base.getAttribute("y"), w = +base.getAttribute("width"), h = +base.getAttribute("height");
+        const cross = document.createElementNS(SVGNS, "path");
+        cross.setAttribute("d", `M${x0 + 2} ${y0 + 2}L${x0 + w - 2} ${y0 + h - 2}M${x0 + w - 2} ${y0 + 2}L${x0 + 2} ${y0 + h - 2}`);
+        cross.setAttribute("class", "dead"); cross.setAttribute("stroke", "#fff"); cross.setAttribute("stroke-width", "2"); cross.setAttribute("display", "none");
+        g.append(o, cross);
+      }
+      return g;
+    });
+  }
+  function showReplayAt(k) {
+    if (!rp) return;
+    const smp = rp.r.samples[Math.max(0, Math.min(rp.r.samples.length - 1, k))];
+    $("replayT").value = String(k);
+    const end = k >= rp.r.samples.length - 1;
+    $("replayClock").textContent = `${fmt(smp.t)} s of ${fmt(rp.r.time)} s` + (end ? (rp.r.win === 1 ? ": A wins" : rp.r.win === 0 ? ": B wins" : ": a draw") : "") +
+      ` | hull A ${fmt(smp.hull[0], 1)}, B ${fmt(smp.hull[1], 1)}`;
+    [["a", 0], ["b", 1]].forEach(([side, j]) => {
+      const gs = rp.marks[side];
+      if (!gs) return;
+      gs.forEach((g, q) => {
+        if (!g) return;
+        const hp = smp.hp[j][q];
+        g.querySelector(".dmg").setAttribute("fill-opacity", String(hp >= 1 ? 0 : 0.25 + 0.6 * (1 - hp)));
+        g.querySelector(".dead").setAttribute("display", hp <= 0 ? "inline" : "none");
+      });
+    });
+    const cur = $("replayChart").querySelector(".cursor");
+    if (cur) { const x = rp.xOf(smp.t); cur.setAttribute("x1", x); cur.setAttribute("x2", x); }
+    $("replayEvents").querySelectorAll("li").forEach((li) => li.classList.toggle("past", +li.dataset.t <= smp.t + 1e-9));
+  }
+  function replayChart(r, A, B) {
+    const W = 640, H = 170, L = 34, Rt = 40, T = 10, Bm = 26, pw = W - L - Rt, ph = H - T - Bm;
+    const tMax = Math.max(1, r.time), xOf = (t) => L + (t / tMax) * pw, yHull = (v) => T + ph - (v / r.hullMax) * ph;
+    const yShield = (v, j) => T + ph - (r.shieldMax[j] ? Math.min(1, v / r.shieldMax[j]) : 0) * ph;
+    const line = (f) => r.samples.map((s, i) => `${i ? "L" : "M"}${xOf(s.t).toFixed(1)} ${f(s).toFixed(1)}`).join("");
+    const p = [`<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="Hull and shield of both ships over the fight" preserveAspectRatio="xMidYMid meet">`];
+    for (let k = 0; k <= 4; k++) { const y = T + (ph * k) / 4; p.push(`<line x1="${L}" x2="${L + pw}" y1="${y}" y2="${y}" class="grid"/>`); }
+    p.push(`<text x="${L - 4}" y="${T + 4}" text-anchor="end" class="ax">${fmt(r.hullMax)}</text><text x="${L - 4}" y="${T + ph}" text-anchor="end" class="ax">0</text>`,
+      `<text x="${L + pw + 4}" y="${T + 4}" class="ax">100%</text><text x="${L + pw + 4}" y="${T + ph}" class="ax">0%</text>`,
+      `<text x="${L}" y="${H - 6}" class="ax">0 s</text><text x="${L + pw}" y="${H - 6}" text-anchor="end" class="ax">${fmt(r.time)} s</text>`,
+      `<text x="${L + pw / 2}" y="${H - 6}" text-anchor="middle" class="ax">hull HP (left), shield (right)</text>`);
+    if (A.shieldPool) p.push(`<path d="${line((s) => yShield(s.shield[0], 0))}" class="ln sa dash"/>`);
+    if (B.shieldPool) p.push(`<path d="${line((s) => yShield(s.shield[1], 1))}" class="ln sb dash"/>`);
+    p.push(`<path d="${line((s) => yHull(s.hull[0]))}" class="ln sa"/><path d="${line((s) => yHull(s.hull[1]))}" class="ln sb"/>`);
+    r.events.forEach((e) => p.push(`<line x1="${xOf(e.t)}" x2="${xOf(e.t)}" y1="${T + ph}" y2="${T + ph + 7}" class="tick ${e.side === "a" ? "sa" : "sb"}"><title>${fmt(e.t)} s: ${e.side.toUpperCase()}'s ${esc(e.name)} destroyed</title></line>`));
+    p.push(`<line class="cursor" x1="${L}" x2="${L}" y1="${T}" y2="${T + ph}"/></svg>`);
+    return { svg: p.join(""), xOf };
+  }
+  function runReplay(A, B, next) {
+    stopPlay();
+    if (!next) rpPool = 0;
+    const r = BattleModel.replay(A, B, next ? { seed: (BattleModel.constants.SIMS + 977 * (++rpPool)) >>> 0 } : {});
+    const ch = replayChart(r, A, B);
+    $("replayChart").innerHTML = ch.svg;
+    rp = { r, xOf: ch.xOf, marks: { a: roomMarks("a", A), b: roomMarks("b", B) } };
+    const slider = $("replayT");
+    slider.max = String(r.samples.length - 1);
+    const who = (side) => (side === "a" ? "A" : "B");
+    const lost = { a: r.events.filter((e) => e.side === "a").length, b: r.events.filter((e) => e.side === "b").length };
+    $("replaySum").textContent = (r.win === 1 ? "A wins" : r.win === 0 ? "B wins" : "A draw") + ` after ${fmt(r.time)} s` +
+      (r.timeout ? ` (time ran out: the ship with more hull left wins)` : "") + `. Rooms destroyed: A ${lost.a}, B ${lost.b}. ` +
+      `In ${r.pool} fights A won ${pct(r.wonA)}; this is the typical one (fight ${r.index + 1}).`;
+    const evs = r.events.slice(0, 60).map((e) => el("li", { "data-t": String(e.t), class: e.side === "a" ? "ea" : "eb" },
+      el("span", { class: "et", text: fmt(e.t) + " s" }), el("span", { class: "tag " + (e.side === "a" ? "ta" : "tb"), text: who(e.side) }),
+      document.createTextNode(` ${e.name} destroyed`)));
+    if (r.events.length > 60) evs.push(el("li", { class: "muted", text: `... and ${r.events.length - 60} more.` }));
+    if (!r.events.length) evs.push(el("li", { class: "muted", text: "No room was destroyed: every hit spread over the rooms (rooms have 1 HP per tile here)." }));
+    $("replayEvents").replaceChildren(...evs);
+    $("replayEvents").querySelectorAll("li[data-t]").forEach((li) => { li.tabIndex = 0; li.onclick = () => { const k = r.samples.findIndex((s) => s.t >= +li.dataset.t - 1e-9); showReplayAt(k < 0 ? r.samples.length - 1 : k); }; li.onkeydown = (e) => { if (e.key === "Enter") li.onclick(); }; });
+    showReplayAt(r.samples.length - 1);
+  }
+  function stopPlay() { clearInterval(rpTimer); rpTimer = null; $("replayPlay").textContent = "Play"; $("replayPlay").setAttribute("aria-pressed", "false"); }
+  function togglePlay() {
+    if (!rp) return;
+    if (rpTimer) { stopPlay(); return; }
+    let k = +$("replayT").value;
+    if (k >= rp.r.samples.length - 1) k = 0;
+    $("replayPlay").textContent = "Pause"; $("replayPlay").setAttribute("aria-pressed", "true");
+    const step = Math.max(1, Math.round(rp.r.samples.length / 120));      // a long fight plays in about 10 s
+    showReplayAt(k);
+    rpTimer = setInterval(() => { k = Math.min(rp.r.samples.length - 1, k + step); showReplayAt(k); if (k >= rp.r.samples.length - 1) stopPlay(); }, 80);
+  }
+
+  // ---------------------------------------------------------------- Armor until it flips (a step at a time)
+  let flipJob = null;
+  function resetFlip() { if (flipJob) flipJob.stop = true; flipJob = null; $("flipOut").replaceChildren(); $("flipMsg").textContent = ""; $("flipBtn").hidden = false; $("flipCancel").hidden = true; }
+  // each ship's win share against the armor tiles it gets (+, the underdog) or loses (-, the favourite)
+  function flipChart(res) {
+    const series = [res.under, res.fav].map((u) => ({ side: u.side, pts: u.curve.slice().sort((x, y) => x[0] - y[0]) }));
+    const ks = series.flatMap((x) => x.pts.map((p) => p[0])), kMin = Math.min(-5, ...ks), kMax = Math.max(5, ...ks);
+    const W = 640, H = 160, L = 40, R = 14, T = 10, Bm = 32, pw = W - L - R, ph = H - T - Bm;
+    const xOf = (k) => L + ((k - kMin) / (kMax - kMin)) * pw, yOf = (p) => T + ph - p * ph;
+    const out = [`<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="Each ship's win share as it gets or loses armor tiles">`,
+      `<line x1="${L}" x2="${L + pw}" y1="${yOf(0.5)}" y2="${yOf(0.5)}" class="half"/><line x1="${xOf(0)}" x2="${xOf(0)}" y1="${T}" y2="${T + ph}" class="grid"/>`,
+      `<text x="${L - 4}" y="${yOf(1) + 8}" text-anchor="end" class="ax">100%</text><text x="${L - 4}" y="${yOf(0.5) + 4}" text-anchor="end" class="ax">50%</text><text x="${L - 4}" y="${yOf(0)}" text-anchor="end" class="ax">0%</text>`,
+      `<text x="${L}" y="${H - 10}" class="ax">${kMin} tiles</text><text x="${xOf(0)}" y="${H - 10}" text-anchor="middle" class="ax">0</text><text x="${L + pw}" y="${H - 10}" text-anchor="end" class="ax">+${kMax} tiles</text>`];
+    series.forEach(({ side, pts }) => {
+      const c = side === "a" ? "sa" : "sb";
+      out.push(`<path class="ln ${c}" d="${pts.map(([k, p], i) => `${i ? "L" : "M"}${xOf(k).toFixed(1)} ${yOf(p).toFixed(1)}`).join("")}"/>`);
+      pts.forEach(([k, p]) => out.push(`<circle cx="${xOf(k).toFixed(1)}" cy="${yOf(p).toFixed(1)}" r="3" class="pt ${c}"><title>${side.toUpperCase()} ${k >= 0 ? "+" : ""}${k} armor tiles: ${side.toUpperCase()} wins ${pct(p)}</title></circle>`));
+    });
+    out.push("</svg>");
+    return out.join("");
+  }
+  function startFlip() {
+    const A = shipOf(sides.a), B = shipOf(sides.b);
+    if (!A || !B) return;
+    resetFlip();
+    const job = { stop: false, gen: BattleModel.armorFlip(A, B, { edgesPerArmor }), n: 0 };
+    flipJob = job;
+    $("flipBtn").hidden = true; $("flipCancel").hidden = false;
+    const tick = () => {
+      if (job.stop) return;
+      const t0 = performance.now();
+      let x;
+      do { x = job.gen.next(); job.n++; } while (!x.done && performance.now() - t0 < 60);
+      if (!x.done) {
+        const v = x.value;
+        $("flipMsg").textContent = `Trying ${v.side.toUpperCase()} ${v.k > 0 ? "+" : ""}${v.k} armor tiles: ${v.side.toUpperCase()} wins ${pct(v.p)}... (step ${job.n})`;
+        setTimeout(tick, 0); return;
+      }
+      showFlip(x.value, A, B);
+      $("flipBtn").hidden = false; $("flipCancel").hidden = true; flipJob = null;
+    };
+    setTimeout(tick, 0);
+  }
+  function showFlip(res, A, B) {
+    const S = { a: A, b: B }, nm = (s) => s.toUpperCase();
+    const u = res.under, f = res.fav, items = [];
+    if (Math.abs(res.start.a - 0.5) < 0.03) items.push(`The fight is about even (A wins ${pct(res.start.a)}): a few percent either way is within the noise of ${res.sims} fights, so the flip points below are rough.`);
+    if (u.k === 0) items.push(`About even already (A wins ${pct(res.start.a)}): no armor needed to turn it.`);
+    else if (u.k != null) items.push(`${nm(u.side)} (wins ${pct(res.start[u.side])} now) needs about ${u.k} more armor tiles to be favoured: ${S[u.side].armorTiles} -> ${S[u.side].armorTiles + u.k}.`);
+    else items.push(`${nm(u.side)} (wins ${pct(res.start[u.side])} now) is not favoured even with ${u.curve[u.curve.length - 1][0]} more armor tiles: armor alone does not turn this fight here.`);
+    if (f.k != null) items.push(`${nm(f.side)} stays favoured until it loses about ${-f.k} of its ${S[f.side].armorTiles} armor tiles.`);
+    else if (S[f.side].armorTiles) items.push(`${nm(f.side)} stays favoured even with no armor at all (all ${S[f.side].armorTiles} tiles gone).`);
+    items.push(`In this model armor cuts the damage shots do to rooms (${pct(A.armorReduction)} on average for A, ${pct(B.armorReduction)} for B) but not their hull damage, so it moves fights much less than shields or power.`);
+    $("flipMsg").textContent = `${res.sims} fights per step.`;
+    const chart = el("div", { class: "flipchart" });
+    chart.innerHTML = flipChart(res);
+    $("flipOut").replaceChildren(el("ul", { class: "fliplist" }, ...items.map((t) => el("li", { text: t }))), chart);
+  }
+
+  // ---------------------------------------------------------------- Ship A against the whole top 100
+  let allJob = null, allRows = null, allFor = null, allSort = { k: "rank", dir: 1 };
+  function resetAll() { if (allJob) allJob.stop = true; allJob = null; allRows = null; allFor = null; $("allOut").replaceChildren(); $("allSum").replaceChildren(); $("allMsg").textContent = ""; $("allBtn").hidden = false; $("allCancel").hidden = true; }
+  function startAll() {
+    const A = shipOf(sides.a);
+    if (!A) return;
+    resetAll();
+    const list = layouts.map((l) => ships.get("r" + l.rank)).filter((s) => s && s.id !== A.id);   // not A against itself
+    const job = { stop: false, gen: BattleModel.vsMany(A, list, 200), rows: [], t0: performance.now() };
+    allJob = job; allFor = sides.a; allRows = job.rows;
+    $("allBtn").hidden = true; $("allCancel").hidden = false;
+    const tick = () => {
+      if (job.stop) return;
+      const t0 = performance.now();
+      let x;
+      do { x = job.gen.next(); if (!x.done) job.rows.push(x.value.row); } while (!x.done && performance.now() - t0 < 50);
+      $("allMsg").textContent = x.done ? `${job.rows.length} ships, ${fmt((performance.now() - job.t0) / 1000, 1)} s.` : `Fighting ${job.rows.length} of ${list.length}...`;
+      renderAll();
+      if (!x.done) { setTimeout(tick, 0); return; }
+      $("allBtn").hidden = false; $("allCancel").hidden = true; allJob = null;
+    };
+    setTimeout(tick, 0);
+  }
+  function renderAll() {
+    if (!allRows) return;
+    const A = shipOf(allFor);
+    const sm = BattleModel.summarize(allRows);
+    if (sm) {
+      const nameOf = (r) => { const s = ships.get(r.id); return `${s.label} (${pct(r.pA)})`; };
+      $("allSum").replaceChildren(el("div", { class: "allstats" },
+        el("div", { class: "stat" }, el("b", { text: pct(sm.avg) }), document.createTextNode("average win share")),
+        el("div", { class: "stat" }, el("b", { text: `${sm.wins} / ${sm.n}` }), document.createTextNode("favoured (over 50%)")),
+        el("div", { class: "stat" }, el("b", { text: String(sm.even) }), document.createTextNode("about even (45-55%)"))),
+        el("p", { class: "muted", text: `${A.label === "My build (optimizer page)" ? "My build" : "A (" + A.label + ")"}: hardest ${sm.worst.map(nameOf).join(", ")}; easiest ${sm.best.map(nameOf).join(", ")}.` }));
+    }
+    const rows = allRows.map((r) => { const s = ships.get(r.id); return { r, s, rank: s.rank, name: s.label.replace(/^#\d+\s*/, ""), ship: s.ship, pA: r.pA, t: r.avgTime }; });
+    const k = allSort.k, dir = allSort.dir;
+    rows.sort((x, y) => (typeof x[k] === "string" ? x[k].localeCompare(y[k]) : x[k] - y[k]) * dir || x.rank - y.rank);
+    const cols = [["rank", "Rank", true], ["name", "Player", false], ["ship", "Hull", false], ["pA", "A wins", true], ["t", "Avg fight", true]];
+    const head = el("tr", {}, ...cols.map(([key, label, num]) => {
+      const b = el("button", { type: "button", class: "sortbtn", text: label + (k === key ? (dir > 0 ? " \u25B2" : " \u25BC") : "") });
+      b.onclick = () => { allSort = { k: key, dir: k === key ? -dir : key === "pA" ? -1 : 1 }; renderAll(); };
+      return el("th", { scope: "col", class: num ? "num" : "", "aria-sort": k === key ? (dir > 0 ? "ascending" : "descending") : "none" }, b);
+    }));
+    const tb = el("tbody");
+    rows.forEach((x) => {
+      const tr = el("tr", { class: "pick", tabindex: "0", title: `Make #${x.rank} ship B` },
+        el("td", { class: "num", text: "#" + x.rank }), el("td", { text: x.name }), el("td", { text: x.ship }),
+        el("td", { class: "num wr" }, el("b", { text: pct(x.pA) }), el("span", { class: "wbar", style: `--w:${Math.round(x.pA * 100)}%`, "aria-hidden": "true" })),
+        el("td", { class: "num", text: fmt(x.t) + " s" }));
+      const go = () => { sides.b = x.r.id; $("findB").value = ""; fillSelect("b"); run(); $("result").scrollIntoView({ block: "start", behavior: "smooth" }); };
+      tr.onclick = go; tr.onkeydown = (e) => { if (e.key === "Enter") go(); };
+      tb.append(tr);
+    });
+    $("allOut").replaceChildren(el("table", { class: "cmp alltable" }, el("caption", { class: "vh", text: "Ship A against every top-100 ship" }), el("thead", {}, head), tb));
+  }
+
+  let timer = null, lastPair = "";
   function run() {
     const A = shipOf(sides.a), B = shipOf(sides.b);
     if (!A || !B) return;
@@ -747,6 +1078,11 @@ if (typeof document !== "undefined") (() => {
       $("matchups").replaceChildren(matchupTable(A, B, r));
       $("breakdown").replaceChildren(breakdown(A, B, r));
       $("result").setAttribute("aria-busy", "false");
+      // the replay follows the pair; the flip point and the top-100 table are run on demand (they take seconds)
+      runReplay(A, B);
+      const pair = sides.a + "|" + sides.b;
+      if (pair !== lastPair) { resetFlip(); lastPair = pair; }
+      if (allFor && allFor !== sides.a) resetAll();
       try { history.replaceState(null, "", `?a=${encodeURIComponent(sides.a)}&b=${encodeURIComponent(sides.b)}`); } catch (e) { /* file:// */ }
     }, 20);
   }
@@ -776,6 +1112,13 @@ if (typeof document !== "undefined") (() => {
     wire("a"); wire("b");
     $("swap").onclick = () => { [sides.a, sides.b] = [sides.b, sides.a]; $("findA").value = $("findB").value = ""; fillSelect("a"); fillSelect("b"); run(); };
     $("mirror").onclick = () => { sides.b = sides.a; $("findB").value = ""; fillSelect("b"); run(); };
+    $("replayPlay").onclick = togglePlay;
+    $("replayT").oninput = () => { stopPlay(); showReplayAt(+$("replayT").value); };
+    $("replayOther").onclick = () => { const A = shipOf(sides.a), B = shipOf(sides.b); if (A && B) runReplay(A, B, true); };
+    $("flipBtn").onclick = startFlip;
+    $("flipCancel").onclick = () => { resetFlip(); $("flipMsg").textContent = "Stopped."; };
+    $("allBtn").onclick = startAll;
+    $("allCancel").onclick = () => { if (allJob) allJob.stop = true; allJob = null; $("allBtn").hidden = false; $("allCancel").hidden = true; $("allMsg").textContent = `Stopped after ${allRows ? allRows.length : 0} ships.`; };
     $("loadMsg").hidden = true;
     $("app").hidden = false;
     $("mineNote").textContent = mine ? "\"My build\" uses the room list and armor count saved by the optimizer page in this browser."

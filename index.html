@@ -12,10 +12,11 @@
   <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono&family=IBM+Plex+Sans:wght@400;500;600&family=Pixelify+Sans:wght@500;600&family=Silkscreen&display=swap">
   <link rel="stylesheet" href="css/theme.css">
   <link rel="stylesheet" href="css/style.css">
+  <link rel="stylesheet" href="css/extras.css">
 </head>
 <body>
   <header>
-    <nav class="topnav" aria-label="Site"><a href="index.html" class="active" aria-current="page">Optimizer</a><a href="analyze.html">Top 100 analysis</a><a href="battle.html">Ship vs ship</a></nav>
+    <nav class="topnav" aria-label="Site"><a href="index.html" class="active" aria-current="page">Optimizer</a><a href="analyze.html">Top 100 analysis</a><a href="battle.html">Ship vs ship</a><a href="editor.html">Layout editor</a></nav>
     <h1>Ship Layout Optimizer</h1>
     <p>Finds where to put rooms, armor, lifts and vents on your ship. Runs entirely in your browser.</p>
     <ol class="steps" id="steps">
@@ -70,6 +71,11 @@
         <div id="importOut"></div>
       </div>
 
+      <div id="shareNote" class="note" role="status" hidden></div>
+      <details id="historyBox" class="sub" hidden>
+        <summary>Search history <span id="historyCount" class="muted"></span></summary>
+        <div id="historyOut"></div>
+      </details>
       <div id="staleNote" class="note warn" hidden></div>
       <div id="restoredNote" class="muted" hidden></div>
       <div id="altTabs" class="tabs" role="group" aria-label="Found layouts" hidden></div>
@@ -79,14 +85,38 @@
         <div class="tablewrap"><table id="compareTable" class="compare"></table></div>
         <p class="muted">Best value in each row is marked. Click a column heading to show that layout.</p>
       </details>
+      <details id="diffBox" class="sub" hidden>
+        <summary>Compare two layouts (what moved, score terms)</summary>
+        <div class="toolbar tight diffpick">
+          <label>From <select id="diffA" aria-label="First layout"></select></label>
+          <label>To <select id="diffB" aria-label="Second layout"></select></label>
+          <button type="button" id="diffSwap" class="small" title="Swap the two layouts">Swap</button>
+          <span id="diffMsg" class="muted" role="status"></span>
+        </div>
+        <div id="diffOut"></div>
+      </details>
       <div id="layoutWrap" hidden>
-        <div class="toolbar tight zoombar"><button type="button" id="zoomBtn" class="small" aria-pressed="false" title="Show the picture at full size (scroll sideways to see all of it)">Zoom in</button></div>
+        <div id="printHead" class="printonly"></div>
+        <div class="toolbar tight zoombar">
+          <div class="ovbar" id="ovBar" role="group" aria-label="Overlay on the picture">
+            <span class="muted">Show:</span>
+            <button type="button" class="small" data-ov="" aria-pressed="true" title="The layout as it is">Rooms</button>
+            <button type="button" class="small" data-ov="walk" aria-pressed="false" title="Each room coloured by its average walking time to the other combat rooms">Walking time</button>
+            <button type="button" class="small" data-ov="armor" aria-pressed="false" title="Armor tiles touching each room against its sweet spot">Armor coverage</button>
+            <button type="button" class="small" data-ov="cut" aria-pressed="false" title="Combat rooms cut off from others, and rooms with long detours">Cut-off &amp; detours</button>
+          </div>
+          <button type="button" id="zoomBtn" class="small" aria-pressed="false" title="Show the picture at full size (scroll sideways to see all of it)">Zoom in</button>
+        </div>
         <div id="layoutSvg"></div>
+        <div id="ovLegend" class="legend ovlegend" role="status" hidden></div>
         <div id="legend" class="legend"></div>
         <div class="toolbar dlbar">
           <button id="copyCoords" class="primary">Copy coordinates</button>
           <button id="dlTxt">Download coordinates (TXT)</button>
+          <button type="button" id="shareBtn" title="A link that opens this layout (hull, room list, rooms, lifts and vents) on this page">Copy share link</button>
           <button id="dlSvg">Download picture (SVG)</button>
+          <button type="button" id="dlPng" title="The picture as shown (with the overlay, if one is on), at twice the size">Download picture (PNG)</button>
+          <button type="button" id="printBtn" title="A print-friendly page: picture, numbers and room coordinates">Print view</button>
           <button id="dlJson">Download layout (JSON)</button>
           <button type="button" id="importBtn" title="Paste a layout (e.g. your ship as it is in the game) to score it and improve it">Import a layout</button>
           <span id="copyMsg" class="muted" role="status"></span>
@@ -118,6 +148,7 @@
           <button type="button" role="tab" data-tab="rooms">2 Rooms</button>
           <button type="button" role="tab" data-tab="search">3 Search</button>
           <button type="button" role="tab" data-tab="advanced">Advanced</button>
+          <button type="button" role="tab" data-tab="projects">Projects</button>
         </div>
       </div>
 
@@ -259,6 +290,7 @@
           <div id="search" class="grid2"></div>
         </details>
       </section>
+      <section class="tabpane" data-tab="projects" id="secProjects" hidden></section>
     </aside>
   </main>
 
@@ -270,6 +302,14 @@
   <script src="js/top.js"></script>
   <script src="js/recommend.js"></script>
   <script src="js/layoutio.js"></script>
+  <script src="js/share.js"></script>
+  <script src="js/overlays.js"></script>
   <script src="js/app.js"></script>
+  <script src="js/results.js"></script>
+  <script src="js/projects.js"></script>
+  <script src="js/projectsui.js"></script>
+  <script src="js/presets.js"></script>
+  <script src="js/taptip.js"></script>
+  <script src="js/tour.js"></script>
 </body>
 </html>

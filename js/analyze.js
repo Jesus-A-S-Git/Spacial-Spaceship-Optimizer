@@ -510,16 +510,23 @@ function drawShip(l, marks, opt) {
   if (rows) rows.forEach((r, y) => [...r].forEach((c, x) => {
     if (c !== ".") out.push(`<rect x="${(x - x0) * T}" y="${(y - y0) * T}" width="${T}" height="${T}" fill="#2a3560" stroke="#10172b"/>`);
   }));
+  // opt.hi(room) -> true: the rooms to pick out (the Room guide's examples); the others are dimmed
+  const hi = opt && opt.hi;
   p.rooms.forEach(([x, y, rw, rh, cat, short, name, type]) => {
     const c = catOf(cat);
     const label = (short || "").slice(0, rw >= 3 ? 4 : 3);
-    out.push(`<g><title>${esc(name)} [${esc(c.label)}] ${rw}x${rh} at ${x}, ${y}</title>` +
+    const dim = hi && !hi([x, y, rw, rh, cat, short, name, type]);
+    out.push(`<g${dim ? ' opacity=".28"' : ""}><title>${esc(name)} [${esc(c.label)}] ${rw}x${rh} at ${x}, ${y}</title>` +
       `<rect x="${(x - x0) * T + 1}" y="${(y - y0) * T + 1}" width="${rw * T - 2}" height="${rh * T - 2}" fill="${c.color}" stroke="#060912"/>` + bevel((x - x0) * T + 1, (y - y0) * T + 1, rw * T - 2, rh * T - 2) +
       (rw > 1 ? `<text x="${(x - x0 + rw / 2) * T}" y="${(y - y0 + rh / 2) * T + 4}" text-anchor="middle" fill="${inkFor(c.color)}" font-size="10" font-weight="600">${esc(label)}</text>` : "") + "</g>");
   });
   p.armor.forEach(([x, y]) => out.push(`<rect x="${(x - x0) * T + 2}" y="${(y - y0) * T + 2}" width="${T - 4}" height="${T - 4}" fill="#e6b93c" stroke="#8a6a14"/>`));
   p.vents.forEach(([x, y]) => out.push(`<rect x="${(x - x0) * T + 3}" y="${(y - y0) * T + 3}" width="${T - 6}" height="${T - 6}" fill="#f5f5f5"><title>Service vent ${x}, ${y}</title></rect>`));
   p.lifts.forEach(([x, a, b]) => out.push(`<rect x="${(x - x0) * T + 3}" y="${(a - y0) * T}" width="${T - 6}" height="${(b - a + 1) * T}" fill="#38c6d9"><title>Lift x=${x}, y ${a}-${b}</title></rect>`));
+  if (hi) p.rooms.forEach((r) => {
+    const [x, y, rw, rh] = r;
+    if (hi(r)) out.push(`<rect x="${(x - x0) * T}" y="${(y - y0) * T}" width="${rw * T}" height="${rh * T}" fill="none" stroke="#fff" stroke-width="2"/>`);
+  });
   if (marks && marks.size) p.rooms.forEach(([x, y, rw, rh, , , name]) => {
     if (marks.has(`${x},${y}`)) out.push(`<rect x="${(x - x0) * T + 2}" y="${(y - y0) * T + 2}" width="${rw * T - 4}" height="${rh * T - 4}" fill="none" stroke="#ff3b3b" stroke-width="3" stroke-dasharray="5 3"><title>${esc(name)}: off the crew path</title></rect>`);
   });
