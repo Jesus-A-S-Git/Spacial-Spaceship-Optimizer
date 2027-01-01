@@ -261,7 +261,7 @@ ok(legal.length >= docs.length * 0.6, `only ${legal.length} of ${docs.length} to
   ok(r3 === null, "no shove when the deck has no spare tiles");
   ok(E.shove(mk([[0, 1], [4, 1], [7, 1]]), [2]) === null, "nothing to shove when nothing overlaps");
   // on real layouts: drag a room by one tile onto its neighbour and shove; always legal or null
-  let tried = 0, shoved = 0;
+  let tried = 0, shoved = 0, vertical = 0;
   legal.slice(0, 12).forEach((dd) => {
     const rs = E.rooms(dd);
     rs.forEach((rr, i) => {
@@ -274,12 +274,71 @@ ok(legal.length >= docs.length * 0.6, `only ${legal.length} of ${docs.length} to
         if (!res) continue;
         shoved++;
         ok(!E.blocking(E.problems(Object.assign({}, dd, { state: res.state }))).length, `shove result legal (rank ${dd.rank}, ${rr.name})`);
-        ok(res.state.pos.every((p, k) => p[1] === s.pos[k][1]), "shove only moves rooms sideways");
+        if (res.vertical) { vertical++; ok(res.moved.some((m) => m[2] !== 0) && same(res.state.pos[i], s.pos[i]), "a deck shove moves rooms up or down, the dragged one stays"); }
+        else ok(res.state.pos.every((p, k) => p[1] === s.pos[k][1]), "shove only moves rooms sideways");
+        ok(!E.shove(test, [i], { vertical: false }) === !!res.vertical, "a deck shove only when no sideways shove works");
       }
     });
   });
   ok(tried > 20 && shoved > 5, `shove on real layouts: ${shoved} of ${tried} one-tile drags onto a neighbour shoved`);
-  console.log(`info shove: ${shoved} of ${tried} one-tile drags onto a neighbour could shove`);
+  ok(vertical > 3, `some shoves go to another deck (${vertical})`);
+  console.log(`info shove: ${shoved} of ${tried} one-tile drags onto a neighbour could shove (${vertical} of them to another deck)`);
+  // a full deck: the room in the way goes to the deck below, next to where it was
+  const hull2 = ["xxxxxx", "xxxxxx", "xxxxxx", "xxxxxx"];
+  const rows2 = [{ name: "A", cat: "laser", w: 2, h: 2, count: 1 }, { name: "B", cat: "laser", w: 2, h: 2, count: 1 }, { name: "C", cat: "laser", w: 2, h: 2, count: 1 }, { name: "D", cat: "laser", w: 2, h: 2, count: 1 }];
+  const dv = { hull: hull2, rows: rows2, state: { pos: [[0, 0], [2, 0], [4, 0], [2, 0]], lifts: [], vents: [] }, armor: 0 };   // D dropped on B; decks y 0-1 and 2-3
+  dv.rows.push({ name: "E", cat: "laser", w: 2, h: 2, count: 1 }); dv.state.pos.push([0, 2]);   // E on the lower deck gives it a floor
+  const rv = E.shove(dv, [3]);
+  ok(rv && rv.vertical && same(rv.state.pos[1], [2, 2]) && same(rv.state.pos[3], [2, 0]) && !E.problems(Object.assign({}, dv, { state: rv.state })).length,
+    `full deck: B goes down a deck to ${rv && rv.state.pos[1]} (moved ${rv && JSON.stringify(rv.moved)})`);
+  ok(E.shove(dv, [3], { vertical: false }) === null, "no sideways shove on the full deck");
+}
+
+// ---- lifts: useful ends and snapping
+{
+  const hull = ["xxxxxx", "xxxxxx", "xxxxxx", "xxxxxx", "xxxxxx"];
+  const rows = [{ name: "A", cat: "laser", w: 2, h: 2, count: 1 }, { name: "B", cat: "laser", w: 2, h: 2, count: 1 }];
+  const d = { hull, rows, state: { pos: [[0, 0], [0, 3]], lifts: [[2, 0, 4]], vents: [] }, armor: 0 };   // floors at y 1 and 4
+  const li = E.liftInfo(d, d.state, 2, 0, 4);
+  ok(same(li.decks, [1, 4]) && !li.topOk && li.bottomOk, `liftInfo: reaches the floors ${li.decks}, top end dangles`);
+  ok(li.snapTo(0) === 1 && li.snapTo(2) === 1 && li.snapTo(3) === 4 && li.snapTo(2, 0) === 2, "snapTo: the nearest floor row within reach");
+  const d2 = Object.assign({}, d, { state: Object.assign({}, d.state, { pos: [[0, 0], [1, 3]] }) });   // B now covers x 2 on rows 3-4
+  ok(E.liftInfo(d2, d2.state, 2, 0, 4).snapTo(3) === 3, "snapTo: no snapping onto a row where the lift would run through a room");
+}
+
+// ---- armor preview (JS port of the engine's armor_pick)
+{
+  const hull = ["xxxxxxx", "xxxxxxx", "xxxxxxx", "xxxxxxx"];
+  const rows = [{ name: "R", cat: "reactor", w: 2, h: 2, count: 1 }, { name: "L", cat: "laser", w: 2, h: 2, count: 1 }, { name: "Bed", cat: "crew", w: 2, h: 2, count: 1 }];
+  const d = { hull, rows, state: { pos: [[0, 1], [3, 1], [5, 1]], lifts: [], vents: [] }, armor: 4 };
+  const base = E.baseSettings(null);
+  const a = E.armorPreview(d, base);
+  ok(a.tiles.length === 4 && a.tiles.every(([x, y]) => E.onHull(hull, x, y) && !E.occupancy(d).tiles.has(x + "," + y)), `armor preview: 4 tiles on free hull tiles (${JSON.stringify(a.tiles)})`);
+  ok(a.tiles.some(([x]) => x === 2), "the tile between the reactor and the laser touches both and is picked");
+  ok(a.per[0] >= a.per[1], `the priority room gets at least as much (${a.per})`);
+  const noNc = E.armorPreview(d, Object.assign({}, base, { settings: Object.assign({}, base.settings, { ARMOR_BESIDE_NONCOMBAT: 0 }) }), null, 30);
+  ok(!noNc.tiles.some(([x, y]) => (x >= 5 && (y === 0 || y === 3)) || (x === 4 && y >= 1 && y <= 2 && false)), "ARMOR_BESIDE_NONCOMBAT 0: no armor above or below the bedroom");
+  ok(E.armorPreview(d, base, null, 100).tiles.length === E.armorPreview(d, base, null, 100).candidates, "more armor than candidates: every candidate");
+}
+
+// ---- layout diff
+{
+  const hull = ["xxxxxxxx", "xxxxxxxx", "xxxxxxxx"];
+  const rows = [{ name: "L", cat: "laser", w: 2, h: 2, count: 2 }, { name: "R", cat: "reactor", w: 2, h: 2, count: 1 }];
+  // (engine order: the reactor first)
+  const a = { hull, rows, state: { pos: [[4, 0], [0, 0], [2, 0]], lifts: [[7, 0, 2]], vents: [[6, 1]] }, armor: 0 };
+  // the two lasers trade places (no move), the reactor moves down a row, a vent moves
+  const b = { hull, rows, state: { pos: [[4, 1], [2, 0], [0, 0]], lifts: [[7, 0, 2]], vents: [[6, 0]] }, armor: 0 };
+  const df = E.layoutDiff(a, b);
+  ok(df.moved.length === 1 && df.moved[0].name === "R" && same(df.moved[0].from, [4, 0]) && same(df.moved[0].to, [4, 1]) && df.same === 2, `diff: identical rooms that trade places are not moves (${JSON.stringify(df.moved)})`);
+  ok(df.tiles === 1 && !df.lifts.added.length && same(df.vents.added, [[6, 0]]) && same(df.vents.removed, [[6, 1]]), "diff: tiles moved, vents added and removed");
+  const c = E.addRoom(a, { name: "X", cat: "laser", w: 1, h: 1 });
+  const dc = E.layoutDiff(a, Object.assign({}, a, { rows: c.state.rows, state: c.state }));
+  ok(dc.added.length === 1 && !dc.removed.length && !dc.moved.length, "diff: an added room");
+  const rm = E.removeRoom(a, 0), dr = E.layoutDiff(a, Object.assign({}, a, { rows: rm.state.rows, state: rm.state }));
+  ok(dr.removed.length === 1 && dr.removed[0].name === "R" && !dr.moved.length, "diff: a removed room");
+  const td = E.termDiff([["armor", "Armor", 100], ["travel", "Travel", -20], ["x", "X", 1]], [["armor", "Armor", 90], ["travel", "Travel", -18], ["new", "New", 3], ["x", "X", 1.01]]);
+  ok(same(td.map((t) => t.key), ["armor", "new", "travel"]) && td[0].d === -10, `termDiff: biggest change first, tiny ones left out (${td.map((t) => t.key + " " + t.d)})`);
 }
 
 // ---- what if: every legal spot of one room
@@ -323,17 +382,31 @@ ok(legal.length >= docs.length * 0.6, `only ${legal.length} of ${docs.length} to
   ok(same(dp.state.lifts, d.state.lifts), "lifts stay");
   ok(!!E.pasteDeck(d, Object.assign({}, clip, { from: [3, 4] }), 0).error, "paste where a copied room would stick out is refused");
   ok(!!E.pasteDeck(d, Object.assign({}, clip, { width: 6 }), 4).error, "paste on a deck of another width is refused");
+  // paste plan: a clean paste has nothing to warn about
+  const plan0 = E.pastePlan(d, clip, 4);
+  ok(!plan0.bad.length && !plan0.shove && !plan0.skip, "paste plan: nothing to warn about on a clean paste");
+  // a tall room reaching into the target rows (rows 3-5) stays and would overlap: warn, shove or skip
+  const rowsT = rows.concat([{ name: "Tall", cat: "laser", w: 1, h: 2, count: 1 }]);
+  const dT = { hull, rows: rowsT, state: { pos: [[1, 1], [3, 1], [1, 3], [4, 4]], lifts: [[7, 1, 5]], vents: [[5, 2]] }, armor: 0 };
+  ok(!E.problems(dT).length, "the test layout with a room across two decks is legal");
+  const plan = E.pastePlan(dT, clip, 4);
+  ok(same(plan.bad, [0]), `paste plan: the copied laser at x 1 would overlap the tall room (${plan.bad})`);
+  ok(plan.skip && same(plan.skip.skipped, [0]) && plan.skip.added === 1, "skip: paste without that laser");
+  const dS = Object.assign({}, dT, { rows: plan.skip.state.rows, state: plan.skip.state });
+  ok(!E.blocking(E.problems(dS)).length, "skip leaves a legal layout");
+  ok(plan.shove && !E.blocking(E.problems(Object.assign({}, dT, { rows: plan.state.rows, state: plan.shove.state }))).length, `shove: the tall room moves aside (${plan.shove && JSON.stringify(plan.shove.moved)})`);
 }
 
 // ---- the engine: score_breakdown, and the instant check against layout_problems on random edits
 if (!quick) {
   const base = E.baseSettings(null);
-  const cases = [];
+  const cases = [], caseDocs = [];
   let seed = 1;
   const rnd = (n) => { seed = (seed * 1103515245 + 12345) % 2147483648; return seed % n; };
   for (const d of legal.slice(0, 6)) {
     const rs = E.rooms(d);
     cases.push({ cfg: E.engineConfig(d, base, null), state: d.state, js: E.problems(d, E.problemOpts(base)).map((p) => p.text) });
+    caseDocs[cases.length - 1] = d;
     for (let k = 0; k < 8; k++) {
       let s = d.state;
       const what = rnd(4);
@@ -343,6 +416,7 @@ if (!quick) {
       else s = E.addVent(s, rnd(d.hull[0].length), rnd(d.hull.length));
       const dd = Object.assign({}, d, { state: s });
       cases.push({ cfg: E.engineConfig(dd, base, null), state: s, js: E.problems(dd, E.problemOpts(base)).map((p) => p.text) });
+      caseDocs[cases.length - 1] = dd;
     }
   }
   const py = `
@@ -377,6 +451,16 @@ print(json.dumps(out))
     } else ok(!c.js.filter((t) => !/more than the/.test(t)).length === false || r.probs.length > 0, `case ${i}: not scored without a reason`);
   });
   ok(scored >= 6, `only ${scored} cases scored`);
+  // the armor preview against the engine's armor on the top-100 layouts and their edits that score
+  let agree = 0, tot = 0;
+  res.forEach((r, i) => {
+    const dd = caseDocs[i];
+    if (!dd || !r.msg.layout) return;
+    const eng = new Set(r.msg.layout.armor.map(([x, y]) => x + "," + y)), pv = E.armorPreview(dd, base, null, dd.armor);
+    agree += pv.tiles.filter(([x, y]) => eng.has(x + "," + y)).length; tot += Math.min(eng.size, pv.tiles.length);
+  });
+  console.log(`info armor preview: ${agree} of ${tot} tiles where the engine put armor (${(100 * agree / Math.max(1, tot)).toFixed(0)}%)`);
+  ok(tot > 0 && agree / tot > 0.5, "the armor preview agrees with the engine on most tiles");
 
   // score_many (What if): one room at several spots, each the same as scoring that layout on its own
   {

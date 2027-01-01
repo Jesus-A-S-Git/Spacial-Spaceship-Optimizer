@@ -206,12 +206,42 @@ back* restores them); the tab then carries the optimizer's score signature, so i
   and keeps the legal result that moves the fewest tiles. It is only offered when the result is legal (no more problems
   than before, none on the moved rooms). While you drag, dashed outlines show where the rooms would go. A room dropped
   on exactly one other can *Swap instead* (back to before the drag, then the engine's swap).
+  **Deck shove**: when no sideways shove works (the deck is full), Shove moves each room in the way (the biggest first)
+  to the nearest free spot on another deck: a row some other room stands on, the deck just above or below first, then
+  the nearest column (`EditorCore.shoveDecks`). It passes the same legality test. The bar says "to the deck below" (or
+  above), and the dashed outlines of rooms that change deck are gold. On 12 top-100 ships, 80 of 401 one-tile drags onto
+  a neighbour can be shoved; 11 of those only by moving a room to another deck.
 * **Several rooms at once**: Shift+click, *Multi-select* (phones), a box drag on an empty spot or Ctrl+A select several
   pieces; dragging one moves them all. **Copy deck** (Ctrl+C) copies the rows the selected rooms cover: the rooms wholly
   inside them and their vents. The bar then lists every other deck of the same height and width (first to last hull
   tile on those rows) where every copied room lands on the hull; hovering *Paste* outlines it, and *Paste* (Ctrl+V)
   replaces that deck's rooms and vents by copies of the copied ones (the room list follows: copies join their kind's
-  row). Lifts stay as they are, so check the red marks after a paste.
+  row). Lifts stay as they are. **Before pasting**, the editor checks what the paste would leave
+  (`EditorCore.pastePlan`): copied rooms that would land on a room reaching into the deck from above or below, on a lift,
+  a vent or resource space are drawn red in the preview, and *Paste* shows a warning with the first problem instead of
+  pasting. It offers *Shove* (the rooms in the way move aside, sideways or to another deck, when that is legal), *Skip N
+  rooms* (paste without the copied rooms that do not fit; a skipped room is tried again once the others are out), *Paste
+  anyway* (fix the red by hand) or *Cancel*. The history step says which rooms were shoved or left out.
+* **Lift ends**: drag either end of any lift (its outer third; or the bars of a selected lift) to make it longer or
+  shorter. The end snaps to a deck floor (a room's bottom row beside the lift, on a free tile) when one is within a tile.
+  While you drag, each end shows a green bar when it is beside a room's floor and an orange one when it is not (the
+  engine's search cuts such an end off, `trim_lifts`), small squares mark each deck the lift reaches, a red dashed outline
+  means the lift would not be legal there, and the line under the layout says how long it is and how many decks it
+  reaches. Drawing a new lift and dragging a lift show the same.
+* **Armor preview** (toolbar box, on by default, remembered in this browser): dashed gold squares show at once, also
+  while you drag, where the engine would put the armor on the layout as it is (`EditorCore.armorPreview`, a JS port of
+  the engine's `armor_pick`: greedy by each tile's gain over the rooms it touches, with the same sweet spots, weights,
+  first-tile bonus and "armor beside non-combat rooms" rule). When the score arrives the engine's own armor replaces it,
+  and the numbers under the score say how many preview tiles match it. The preview does not know the walking corridors
+  the engine keeps free or the learned top-100 sweet spots; on the checked top-100 layouts and edits it matched every
+  engine tile (578 of 578 in `tools/test_editor.js`, 68 of 68 in the browser check).
+* **Compare with opened** (History panel): the layout now against the one that was opened (kept with the session).
+  Rooms are matched by their room list entry, the same spot first and then the nearest pairs, so two identical rooms that
+  trade places are no move (`EditorCore.layoutDiff`). On the layout: each moved room's old spot dashed gold with an
+  arrow to where it is now, added rooms outlined green, removed rooms, lifts and vents crossed out red. The panel counts
+  the moves (and tiles), added and removed rooms, lifts and vents; lists each move (a click selects the room); and shows
+  the score when opened, now, and the change by term, biggest first (`EditorCore.termDiff`; the opened layout is scored
+  once if it is not in the cache).
 * **What if**: select one room and press *Show heatmap* (H). The tools engine scores the layout with that room moved to
   every legal spot within 6 tiles (at most 400; untick the box for every spot of the hull, at most 1200), nothing else
   changed (js/worker.js **`many`** -> `web_driver.score_many`, which sends partial results so the squares fill in as they
@@ -229,7 +259,11 @@ check against `layout_problems` on random edits (python3), that the score terms 
 that the copied text reads back; room list edits (add, join a kind's row, remove, change, back to the start, nothing
 else moves, resource rooms on resource space, undo with the room list), shoves (legal, rooms stay on their deck, the
 fewest tiles, around a lift, none without spare tiles, and every one-tile drag onto a neighbour on 12 top-100 ships),
-`legalMoves` (every legal spot and only those), deck copy / paste and `score_many` against single scores
+`legalMoves` (every legal spot and only those), deck copy / paste and `score_many` against single scores; deck
+shoves (a full deck sends the room below; only when no sideways shove works), the paste plan (clean paste, a room
+reaching into the deck: warn, skip leaves it legal, shove moves it aside), lift ends (decks reached, snapping, no snap
+into a room), the armor preview (free tiles, shared tiles first, priority rooms, the non-combat rule, and against the
+engine's armor on scored layouts), and the layout diff (swapped twins are no move, added, removed, vents, term changes)
 (`--quick` skips the python part).
 
 ## Import a layout
@@ -1035,7 +1069,7 @@ judged without fillers, so the 2x2s never show there. To see them, finalize the 
 list and armor count the optimizer page saved in this browser) and shows an estimated chance of winning, the reasons, a
 side-by-side breakdown and both layouts. Links keep the pair (`battle.html?a=r3&b=r60`, `mine` = my build).
 
-**This is a mock estimate, not the game's battle engine.** Crew (boarding fights, repairs, abilities), AI and targeting,
+**This is a mock estimate, not the game's battle engine.** Crew (boarding fights, repairs, abilities), AI scripts,
 research, equipment, the ammo players load, crew damage, area damage, stun and percentage hull damage are not modelled.
 Each ship gets its rooms at the best level a level-14 ship can build. 2000 fights per match-up, in 0.25 s steps, up to
 3 minutes each (then the ship with more hull left wins); each side's damage is scaled by a random +-25% per fight for what
@@ -1047,11 +1081,11 @@ How a fight runs:
 - **Weapons** fire on their own reload + cooldown (+ volley time), slower when power is short (power made / needed below
   the top-100 median). Each projectile has its own shield, system, AP and hull damage, EMP and fire length. Lasers,
   cannons and craft shots hit the **shield** while it is up and only take shield points off it; **missiles go around
-  shields**. Other hits land on a random room: system damage is cut by the room's **armor**, comes off the room and the
-  hull; a destroyed room passes system damage to the hull; AP damage ignores armor; EMP switches the room off; fire burns
-  AP damage each second.
+  shields**. Other hits land on the **aimed room** (see Rules below) or a random one: system damage is cut by the room's
+  **armor**, comes off the room and the hull; hull damage goes to the hull only; a destroyed room passes system damage to
+  the hull; AP damage ignores armor; EMP switches the room off; fire burns AP damage each second.
 - **Shields**: pool = the shield rooms' Capacity; each shield room restores its points every reload.
-- **Armor**: room defence D = the room's own defence bonus + armor value x share of its outline touching armor;
+- **Armor**: room defence D = the room's own defence bonus + the armor value of every armor tile touching the room;
   damage reduction = D / (100 + D).
 - **Engines** dodge missiles from an evasion pool (sum of the engines' dodge modifiers) that refills 4% (Engine) or 3%
   (Ship Thrusters) per second; each dodge uses some of it, so a few missiles into many engines are nearly all dodged
@@ -1065,18 +1099,19 @@ How a fight runs:
 **Replay one fight**: under the two layouts, one simulated fight second by second. It is the typical fight: of 60 fights
 (each with its own seed) the side that won most of them wins it, and it lasts about their median time
 (`BattleModel.replay`). A chart shows both hulls and shields over time, with ticks where rooms were destroyed; *Play* or
-the slider steps through it, and the layouts above turn red as rooms take damage and cross out destroyed rooms. The list
-gives every destroyed room with its time (a click jumps there); *Another fight* replays another typical fight. Rooms
-have 1 HP per tile and hits spread over all rooms, so few rooms are destroyed before a hull goes.
+the slider steps through it, and the layouts above turn red as rooms take damage, cross out destroyed rooms and outline
+(dashed gold) the room the enemy aims at. The list gives every destroyed room with its time (a click jumps there);
+*Another fight* replays another typical fight. With focused fire a replay now loses about 7 rooms (it was 3), most of
+them weapons.
 
 **Armor until it flips** (on demand, a few seconds): the ship that loses gets armor tiles added (5, 10, 20 ... 120, then
 halving the gap) until it is favoured, and the favourite loses armor (10% ... 100% of its tiles) until it is not
 (`BattleModel.armorFlip`, 500 fights per step, a generator so the page stays responsive). Added tiles touch the ship's
 systems evenly, as many room edges per tile as top-100 armor touches (`withArmor`); removed tiles take their share of every
-room's coverage. A chart shows each ship's win share against the tiles. The result is mostly a lesson about the model:
-armor only cuts the damage a shot does to its room, not the hull damage it also does, so armor rarely flips a fight here
-(#1 vs #10: not with 120 more tiles; a ship against a copy of itself without armor wins about 51%). Within a few percent of
-50% the flip points are noise, and the page says so.
+room's coverage. A chart shows each ship's win share against the tiles. Armor now stacks per touching tile and cuts the
+system damage that also comes off the hull, so it matters: a ship against a copy of itself without armor wins about 63%
+(it was 51%), and #10 against #1 flips with about 25 more tiles. Within a few percent of 50% the flip points are noise,
+and the page says so.
 
 **Ship A against the whole top 100** (on demand, about 8-13 s): ship A (a top-100 ship or My build) fights every top-100
 ship, 200 fights each (`BattleModel.vsMany`), filled in as it goes. It shows the average win share, how many it is
@@ -1085,6 +1120,45 @@ hull, win share or fight length; a row makes that ship B. #1 comes out favoured 
 
 The **Weapon matchups** table shows, per weapon type, how much of its damage the enemy's counter stopped (dodged, shot
 down, blocked, soaked by shields or lost to cloak).
+
+**Rules of a hit** (what each shot does, in order; `land` and `fire` in `js/battle.js`):
+
+1. **Aim** [assumed]. Each ship aims all its weapons at one enemy room, taken in `TARGET_ORDER`: weapons (most damage per
+   second first), shields, boarding rooms, reactors, anti-craft, engines, cloak, gates, radar, boosters, crew rooms,
+   traps, the rest. It keeps that room until it is destroyed. `AIM` = 75% of shots hit it; the rest land on a random
+   room, bigger rooms more often (spread and misses). Boarders land in a random room.
+2. **Shields** [source]. While the shield pool is up, a laser, beam or craft shot takes its shield damage off the pool
+   and does nothing else. Missiles go around shields.
+3. **Armor** [data + assumed adjacency]. The room's defence = its own `DefaultDefenceBonus` + the `Capacity` of every
+   armor tile that touches it (`ARMOR_STACK`; the old rule used value x share of the outline). System damage is cut by
+   D / (100 + D) [source]. Four Lv16 tiles (22 each) beside a weapon cut 47%.
+4. **System vs hull damage** [data + assumed]. The room takes system damage (after armor) + AP. The hull takes the same
+   (`SYSTEM_TO_HULL` = 1) plus the shot's `HullDamage`, which armor does not cut. A destroyed room passes its system
+   damage (after armor) to the hull; AP stops there [source].
+5. **Room HP** [assumed]. `data/rooms.json` has no room HP field (the game API's room designs do not list one). A room
+   that uses power has as many HP as its power bars (`MaxSystemPower`, `ROOM_HP_RULE: "power"`), as hit rooms lose
+   power bars in the game; a room without power has 1 HP per tile.
+6. **Damaged and destroyed rooms** [assumed]. A damaged room that uses power reloads at its share of HP left (at least a
+   quarter). A destroyed room stops: weapons stop firing, shield rooms stop restoring and their points leave the pool,
+   reactors stop making power (every room charges slower), engines stop dodging. No repairs (no crew).
+
+The breakdown counts, per fight on average, the enemy rooms and the enemy weapon rooms each ship knocked out. In the
+replay a dashed gold outline marks the room each ship's enemy is aiming at.
+
+What changed, measured on the top 100 (`node tools/test_battle.js --rank`, and 40 fights per pair for the gaps):
+
+| | before | after |
+| --- | --- | --- |
+| ship vs its own copy without armor | 51% | 63% |
+| rooms destroyed in a replay (20 pairs) | 3.1 | 7.3 |
+| better-ranked ship wins (all pairs) | 49.2% | 50.1% |
+| ... rank gap 1-9 / 10-29 / 30-59 / 60-99 | 49.7 / 49.5 / 48.1 / 50.2% | 50.4 / 50.2 / 48.8 / 52.2% |
+| top 10 vs bottom 10 | 47.2% | 48.8% |
+
+Armor and room loss now matter. Rank still does not: the better-ranked ship wins about half the time at every rank gap,
+before and after. Variants changed one at a time (spread shots only, old armor rule, room HP x2 or x0.5 per tile, half
+the system damage to the hull) all stayed at 49-51%. The top 100 fly nearly the same rooms; what separates them (crew,
+AI, research, equipment, hull HP per design) is not in the data the model has.
 
 **Real vs assumed.** From the game's own data (official API, `data/rooms.json`): per-room power, reload, cooldown,
 volley, per-projectile shield / system / AP / hull damage, EMP and fire length, shield points and restore, engine dodge
@@ -1096,8 +1170,9 @@ Starships wiki, as quoted and checked against captured battles by github.com/Tou
 `crates/pss-designs/src/lib.rs`, `crates/pss-stats/src/lib.rs`); engine evasion regeneration 4% / Ship Thrusters 3%,
 Teleport Repulsor reload 8 s, anti-craft shoots decoys first (official patch notes v0.999.60, 17 Aug 2026, as saved in
 PSS-BattleStats `docs/blog_patch_notes_v0_999_60.xml`). **Assumed** (no source found): hull HP (35 for every ship: the
-level-12 Titans' value; level-13/14 hull HP is not in any data we could read), room HP (1 per tile), the 3-minute limit,
-that system damage on a room also comes off the hull, how armor adjacency counts, how the evasion pool is spent (10 points
+level-12 Titans' value; level-13/14 hull HP is not in any data we could read), room HP (power bars, else 1 per tile),
+damaged rooms working slower, the targeting order and aim, the 3-minute limit, that system damage on a room also comes
+off the hull, how armor adjacency counts (each touching tile adds its value), how the evasion pool is spent (10 points
 per dodge, 90% at most), which shots engines can dodge (missiles only), gates' and traps' strength, boarding damage (2 per
 landing), one craft per hangar, the default ammo (Rocket Level 7 in missile launchers, Ion Beam 6 in Ion Cannons,
 Interceptor Lv9 in hangars, Decoy Drone in decoy bays: launchers and hangars fire the item the player loads), boosters
@@ -1120,16 +1195,19 @@ adding engines, Interdictor Gates, traps, anti-craft or shield generators stops 
 reactor to power the added rooms (on both sides of the comparison), does not lower the defender's win chance: without
 one the extra power draw slows every room, which against a ship that boards little costs more than the gates save; engines dodge 91% of an 11-power missile load but 62% of a 41-power one; plus: the stats
 come from the game data, missiles are never soaked by shields, armor cuts lasers but not boarders, cloak makes shots miss
-and an enemy radar ends it; against a copy of itself with half the reactors a ship wins ~90%, without shields ~79%,
-without engines ~63%, without armor ~53%; the replay is the typical fight (won by the side that wins most, hulls only go
+and an enemy radar ends it; against a copy of itself with half the reactors a ship wins ~90%, without shields ~85%,
+without engines ~61%, without armor ~57%; the hit rules one shot at a time (armor stacks, room HP, aim order, shields
+soak, hull damage skips armor, destroyed rooms pass damage on, destroyed weapons stop, damaged ones slow down); focused
+fire destroys about 5 weapons per replay against 1 with random shots; the replay is the typical fight (won by the side that wins most, hulls only go
 down, destroyed rooms stay at 0 HP), `withArmor` adds and removes cover, `armorFlip` steps end at a flip or say there is
 none, `vsMany` rows equal single duels).
 
-Rank: the better-ranked ship wins **48.8%** of the 4950 top-100 pairs (`node tools/test_battle.js --rank`, 80 fights per
-pair) on the live data; 48.4% on the 2024 recordings, 50.2% with the earlier made-up weapon numbers. Changing the main assumptions one at a time (room HP x3,
-boarding damage x0.5 / x2, hull HP x2, 6-minute fights, dodge cost x0.5 / x2, no luck, armor x3, other craft ammo) kept it
-at 47-49%, so nothing was tuned to it: the top 100 fly nearly the same rooms, and what separates them (crew, AI,
-research, equipment) is what the model leaves out.
+Rank: the better-ranked ship wins **50.2%** of the 4851 top-100 pairs (`node tools/test_battle.js --rank`, 80 fights per
+pair; by rank gap 1-9: 50.4%, 10-29: 50.3%, 30-59: 48.9%, 60-99: 52.2%). Before the hit rules above it was 48.8%
+(48.4% on the 2024 recordings, 50.2% with the earlier made-up weapon numbers). Changing the main assumptions one at a
+time (room HP, boarding damage, hull HP, fight length, dodge cost, luck, armor, craft ammo, aim, system damage to the
+hull) kept it at 47-51%, so nothing was tuned to it: the top 100 fly nearly the same rooms, and what separates them (crew,
+AI, research, equipment) is what the model leaves out.
 
 ## Run locally
 

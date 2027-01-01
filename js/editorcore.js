@@ -626,7 +626,7 @@ const EditorCore = (() => {
       }
       if (!pos) return;
       const moved = [];
-      pos.forEach((p, q) => { if (p[0] !== st.pos[q][0]) moved.push([q, p[0] - st.pos[q][0]]); });
+      pos.forEach((p, q) => { if (p[0] !== st.pos[q][0]) moved.push([q, p[0] - st.pos[q][0], 0]); });
       const state = Object.assign(cloneState(st), { pos });
       const probs = blocking(problems(Object.assign({}, doc, { state }), pOpts));
       const mine = new Set([...touched, ...moved.map((m) => m[0])]);
@@ -634,7 +634,43 @@ const EditorCore = (() => {
       const tiles = moved.reduce((a, m) => a + Math.abs(m[1]), 0);
       if (!best || tiles < best.tiles) best = { state, moved, tiles };
     });
+    if (!best && opts.vertical !== false) return shoveDecks(doc, fixed, hit.map((h) => h[0]), opts);
     return best;
+  }
+  // When no sideways shove works: each room in the way (the biggest first) goes to the nearest free spot on another
+  // deck (a row some other room stands on), the deck just above or below first, then the nearest column. The rooms
+  // already moved and the fixed ones stay where they are. The result must pass the same legality test as a shove.
+  // Returns {state, moved: [[i, dx, dy]], tiles, vertical: true} or null.
+  function shoveDecks(doc, fixed, hitIds, opts) {
+    const rs = rooms(doc), st = doc.state, pOpts = opts.problemOpts || {};
+    const skip = new Set(hitIds), occ = occupancyWithout(doc, skip, rs);
+    const floors = new Set();
+    st.pos.forEach(([, y], i) => { if (!skip.has(i)) floors.add(y + rs[i].h - 1); });
+    const pos = st.pos.map((p) => p.slice()), moved = [];
+    const order = hitIds.slice().sort((a, b) => rs[b].w * rs[b].h - rs[a].w * rs[a].h || a - b);
+    for (const q of order) {
+      const r = rs[q], [qx, qy] = st.pos[q], qf = qy + r.h - 1;
+      let best = null;
+      floors.forEach((f) => {
+        const y = f - r.h + 1;
+        if (f === qf || y < 0) return;
+        const deck = [...floors].filter((g) => (g - qf) * (f - qf) > 0 && Math.abs(g - qf) <= Math.abs(f - qf)).length;   // 1 = the next deck
+        for (let x = 0; x + r.w <= width(doc.hull); x++) {
+          if (!fits(doc, occ, x, y, r.w, r.h, r.kind, pOpts)) continue;
+          const d = deck * 1000 + Math.abs(x - qx);
+          if (!best || d < best.d) best = { x, y, d };
+        }
+      });
+      if (!best) return null;
+      pos[q] = [best.x, best.y];
+      rectTiles(best.x, best.y, r.w, r.h).forEach(([a, b]) => occ.tiles.set(a + "," + b, q));
+      moved.push([q, best.x - qx, best.y - qy]);
+    }
+    const state = Object.assign(cloneState(st), { pos });
+    const probs = blocking(problems(Object.assign({}, doc, { state }), pOpts));
+    const mine = new Set([...fixed, ...hitIds]);
+    if (probs.length > (opts.baseline || 0) || probs.some((p) => p.rooms.some((i) => mine.has(i)))) return null;
+    return { state, moved, tiles: moved.reduce((a, m) => a + Math.abs(m[1]) + Math.abs(m[2]), 0), vertical: true };
   }
 
   // ================================================================ what if: every legal spot for one room
@@ -708,11 +744,156 @@ const EditorCore = (() => {
     const inBand = (i) => doc.state.pos[i][1] >= ty && doc.state.pos[i][1] + rs[i].h - 1 <= y1;
     const recs = records(doc), kept = recs.filter((r) => !inBand(r.i));
     const removed = recs.length - kept.length;
-    clip.rooms.forEach((c) => kept.push({ row: null, spec: c.spec, pos: [sp.left + c.dx, ty + c.dy] }));
+    const mine = clip.rooms.map((c) => ({ row: null, spec: c.spec, pos: [sp.left + c.dx, ty + c.dy] }));
+    kept.push(...mine);
     const b = rebuild(doc, kept);
     const st = withRooms(doc.state, b);
     st.vents = doc.state.vents.filter(([, y]) => y < ty || y > y1).map((v) => v.slice()).concat(clip.vents.map(([dx, dy]) => [sp.left + dx, ty + dy]));
-    return { state: st, removed, added: clip.rooms.length };
+    return { state: st, removed, added: clip.rooms.length, pasted: mine.map((m) => m.ni) };
+  }
+  // What a paste would leave, before it is done: {state, bad: [clip room indices that end up in a problem (on a room
+  // reaching into the deck, a lift, a vent or resource space)], probs, shove: a shove of the rooms in the way (or
+  // null), skip: {state, skipped: [clip room indices]} (the paste without the rooms that do not fit)} or {error}.
+  function pastePlan(doc, clip, ty, opts) {
+    opts = opts || {};
+    const pOpts = opts.problemOpts || {};
+    const r = pasteDeck(doc, clip, ty);
+    if (r.error) return r;
+    const d2 = Object.assign({}, doc, { rows: r.state.rows, state: r.state });
+    const probs = blocking(problems(d2, pOpts));
+    const of = new Map(r.pasted.map((ni, k) => [ni, k]));
+    const bad = new Set();
+    probs.forEach((p) => p.rooms.forEach((i) => { if (of.has(i)) bad.add(of.get(i)); }));
+    const out = { state: r.state, removed: r.removed, added: r.added, pasted: r.pasted, bad: [...bad].sort((a, b) => a - b), probs, shove: null, skip: null };
+    if (!bad.size) return out;
+    // the problems that are not about the pasted rooms were there before (a shove may not add any)
+    const others = probs.filter((p) => !p.rooms.some((i) => of.has(i))).length;
+    out.shove = shove(d2, r.pasted, { problemOpts: pOpts, baseline: others });
+    // skip: leave out every pasted room in a problem; dropping one can clear another's overlap, so retry those
+    let left = clip.rooms.map((c, k) => k).filter((k) => !bad.has(k)), res = null;
+    for (const k of out.bad) {
+      const tryIt = left.concat([k]).sort((a, b) => a - b);
+      const t = pasteDeck(doc, Object.assign({}, clip, { rooms: tryIt.map((j) => clip.rooms[j]) }), ty);
+      const dd = Object.assign({}, doc, { rows: t.state.rows, state: t.state });
+      if (!blocking(problems(dd, pOpts)).some((p) => p.rooms.some((i) => t.pasted.includes(i)))) left = tryIt;
+    }
+    res = pasteDeck(doc, Object.assign({}, clip, { rooms: left.map((j) => clip.rooms[j]) }), ty);
+    out.skip = { state: res.state, skipped: clip.rooms.map((c, k) => k).filter((k) => !left.includes(k)), added: left.length, removed: res.removed };
+    return out;
+  }
+
+  // ================================================================ lifts: where an end is useful
+  // The engine's search cuts a lift end that is not beside a room's floor tile (ship_layout_finder.trim_lifts, with
+  // crew walking through every room). For a lift x, y0..y1 on `state`: {decks: the floor rows it reaches (a room's
+  // bottom row beside the lift), topOk / bottomOk (that end is beside a floor tile), snapTo(y): the nearest row within
+  // `reach` tiles where an end would be beside a floor tile, on a free hull tile (else y itself)}
+  function liftInfo(doc, state, x, y0, y1) {
+    const rs = rooms(doc), floor = new Set(), inRoom = new Set();
+    state.pos.forEach(([px, py], i) => { if (rs[i]) for (let k = 0; k < rs[i].w; k++) { floor.add((px + k) + "," + (py + rs[i].h - 1)); for (let j = 0; j < rs[i].h; j++) inRoom.add((px + k) + "," + (py + j)); } });
+    const beside = (y) => floor.has((x - 1) + "," + y) || floor.has((x + 1) + "," + y);
+    const target = (y) => beside(y) && freeTile(doc.hull, x, y) && !inRoom.has(x + "," + y);     // a row an end may snap to
+    const decks = [];
+    for (let y = y0; y <= y1; y++) if (beside(y)) decks.push(y);
+    const snapTo = (y, reach) => {
+      if (target(y)) return y;
+      for (let d = 1; d <= (reach == null ? 1 : reach); d++) { if (target(y - d)) return y - d; if (target(y + d)) return y + d; }
+      return y;
+    };
+    return { decks, topOk: beside(y0), bottomOk: beside(y1), beside, snapTo };
+  }
+
+  // ================================================================ armor preview: where the engine would put armor
+  // A JS port of the engine's armor_pick (lazy greedy by marginal gain, ties to the top-left tile): candidate tiles are
+  // free hull tiles (not resource space, no room, lift or vent) touching a combat or priority room by a side, not
+  // beside a non-combat room unless ARMOR_BESIDE_NONCOMBAT; a tile's gain is the sum over the rooms it touches of that
+  // room's next-tile gain (big below its sweet spot, normal inside it, a small loss above it; a room's first tile is
+  // worth W_UNARMORED more). It does not know the walking corridors the engine keeps free, nor the learned top-100
+  // sweet spots, so it is a preview: the engine's own armor replaces it when the score arrives.
+  // Returns {tiles: [[x, y]], per: armor tiles per room, short: rooms below their sweet spot, candidates}.
+  const parseRange = (v, dflt) => {
+    if (Array.isArray(v) && v.length === 2) return [+v[0], +v[1]];
+    const m = /^\s*(\d+)\s*(?:-|to)\s*(\d+)\s*$/.exec(String(v || ""));
+    return m ? [+m[1], +m[2]] : dflt;
+  };
+  function armorPreview(doc, base, state, count) {
+    state = state || doc.state;
+    const d = Object.assign({}, doc, { state }), rs = rooms(d), S = (base && base.settings) || DEFAULTS.settings;
+    const occ = occupancy(d, rs), n = count == null ? doc.armor : count;
+    const nc = new Set(), touch = new Map();
+    const ring = (x, y, w, h) => { const t = []; for (let k = 0; k < w; k++) t.push([x + k, y - 1], [x + k, y + h]); for (let k = 0; k < h; k++) t.push([x - 1, y + k], [x + w, y + k]); return t; };
+    const free = (x, y) => freeTile(doc.hull, x, y) && !occ.tiles.has(x + "," + y) && !occ.lifts.has(x + "," + y) && !occ.vents.has(x + "," + y);
+    if (!+S.ARMOR_BESIDE_NONCOMBAT) state.pos.forEach(([x, y], i) => { if (rs[i] && (rs[i].kind === "noncombat" || rs[i].kind === "resource")) ring(x, y, rs[i].w, rs[i].h).forEach(([a, b]) => nc.add(a + "," + b)); });
+    const gains = rs.map((r) => {
+      if (r.kind !== "priority" && r.kind !== "combat") return null;
+      const pri = r.kind === "priority", row = doc.rows[r.row] || {};
+      const rg = parseRange(row.armor, pri ? (base && base.priority_range) || [3, 6] : (base && base.combat_range) || [2, 6]);
+      const wgt = (pri ? +S.PRIORITY_WEIGHT : 1) * +S.W_ARMOR, under = +S.W_ARMOR_UNDER * (pri ? +S.PRIORITY_UNDER_MULT : 1);
+      const first = +S.W_UNARMORED + (pri ? +S.W_PRIORITY_UNARMORED : 0);
+      return { rg, col: Array.from({ length: 32 }, (_, k) => (k < rg[1] ? wgt + (k < rg[0] ? under : 0) : -S.W_ARMOR_OVER) + (k === 0 ? first : 0)) };
+    });
+    state.pos.forEach(([x, y], i) => {
+      if (!gains[i]) return;
+      ring(x, y, rs[i].w, rs[i].h).forEach(([a, b]) => {
+        const k = a + "," + b;
+        if (!free(a, b) || nc.has(k)) return;
+        if (!touch.has(k)) touch.set(k, { x: a, y: b, rooms: [] });
+        touch.get(k).rooms.push(i);
+      });
+    });
+    const per = rs.map(() => 0), tiles = [], left = [...touch.values()];
+    const gain = (t) => t.rooms.reduce((g, i) => g + gains[i].col[Math.min(31, per[i])], 0);
+    while (tiles.length < n && left.length) {
+      let bi = 0, bg = -Infinity;
+      left.forEach((t, k) => { const g = gain(t); if (g > bg + 1e-9 || (Math.abs(g - bg) <= 1e-9 && (t.y < left[bi].y || (t.y === left[bi].y && t.x < left[bi].x)))) { bg = g; bi = k; } });
+      const t = left.splice(bi, 1)[0];
+      tiles.push([t.x, t.y]);
+      t.rooms.forEach((i) => { per[i]++; });
+    }
+    const short = rs.map((r, i) => i).filter((i) => gains[i] && per[i] < gains[i].rg[0]);
+    return { tiles, per, short, candidates: touch.size };
+  }
+
+  // ================================================================ diff: two layouts of the same hull
+  // Rooms are matched by their room list entry (name, kind, size): the same spot first, then the nearest pairs, so
+  // two identical rooms that trade places are not two long moves. Returns {moved: [{i, from, to, name, w, h, dist}]
+  // (i = index in b), added: [i in b], removed: [{name, at, w, h}], same, tiles (sum of the moves' lengths),
+  // lifts / vents: {added, removed}}.
+  function layoutDiff(a, b) {
+    const ra = rooms(a), rb = rooms(b), groups = new Map();
+    const g = (k) => groups.get(k) || groups.set(k, { A: [], B: [] }).get(k);
+    ra.forEach((r, i) => g(specKey(a.rows[r.row])).A.push(i));
+    rb.forEach((r, i) => g(specKey(b.rows[r.row])).B.push(i));
+    const out = { moved: [], added: [], removed: [], same: 0, tiles: 0, lifts: { added: [], removed: [] }, vents: { added: [], removed: [] } };
+    const pa = (i) => a.state.pos[i], pb = (j) => b.state.pos[j];
+    groups.forEach(({ A, B }) => {
+      const usedA = new Set(), usedB = new Set();
+      A.forEach((i) => { const j = B.find((q) => !usedB.has(q) && pb(q)[0] === pa(i)[0] && pb(q)[1] === pa(i)[1]); if (j != null) { usedA.add(i); usedB.add(j); out.same++; } });
+      const pairs = [];
+      A.forEach((i) => { if (!usedA.has(i)) B.forEach((j) => { if (!usedB.has(j)) pairs.push([Math.abs(pa(i)[0] - pb(j)[0]) + Math.abs(pa(i)[1] - pb(j)[1]), i, j]); }); });
+      pairs.sort((x, y) => x[0] - y[0] || x[1] - y[1] || x[2] - y[2]);
+      pairs.forEach(([dist, i, j]) => {
+        if (usedA.has(i) || usedB.has(j)) return;
+        usedA.add(i); usedB.add(j);
+        out.moved.push({ i: j, from: pa(i).slice(), to: pb(j).slice(), name: rb[j].name, w: rb[j].w, h: rb[j].h, dist });
+        out.tiles += dist;
+      });
+      A.forEach((i) => { if (!usedA.has(i)) out.removed.push({ name: ra[i].name, at: pa(i).slice(), w: ra[i].w, h: ra[i].h }); });
+      B.forEach((j) => { if (!usedB.has(j)) out.added.push(j); });
+    });
+    out.moved.sort((x, y) => x.i - y.i);
+    out.added.sort((x, y) => x - y);
+    const diffList = (xa, xb) => { const ka = new Set(xa.map(String)), kb = new Set(xb.map(String)); return { added: xb.filter((v) => !ka.has(String(v))), removed: xa.filter((v) => !kb.has(String(v))) }; };
+    out.lifts = diffList(a.state.lifts, b.state.lifts);
+    out.vents = diffList(a.state.vents, b.state.vents);
+    return out;
+  }
+  // score terms ([[key, label, points]]) of two layouts: [{key, label, from, to, d}], the biggest change first
+  function termDiff(ta, tb, min) {
+    const m = new Map();
+    (ta || []).forEach(([k, label, v]) => m.set(k, { key: k, label, from: v, to: 0 }));
+    (tb || []).forEach(([k, label, v]) => { const e = m.get(k) || { key: k, label, from: 0 }; e.to = v; e.label = label; m.set(k, e); });
+    return [...m.values()].map((e) => Object.assign(e, { d: e.to - e.from })).filter((e) => Math.abs(e.d) >= (min == null ? 0.05 : min))
+      .sort((x, y) => Math.abs(y.d) - Math.abs(x.d) || String(x.key).localeCompare(String(y.key)));
   }
 
   return { KINDS, DEFAULTS, baseSettings, rooms, roomCount, occupancy, problems, blocking, problemOpts, onHull, freeTile, isRes,
@@ -720,6 +901,6 @@ const EditorCore = (() => {
     History, engineConfig, setupSig, optimizerScoreSig, hullRows, fromOptimizerLayout, fromTop, fromParsed, hullsThatFit, coordsText, roomShort,
     packDoc, unpackDoc, cloneState, plainState, stateKey, rowsKey,
     specOf, specKey, records, rebuild, fits, freeRoomSpot, addRoom, removeRoom, changeRoom, shove, legalMoves, heatColor,
-    bandSpan, roomsBand, copyDeck, deckTargets, pasteDeck };
+    bandSpan, roomsBand, copyDeck, deckTargets, pasteDeck, pastePlan, shoveDecks, liftInfo, armorPreview, layoutDiff, termDiff };
 })();
 if (typeof module !== "undefined") module.exports = EditorCore;

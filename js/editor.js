@@ -49,6 +49,9 @@ const scoredNow = () => { const c = doc && cache.get(curKey()); return c && c.la
 const scoreOf = (c) => (c && c.layout ? c.layout.final_score ?? c.layout.score : null);
 // the last scored layout (for the faded armor while the new score is on its way)
 let lastScored = null;
+// auto armor preview (on unless turned off in this browser)
+const ARMOR_PREV_KEY = "shipEditorArmorPreview.v1";
+let armorPrev = (() => { try { return localStorage.getItem(ARMOR_PREV_KEY) !== "0"; } catch (e) { return true; } })();
 
 // ---------------------------------------------------------------- the engine: two workers (js/worker.js)
 // The score worker only scores the shown layout, so the score keeps coming while the tools worker looks for
@@ -150,7 +153,7 @@ async function runScore() {
   } finally { scoring = false; }
   if (doc !== d) return;
   if (curKey() !== k || !cache.has(k)) { scheduleScore(); }   // edited meanwhile, or cancelled along with a suggestion run
-  render(); refreshScore(); renderHistory(); renderWhat();
+  render(); refreshScore(); renderHistory(); renderWhat(); renderDiff();
 }
 function trimCache() { while (cache.size > 300) cache.delete(cache.keys().next().value); }
 
@@ -161,6 +164,8 @@ function openDoc(d, label, opts) {
   // the room list rides in the state (state.rows), so undo / redo also take back room list edits
   hist = opts.history || new E.History(Object.assign(E.cloneState(doc.state), { rows: doc.rows }), "Opened " + (label || "layout"), HISTORY_KEEP);
   doc.state = E.cloneState(hist.state);
+  // the layout as it was opened (for Compare with opened); a restored session keeps its own
+  if (!opts.history || !doc.origin) doc.origin = { state: E.cloneState(hist.items[0].state) };
   syncRows();
   sel = [];
   lastScored = null;
@@ -188,6 +193,7 @@ function changed(save) {
   renderHistory();
   renderRoomList();
   renderPaste();
+  renderDiff();
   scheduleScore();
   markSuggestStale();
   if (save !== false) saveSession();
@@ -257,7 +263,13 @@ function render() {
   p.push(hullLayer);
   // armor and bonus rooms: the engine's, for this very layout; else faded from the last score (on free tiles only)
   const now = scoredNow(), lay = now ? now.layout : lastScored;
-  if (lay && lay.width === W && lay.height === H) {
+  if (armorPrev && (!now || liveState)) {
+    // auto armor preview: where the engine would put armor on the layout as it is now (EditorCore.armorPreview)
+    const pv = E.armorPreview(doc, base, st);
+    p.push(`<g class="engine preview" pointer-events="none">`);
+    pv.tiles.forEach(([x, y]) => p.push(`<rect class="armorprev" x="${x * T + 3}" y="${y * T + 3}" width="${T - 6}" height="${T - 6}"/>`));
+    p.push("</g>");
+  } else if (lay && lay.width === W && lay.height === H) {
     const occ = E.occupancy(Object.assign({}, doc, { state: st }), rs);
     const free = (x, y) => now || (!occ.tiles.has(x + "," + y) && !occ.lifts.has(x + "," + y) && !occ.vents.has(x + "," + y));
     p.push(`<g class="engine${now ? "" : " stale"}" pointer-events="none">`);
@@ -294,6 +306,7 @@ function render() {
       `<rect class="ol" x="${x * T + 2}" y="${y * T + 2}" width="${T - 4}" height="${T - 4}" fill="none"/></g>`);
   });
   p.push("</g>");
+  if (diffOn && doc.origin && !liveState) p.push(diffSvg());
   if (heat && heat.key === curKey() && !liveState) p.push(heatSvg());
   if (ghost) p.push(ghost);
   p.push('<g id="hl" pointer-events="none"></g>');
@@ -339,8 +352,8 @@ function highlight(marks) {
   if (!marks || !marks.length) return;
   const T = TILE, p = [`<rect width="${doc.hull[0].length * T}" height="${doc.hull.length * T}" fill="#000" fill-opacity=".45"/>`];
   marks.forEach((m) => {
-    const to = m.what === "to";
-    p.push(`<rect x="${m.x * T + 2}" y="${m.y * T + 2}" width="${m.w * T - 4}" height="${m.h * T - 4}" fill="${to ? "#5cc8ff" : "#ffd65c"}" fill-opacity="${to ? ".35" : ".12"}" stroke="${to ? "#5cc8ff" : "#ffd65c"}" stroke-width="4"${to ? "" : ' stroke-dasharray="7 5"'}/>`);
+    const to = m.what === "to", bad = m.what === "bad", c = bad ? "#ff5a5a" : to ? "#5cc8ff" : "#ffd65c";
+    p.push(`<rect x="${m.x * T + 2}" y="${m.y * T + 2}" width="${m.w * T - 4}" height="${m.h * T - 4}" fill="${c}" fill-opacity="${to ? ".35" : bad ? ".3" : ".12"}" stroke="${c}" stroke-width="4"${to ? "" : ' stroke-dasharray="7 5"'}/>`);
   });
   g.innerHTML = p.join("");
 }
@@ -468,6 +481,11 @@ function renderStats(l) {
     ["Lifts / vents (unlinked)", `${s.lifts} / ${s.vents} (${s.vents_unlinked})`, s.vents_unlinked > 0],
     ["Bonus rooms", `${s.bonus_3x2 || 0} 3x2, ${s.bonus_2x2 || 0} 2x2`],
   ];
+  if (armorPrev && l.armor && l.armor.length) {
+    const eng = new Set(l.armor.map(([x, y]) => x + "," + y)), pv = E.armorPreview(doc, base).tiles;
+    const same = pv.filter(([x, y]) => eng.has(x + "," + y)).length;
+    items.push(["Armor preview tiles where the engine put armor", `${same} / ${l.armor.length}`, same < Math.min(pv.length, l.armor.length)]);
+  }
   box.replaceChildren(...items.map(([k, v, w]) => el("div", { class: "stat" + (w ? " warn" : "") }, el("b", { text: String(v) }), document.createTextNode(k))));
 }
 function renderHistory() {
@@ -619,6 +637,16 @@ function onDown(e) {
     drag = { mode: "draw-lift", x: tx, y0: ty, y1: ty, id: e.pointerId };
     svg.setPointerCapture(e.pointerId); e.preventDefault(); showDrawLift(); return;
   }
+  // the top or bottom end of any lift (the outer third of its end tile): resize it
+  if (g && g.dataset.t === "lift" && tool === "select" && !add) {
+    const i = +g.dataset.i, [lx, y0, y1] = doc.state.lifts[i], fy = pt.y / TILE;
+    const end = fy - y0 < 0.34 ? "top" : y1 + 1 - fy < 0.34 ? "bottom" : null;
+    if (end) {
+      sel = [{ type: "lift", i }];
+      drag = { mode: "resize", end, i, orig: [lx, y0, y1], id: e.pointerId };
+      svg.setPointerCapture(e.pointerId); e.preventDefault(); render(); updateButtons(); return;
+    }
+  }
   if (g) {
     const p = { type: g.dataset.t, i: +g.dataset.i };
     const inSel = sel.some((s) => s.type === p.type && s.i === p.i);
@@ -652,15 +680,17 @@ function onMove(e) {
     liveState = moveSel(doc.state, drag.pieces, dx, dy);
     // rooms in the way: where a shove would put them (offered after the drop)
     ghost = (dx || dy) ? shovePreview(liveState, drag.pieces) : "";
+    const one = drag.pieces.length === 1 && drag.pieces[0].type === "lift" ? liveState.lifts[drag.pieces[0].i] : null;
+    if (one) ghost += liftGhost(liveState, one[0], one[1], one[2], null, false);
     render();
-    $("selInfo").textContent = (dx || dy) ? moveLabel(drag.pieces, dx, dy) + (ghost ? " (rooms in the way: drop, then Shove moves them to the dashed spots)" : "") : "";
+    $("selInfo").textContent = one ? liftNote(liveState, one[0], one[1], one[2], false) :
+      (dx || dy) ? moveLabel(drag.pieces, dx, dy) + (ghost ? " (rooms in the way: drop, then Shove moves them to the dashed spots)" : "") : "";
   } else if (drag.mode === "resize") {
-    const y = drag.end === "top" ? Math.round(pt.y / TILE) : Math.round(pt.y / TILE) - 1;
-    const [x, y0, y1] = drag.orig;
-    const n0 = drag.end === "top" ? Math.max(0, Math.min(y1 - 1, y)) : y0, n1 = drag.end === "bottom" ? Math.min(H_() - 1, Math.max(y0 + 1, y)) : y1;
+    const [x, n0, n1, snapped] = resizeEnds(drag, pt);
     liveState = E.setLift(doc.state, drag.i, x, n0, n1);
+    ghost = liftGhost(liveState, x, n0, n1, drag.end, snapped);
     render();
-    $("selInfo").textContent = `Lift at x=${x}, y ${n0}-${n1}`;
+    $("selInfo").textContent = liftNote(liveState, x, n0, n1, snapped);
   } else if (drag.mode === "draw-lift") {
     drag.y1 = Math.max(0, Math.min(H_() - 1, Math.floor(pt.y / TILE)));
     showDrawLift();
@@ -673,9 +703,37 @@ function onMove(e) {
 }
 function showDrawLift() {
   const a = Math.min(drag.y0, drag.y1), b = Math.max(drag.y0, drag.y1, a + 1);
-  ghost = `<rect class="ghostlift" x="${drag.x * TILE + 3}" y="${a * TILE}" width="${TILE - 6}" height="${(b - a + 1) * TILE}"/>`;
+  const st = E.addLift(doc.state, drag.x, a, b);
+  ghost = `<rect class="ghostlift" x="${drag.x * TILE + 3}" y="${a * TILE}" width="${TILE - 6}" height="${(b - a + 1) * TILE}"/>` + liftGhost(st, drag.x, a, b, null, false);
   render();
-  $("selInfo").textContent = `New lift at x=${drag.x}, y ${a}-${b}`;
+  $("selInfo").textContent = "New " + liftNote(st, drag.x, a, b, false).replace(/^Lift/, "lift");
+}
+// a lift end being dragged: the row under the pointer, snapped to a deck floor (a room's bottom row beside the lift)
+// when one is within a tile, kept 2+ tiles long and inside the grid. [x, y0, y1, snapped]
+function resizeEnds(d, pt) {
+  const [x, y0, y1] = d.orig;
+  let y = d.end === "top" ? Math.round(pt.y / TILE) : Math.round(pt.y / TILE) - 1;
+  const info = E.liftInfo(doc, doc.state, x, y0, y1), raw = y;
+  y = info.snapTo(y, 1);
+  const n0 = d.end === "top" ? Math.max(0, Math.min(y1 - 1, y)) : y0, n1 = d.end === "bottom" ? Math.min(H_() - 1, Math.max(y0 + 1, y)) : y1;
+  return [x, n0, n1, y !== raw];
+}
+// snap feedback: each end green when it is beside a deck floor, orange when the engine would cut it off; the floors it
+// reaches get a tick
+function liftGhost(state, x, y0, y1, end, snapped) {
+  const T = TILE, info = E.liftInfo(doc, state, x, y0, y1), p = [];
+  const bar = (y, ok, top) => p.push(`<rect class="liftend ${ok ? "ok" : "warn"}${snapped && (end === (top ? "top" : "bottom")) ? " snap" : ""}" x="${x * T - 4}" y="${(top ? y : y + 1) * T - 3}" width="${T + 8}" height="6"/>`);
+  bar(y0, info.topOk, true); bar(y1, info.bottomOk, false);
+  info.decks.forEach((y) => p.push(`<rect class="liftdeck" x="${x * T + T / 2 - 4}" y="${y * T + T / 2 - 4}" width="8" height="8"/>`));
+  const bad = E.blocking(E.problems(Object.assign({}, doc, { state }), E.problemOpts(base))).some((q) => q.lifts.length && q.text.includes(`x=${x}`));
+  if (bad) p.push(`<rect class="liftbad" x="${x * T + 1}" y="${y0 * T}" width="${T - 2}" height="${(y1 - y0 + 1) * T}"/>`);
+  return p.join("");
+}
+function liftNote(state, x, y0, y1, snapped) {
+  const info = E.liftInfo(doc, state, x, y0, y1);
+  const ends = info.topOk && info.bottomOk ? "both ends beside a deck floor" :
+    `the ${!info.topOk && !info.bottomOk ? "top and bottom ends are" : !info.topOk ? "top end is" : "bottom end is"} beside no room's floor (the engine's search would cut ${!info.topOk && !info.bottomOk ? "them" : "it"} off)`;
+  return `Lift at x=${x}, y ${y0}-${y1} (${y1 - y0 + 1} tiles${snapped ? ", snapped to a deck floor" : ""}): reaches ${info.decks.length} deck${info.decks.length === 1 ? "" : "s"}, ${ends}.`;
 }
 function onUp(e) {
   if (!drag || e.pointerId !== drag.id) return;
@@ -687,10 +745,9 @@ function onUp(e) {
   } else if (d.mode === "heat") {
     if (Math.hypot(e.clientX - d.x0, e.clientY - d.y0) < 10) heatApply(d.q);
   } else if (d.mode === "resize") {
-    const pt = svgPoint(e);
-    const y = d.end === "top" ? Math.round(pt.y / TILE) : Math.round(pt.y / TILE) - 1;
-    const [x, y0, y1] = d.orig;
-    const n0 = d.end === "top" ? Math.max(0, Math.min(y1 - 1, y)) : y0, n1 = d.end === "bottom" ? Math.min(H_() - 1, Math.max(y0 + 1, y)) : y1;
+    const [x, n0, n1] = resizeEnds(d, svgPoint(e));
+    const [, y0, y1] = d.orig;
+    if (n0 === y0 && n1 === y1) { render(); updateButtons(); return; }
     if (!commit(E.setLift(doc.state, d.i, x, n0, n1), `${n1 - n0 > y1 - y0 ? "Lengthen" : "Shorten"} the lift at x=${x} (y ${n0}-${n1})`)) render();
   } else if (d.mode === "draw-lift") {
     const a = Math.min(d.y0, d.y1), b = Math.max(d.y0, d.y1, a + 1);
@@ -1142,16 +1199,24 @@ function offerShove(fixed, swapWith) {
   const over = E.blocking(shownProblems).filter((q) => /overlaps/.test(q.text) && q.rooms.some((i) => fixed.includes(i)));
   if (!over.length) { hideShove(); return; }
   const names = r ? [...new Set(r.moved.map(([i]) => rs[i].name))] : [];
-  shoveOffer = r ? { state: r.state, label: `Shove ${names.length > 2 ? names.length + " rooms" : names.join(" and ")} along the deck`, n: names.length, tiles: r.tiles } : null;
+  const who = names.length > 2 ? names.length + " rooms" : names.join(" and ");
+  const where = r && r.vertical ? deckWord(r.moved) : "along the deck";
+  shoveOffer = r ? { state: r.state, label: `Shove ${who} ${where}`, n: names.length, tiles: r.tiles } : null;
   const bar = $("shoveBar");
   bar.hidden = false;
-  $("shoveText").textContent = r ? `Rooms overlap. Shove moves ${names.length > 2 ? names.length + " rooms" : names.join(" and ")} along the deck (${r.tiles} tile${r.tiles > 1 ? "s" : ""}) into free tiles (Enter).`
-    : "Rooms overlap, and there are not enough free tiles on that deck to shove them aside.";
+  $("shoveText").textContent = r ? (r.vertical ? `Rooms overlap and that deck is full. Shove moves ${who} ${where} (${r.tiles} tile${r.tiles > 1 ? "s" : ""}), onto free tiles (Enter).` :
+    `Rooms overlap. Shove moves ${who} along the deck (${r.tiles} tile${r.tiles > 1 ? "s" : ""}) into free tiles (Enter).`)
+    : "Rooms overlap, and no free tiles on that deck or the decks above and below can take them.";
   $("shoveBtn").hidden = !r;
   // a single room dropped on exactly one other: swapping the two is the other way out
   const others = [...new Set(over.flatMap((q) => q.rooms).filter((i) => !fixed.includes(i)))];
   $("shoveSwap").hidden = !(swapWith !== false && fixed.length === 1 && others.length === 1 && hist.at > 0);
   shoveOffer = Object.assign(shoveOffer || {}, { swap: fixed.length === 1 && others.length === 1 ? [fixed[0], others[0]] : null });
+}
+// "to the deck above" / "below" / "to other decks", for a deck shove's moves [[i, dx, dy]]
+function deckWord(moved) {
+  const up = moved.some((m) => m[2] < 0), down = moved.some((m) => m[2] > 0);
+  return up && down ? "to other decks" : up ? "to the deck above" : "to the deck below";
 }
 function hideShove() { shoveOffer = null; const b = $("shoveBar"); if (b) b.hidden = true; }
 function doShove() {
@@ -1175,7 +1240,7 @@ function shovePreview(state, pieces) {
   const r = shoveFor(state, fixed, baselineNow());
   if (!r) return "";
   const T = TILE;
-  return r.moved.map(([i, dx]) => { const [x, y] = state.pos[i]; return `<rect class="shoveghost" x="${(x + dx) * T + 3}" y="${y * T + 3}" width="${rs[i].w * T - 6}" height="${rs[i].h * T - 6}"/>`; }).join("");
+  return r.moved.map(([i, dx, dy]) => { const [x, y] = state.pos[i]; return `<rect class="shoveghost${dy ? " vert" : ""}" x="${(x + dx) * T + 3}" y="${(y + (dy || 0)) * T + 3}" width="${rs[i].w * T - 6}" height="${rs[i].h * T - 6}"/>`; }).join("");
 }
 const baselineNow = () => E.blocking(shownProblems).length;
 
@@ -1263,6 +1328,7 @@ function copyDeck() {
   clip = E.copyDeck(doc, band[0], band[1]);
   if (!clip) { say("Nothing to copy there."); return; }
   clip.targets = E.deckTargets(doc, clip);
+  pastePending = null;
   renderPaste();
   say(`Copied the deck on rows ${band[0]}-${band[1]}: ${clip.rooms.length} room${clip.rooms.length === 1 ? "" : "s"}, ${clip.vents.length} vent${clip.vents.length === 1 ? "" : "s"}. ` +
     (clip.targets.length ? `Pick where to paste it (${clip.targets.length} deck${clip.targets.length === 1 ? "" : "s"} of the same width).` : "No other deck has the same width."));
@@ -1270,7 +1336,8 @@ function copyDeck() {
 function renderPaste() {
   const bar = $("pasteBar");
   if (!bar) return;
-  if (!doc || !clip) { bar.hidden = true; return; }
+  if (pastePending && pastePending.key !== curKey()) pastePending = null;   // the layout changed since the warning
+  if (!doc || !clip) { bar.hidden = true; pastePending = null; renderPasteWarn(); return; }
   clip.targets = E.deckTargets(doc, clip);
   bar.hidden = false;
   const pick = $("pasteAt"), keep = pick.value;
@@ -1284,19 +1351,63 @@ function previewPaste(on) {
   if (!on || !clip || !doc) { highlight(null); return; }
   const y = +$("pasteAt").value, sp = E.bandSpan(doc.hull, y, y + clip.h - 1);
   if (!sp) return;
-  highlight([{ x: sp.left, y, w: sp.width, h: clip.h, what: "to" }].concat(clip.rooms.map((r) => ({ x: sp.left + r.dx, y: y + r.dy, w: r.spec.w, h: r.spec.h, what: "from" }))));
+  // copied rooms that would not fit there (EditorCore.pastePlan) in red
+  const plan = pastePending && pastePending.y === y ? pastePending.plan : E.pastePlan(doc, clip, y, { problemOpts: E.problemOpts(base) });
+  const bad = new Set(plan && plan.bad ? plan.bad : []);
+  highlight([{ x: sp.left, y, w: sp.width, h: clip.h, what: "to" }].concat(clip.rooms.map((r, k) => ({ x: sp.left + r.dx, y: y + r.dy, w: r.spec.w, h: r.spec.h, what: bad.has(k) ? "bad" : "from" }))));
+  $("pasteInfo").textContent = `Deck rows ${clip.from[0]}-${clip.from[1]} copied (${clip.rooms.length} rooms, ${clip.width} wide).` +
+    (bad.size ? ` On rows ${y}-${y + clip.h - 1}, ${bad.size} would not fit (red). Paste on:` : " Paste on:");
 }
+// Paste: first a plan (EditorCore.pastePlan). When copied rooms would end up on a room reaching into the deck, a lift,
+// a vent or resource space, the bar warns before anything changes and offers: shove the rooms in the way, skip the
+// copied rooms that do not fit, or paste anyway (and fix the red by hand).
+let pastePending = null;   // {plan, y}
 function pasteDeck() {
   if (!clip || !doc || $("pasteAt").hidden) return;
   const y = +$("pasteAt").value;
-  const r = E.pasteDeck(doc, clip, y);
-  if (r.error) { say(r.error); return; }
+  const plan = E.pastePlan(doc, clip, y, { problemOpts: E.problemOpts(base) });
+  if (plan.error) { say(plan.error); return; }
+  if (!plan.bad.length) { pasteWith(plan.state, y, plan, ""); return; }
+  pastePending = { plan, y, key: curKey() };
+  renderPasteWarn();
+  previewPaste(true);
+}
+function pasteWith(state, y, r, how) {
+  pastePending = null;
+  renderPasteWarn();
   highlight(null);
   sel = [];
-  if (commit(r.state, `Paste the deck of rows ${clip.from[0]}-${clip.from[1]} on rows ${y}-${y + clip.h - 1}`)) {
+  if (commit(state, `Paste the deck of rows ${clip.from[0]}-${clip.from[1]} on rows ${y}-${y + clip.h - 1}${how ? " (" + how + ")" : ""}`)) {
     const bad = E.blocking(shownProblems).length;
-    say(`Pasted: ${r.added} room${r.added === 1 ? "" : "s"} in, ${r.removed} out (the room list follows).` + (bad ? ` ${bad} problem${bad > 1 ? "s" : ""} to fix (red).` : ""));
+    say(`Pasted: ${r.added} room${r.added === 1 ? "" : "s"} in, ${r.removed} out (the room list follows).` + (how ? ` ${how[0].toUpperCase() + how.slice(1)}.` : "") + (bad ? ` ${bad} problem${bad > 1 ? "s" : ""} to fix (red).` : ""));
   }
+}
+function renderPasteWarn() {
+  const box = $("pasteWarn");
+  if (!box) return;
+  const pp = pastePending;
+  box.hidden = !pp;
+  if (!pp) return;
+  const p = pp.plan, names = p.bad.map((k) => clip.rooms[k].name);
+  const list = names.length > 3 ? `${names.slice(0, 3).join(", ")} and ${names.length - 3} more` : names.join(", ");
+  $("pasteWarnText").textContent = `${names.length} copied room${names.length > 1 ? "s" : ""} would not fit there (${list}): ${p.probs.filter((q) => q.rooms.some((i) => p.pasted.includes(i)))[0].text}`;
+  const sh = p.shove;
+  $("pasteShove").hidden = !sh;
+  if (sh) $("pasteShove").textContent = sh.vertical ? `Shove ${sh.moved.length > 1 ? "them" : "it"} ${deckWord(sh.moved)}` : `Shove the room${sh.moved.length > 1 ? "s" : ""} in the way`;
+  const sk = p.skip;
+  $("pasteSkip").hidden = !(sk && sk.skipped.length < clip.rooms.length);
+  if (sk) $("pasteSkip").textContent = `Skip ${sk.skipped.length} room${sk.skipped.length > 1 ? "s" : ""}`;
+}
+function pasteChoice(what) {
+  const pp = pastePending;
+  if (!pp) return;
+  const p = pp.plan;
+  if (what === "shove" && p.shove) {
+    const names = [...new Set(p.shove.moved.map(([i]) => E.rooms(Object.assign({}, doc, { rows: p.state.rows, state: p.state }))[i].name))];
+    pasteWith(p.shove.state, pp.y, p, `shoved ${names.length > 2 ? names.length + " rooms" : names.join(" and ")} ${p.shove.vertical ? deckWord(p.shove.moved) : "along the deck"}`);
+  } else if (what === "skip" && p.skip) pasteWith(p.skip.state, pp.y, p.skip, `left out ${p.skip.skipped.map((k) => clip.rooms[k].name).join(", ")}`);
+  else if (what === "anyway") pasteWith(p.state, pp.y, p, "");
+  else { pastePending = null; renderPasteWarn(); highlight(null); say("Not pasted."); }
 }
 
 // ---------------------------------------------------------------- What if: the score of every legal spot of one room
@@ -1425,6 +1536,96 @@ function renderWhat(note) {
   box.replaceChildren(...kids);
 }
 
+// ---------------------------------------------------------------- Compare with opened: what changed since the layout was opened
+// Rooms are matched by their room list entry (EditorCore.layoutDiff). On the layout: the old spot dashed with an arrow
+// to the new one, new rooms outlined green, removed rooms and lifts / vents crossed out in red. The panel lists the moves
+// and the score change by term (the opened layout is scored once when it is not in the cache).
+let diffOn = false, diffScoring = false;
+const originDoc = () => (doc && doc.origin ? Object.assign({}, doc, { rows: doc.origin.state.rows || doc.rows, state: doc.origin.state }) : null);
+function diffNow() { const o = originDoc(); return o ? E.layoutDiff(o, doc) : null; }
+function diffSvg() {
+  const df = diffNow(), T = TILE, p = ['<g class="diff" pointer-events="none"><defs><marker id="dfArrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5" markerHeight="5" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#ffd65c"/></marker></defs>'];
+  const cx = (x, w) => (x + w / 2) * T, box = (x, y, w, h, cls) => `<rect class="${cls}" x="${x * T + 3}" y="${y * T + 3}" width="${w * T - 6}" height="${h * T - 6}"/>`;
+  df.removed.forEach((r) => { p.push(box(r.at[0], r.at[1], r.w, r.h, "dfrem"), `<path class="dfx" d="M${r.at[0] * T + 6} ${r.at[1] * T + 6}L${(r.at[0] + r.w) * T - 6} ${(r.at[1] + r.h) * T - 6}M${(r.at[0] + r.w) * T - 6} ${r.at[1] * T + 6}L${r.at[0] * T + 6} ${(r.at[1] + r.h) * T - 6}"/>`); });
+  df.added.forEach((i) => { const [x, y] = doc.state.pos[i]; p.push(box(x, y, rs[i].w, rs[i].h, "dfadd")); });
+  df.moved.forEach((m) => { p.push(box(m.from[0], m.from[1], m.w, m.h, "dffrom")); });
+  df.moved.forEach((m) => p.push(`<line class="dfarrow" x1="${cx(m.from[0], m.w)}" y1="${cx(m.from[1], m.h)}" x2="${cx(m.to[0], m.w)}" y2="${cx(m.to[1], m.h)}" marker-end="url(#dfArrow)"/>`));
+  df.lifts.removed.forEach(([x, a, b]) => p.push(`<rect class="dfrem" x="${x * T + 5}" y="${a * T + 2}" width="${T - 10}" height="${(b - a + 1) * T - 4}"/>`));
+  df.vents.removed.forEach(([x, y]) => p.push(`<rect class="dfrem" x="${x * T + 5}" y="${y * T + 5}" width="${T - 10}" height="${T - 10}"/>`));
+  p.push("</g>");
+  return p.join("");
+}
+function toggleDiff(on) {
+  diffOn = on == null ? !diffOn : on;
+  $("diffBtn").setAttribute("aria-pressed", String(diffOn));
+  $("diffBtn").textContent = diffOn ? "Hide changes" : "Compare with opened";
+  render(); renderDiff();
+}
+async function scoreOrigin() {
+  const o = originDoc();
+  if (!o || diffScoring || !Engine.ready) return;
+  const k = key(o.state, doc.armor);
+  if (cache.has(k) || E.blocking(E.problems(o, E.problemOpts(base))).length) return;
+  diffScoring = true;
+  const d = doc;
+  try {
+    const r = await Engine.call("terms", Object.assign(cfgFor(o), { layout: E.plainState(o.state) }));
+    cache.set(k, { layout: r.layout, terms: r.terms, problems: r.problems || [] });
+  } catch (e) { if (!(e instanceof Cancelled)) cache.set(k, { layout: null, terms: null, problems: [], error: String(e.message || e) }); }
+  finally { diffScoring = false; }
+  if (doc === d) renderDiff();
+}
+function renderDiff() {
+  const box = $("diffBox");
+  if (!box) return;
+  box.hidden = !diffOn || !doc;
+  if (!diffOn || !doc) { box.replaceChildren(); return; }
+  const df = diffNow(), o = originDoc();
+  const kids = [];
+  const n = df.moved.length + df.added.length + df.removed.length + df.lifts.added.length + df.lifts.removed.length + df.vents.added.length + df.vents.removed.length;
+  if (!n) { box.replaceChildren(el("p", { class: "muted", text: "No change since the layout was opened." })); return; }
+  const bits = [];
+  if (df.moved.length) bits.push(`${df.moved.length} room${df.moved.length > 1 ? "s" : ""} moved (${df.tiles} tile${df.tiles === 1 ? "" : "s"} in all)`);
+  if (df.added.length) bits.push(`${df.added.length} added`);
+  if (df.removed.length) bits.push(`${df.removed.length} removed`);
+  const lv = (x, w) => x.added.length || x.removed.length ? `${w} +${x.added.length} / -${x.removed.length}` : "";
+  [lv(df.lifts, "lifts"), lv(df.vents, "vents")].filter(Boolean).forEach((t) => bits.push(t));
+  kids.push(el("p", { text: bits.join(", ") + "." }));
+  // the score, then by term
+  const c0 = cache.get(key(o.state, doc.armor)), c1 = cache.get(curKey());
+  if (c0 && c0.layout && c1 && c1.layout) {
+    const d = scoreOf(c1) - scoreOf(c0);
+    kids.push(el("p", {}, document.createTextNode(`Score ${scoreOf(c0).toFixed(1)} when opened, ${scoreOf(c1).toFixed(1)} now: `),
+      el("b", { class: Math.abs(d) < 0.05 ? "" : d > 0 ? "up" : "down", text: signed(d) }), document.createTextNode(".")));
+    const rowsT = E.termDiff(c0.terms, c1.terms).slice(0, 10);
+    if (rowsT.length) {
+      const head = el("tr", {}, el("th", { scope: "col", text: "Term" }), el("th", { scope: "col", class: "num", text: "Opened" }), el("th", { scope: "col", class: "num", text: "Now" }), el("th", { scope: "col", class: "num", text: "Change" }));
+      kids.push(el("div", { class: "tablewrap free" }, el("table", { class: "difftable", "aria-label": "Score change by term since opened" }, head,
+        ...rowsT.map((t) => el("tr", {}, el("td", { text: t.label }), el("td", { class: "num", text: fmt(t.from) }), el("td", { class: "num", text: fmt(t.to) }),
+          el("td", { class: "num " + (t.d > 0 ? "up" : "down"), text: signed(t.d) }))))));
+    }
+  } else {
+    const why = c0 && !c0.layout ? "The opened layout was not legal, so it has no score to compare." : c1 && !c1.layout ? "The layout is not legal now, so there is no score to compare." :
+      E.blocking(shownProblems).length ? "Fix the problems marked in red to compare the scores." : "Scoring the opened layout to compare...";
+    kids.push(el("p", { class: "muted", text: why }));
+    scoreOrigin();
+  }
+  // the moves, each selects its room
+  if (df.moved.length || df.added.length || df.removed.length) {
+    const ul = el("ul", { class: "difflist" });
+    df.moved.slice(0, 20).forEach((m) => {
+      const b = el("button", { type: "button", class: "linkbtn", text: m.name });
+      b.onclick = () => { sel = [{ type: "room", i: m.i }]; render(); updateButtons(); $("canvas").focus({ preventScroll: true }); };
+      ul.append(el("li", {}, b, document.createTextNode(`: ${m.from.join(", ")} \u2192 ${m.to.join(", ")}` + (m.to[1] !== m.from[1] ? " (another row)" : ""))));
+    });
+    if (df.moved.length > 20) ul.append(el("li", { class: "muted", text: `... and ${df.moved.length - 20} more moved.` }));
+    df.added.forEach((i) => ul.append(el("li", { class: "dfa", text: `${rs[i].name}: added at ${doc.state.pos[i].join(", ")}` })));
+    df.removed.forEach((r) => ul.append(el("li", { class: "dfr", text: `${r.name}: removed from ${r.at.join(", ")}` })));
+    kids.push(ul);
+  }
+  box.replaceChildren(...kids);
+}
+
 // ---------------------------------------------------------------- wiring
 function setTool(t) {
   tool = t;
@@ -1497,7 +1698,12 @@ function wire() {
   $("pasteNo").onclick = () => { clip = null; highlight(null); renderPaste(); };
   ["mouseenter", "focus"].forEach((ev) => { $("pasteAt").addEventListener(ev, () => previewPaste(true)); $("pasteGo").addEventListener(ev, () => previewPaste(true)); });
   ["mouseleave", "blur"].forEach((ev) => { $("pasteAt").addEventListener(ev, () => previewPaste(false)); $("pasteGo").addEventListener(ev, () => previewPaste(false)); });
-  $("pasteAt").addEventListener("change", () => previewPaste(true));
+  $("pasteAt").addEventListener("change", () => { pastePending = null; renderPasteWarn(); previewPaste(true); });
+  $("diffBtn").onclick = () => toggleDiff();
+  $("armorPrev").checked = armorPrev;
+  $("armorPrev").onchange = () => { armorPrev = $("armorPrev").checked; try { localStorage.setItem(ARMOR_PREV_KEY, armorPrev ? "1" : "0"); } catch (e) { /* private mode */ } render(); refreshScore(); };
+  $("pasteShove").onclick = () => pasteChoice("shove"); $("pasteSkip").onclick = () => pasteChoice("skip");
+  $("pasteAnyway").onclick = () => pasteChoice("anyway"); $("pasteBack").onclick = () => pasteChoice("no");
   $("whatBtn").onclick = runHeat;
   $("whatClear").onclick = () => { clearHeat(); render(); };
   $("whatCancel").onclick = () => { clearHeat(true); render(); renderWhat("Stopped. The score of the layout is not affected."); };
