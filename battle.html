@@ -9,7 +9,16 @@
   <meta name="theme-color" content="#0a0d18">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono&family=IBM+Plex+Sans:wght@400;500;600&family=Pixelify+Sans:wght@500;600&family=Silkscreen&display=swap">
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono&family=IBM+Plex+Sans:wght@400;500;600&family=Pixelify+Sans:wght@500;600&family=Silkscreen&display=swap" media="print" onload="this.media='all'">
+  <noscript><link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono&family=IBM+Plex+Sans:wght@400;500;600&family=Pixelify+Sans:wght@500;600&family=Silkscreen&display=swap"></noscript>
+  <!-- the data this page needs at once: fetched while the scripts load -->
+  <link rel="preload" href="data/top_page.json" as="fetch" crossorigin>
+  <link rel="preload" href="data/ships.json" as="fetch" crossorigin>
+  <link rel="preload" href="data/rooms.json" as="fetch" crossorigin>
+  <link rel="preload" href="data/top_layouts.json" as="fetch" crossorigin>
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" href="icons/icon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="icons/icon-192.png">
   <link rel="stylesheet" href="css/theme.css">
   <link rel="stylesheet" href="css/style.css">
   <link rel="stylesheet" href="css/analyze.css">
@@ -70,7 +79,7 @@
       <section class="panel" id="replayPanel" aria-labelledby="replayTitle">
         <h2 id="replayTitle">Replay one fight</h2>
         <p class="muted">One simulated fight, second by second: the typical one (won by the side that wins most of 60 fights, about their median length).
-          Press Play or drag the slider: the layouts above turn red as rooms take damage, and destroyed rooms are crossed out.</p>
+          Press Play or drag the slider: the layouts above turn red as rooms take damage, destroyed rooms are crossed out, and a dashed gold outline marks the room the enemy is aiming at.</p>
         <div class="toolbar tight replaybar">
           <button type="button" id="replayPlay" aria-pressed="false">Play</button>
           <input type="range" id="replayT" min="0" max="0" step="1" value="0" aria-label="Second of the fight" aria-describedby="replayClock">
@@ -124,13 +133,17 @@
             plus 5% per booster room.</li>
           <li>Lasers, cannons and missiles hit shields first; fighters and boarding do not. Engines shoot down missiles, anti-air shoots down fighters,
             and teleport gates stop boarding, more often the more of them a ship has. Cloak makes some shots miss, radar cancels it.</li>
-          <li>Shots hit a random room. Armor next to that room reduces the damage by the armor's level (Lv16: 22%) times how much of the room's outline touches armor.
-            Rooms that take too much damage stop working (no repairs: no crew), so losing reactors costs power and losing shield rooms costs shields.</li>
+          <li>Each ship aims at one enemy room at a time: weapons first (the strongest first), then shields, then power, then the rest, moving on once it is destroyed.
+            Three shots in four hit the aimed room; the rest hit a random room (big rooms more often). Boarders land anywhere.</li>
+          <li>A hit takes its system damage off the room and the hull; its hull damage goes to the hull only. Every armor tile touching the room adds its armor value
+            (Lv16: 22 each) to the room's defence, and the system damage is cut by defence / (100 + defence), so a room with four Lv16 tiles beside it takes 47% less.
+            A destroyed room passes system damage straight to the hull.</li>
+          <li>A room that uses power has as many HP as power bars (rooms without power: 1 HP per tile). A damaged room works slower, a destroyed one stops
+            (no repairs: no crew), so losing reactors costs power and losing shield rooms costs shields.</li>
           <li>Both ships have the same hull HP (hull HP is not in the data). A fight ends when a hull reaches zero, or after 3 minutes (more hull left wins).</li>
           <li>Each fight scales each side's damage by a random &plusmn;25% for everything not modelled. 2000 fights give the percentage.</li>
-          <li>Armor only cuts the damage a shot does to the room it hits, not the hull damage the shot does too, so in this model armor changes a fight much less than shields or power do (see <i>Armor until it flips</i>).</li>
-          <li>Checks: a ship against itself comes out at about 50% (48-53% for single ships). Across all 4950 pairs of top-100 ships the better-ranked ship wins only 48%
-            of the time: the top 100 run nearly the same rooms, so what separates them (crew, research, play) is exactly what this model leaves out.</li>
+          <li>Armor cuts system damage (most weapons do little pure hull damage), so it keeps rooms working longer and slows hull loss: a ship beats its own copy without armor about 57% of the time (see <i>Armor until it flips</i>).</li>
+          <li>Checks: a ship against itself comes out at about 50% (48-53% for single ships). Across all 4851 pairs of top-100 ships the better-ranked ship wins only about 50% of the time, at every rank gap: the top 100 run nearly the same rooms, so what separates them (crew, research, play) is exactly what this model leaves out.</li>
         </ul>
       </details>
     </div>
@@ -143,5 +156,6 @@
   <script src="js/gamerooms.js"></script>
   <script src="js/top.js"></script>
   <script src="js/battle.js"></script>
+  <script src="js/pwa.js"></script>
 </body>
 </html>

@@ -67,6 +67,14 @@ jobs:
         continue-on-error: true
         run: |
           if [ -f data/top_layouts.json ]; then python3 tools/layout_types_top.py; fi
+      - name: Loadouts and hull galleries
+        # writes data/top_loadouts.json (Loadouts tab, Hull guide gallery and placement consensus); room levels are read
+        # from the fresh PixyShip fetch when there is one
+        continue-on-error: true
+        run: |
+          if [ -f data/top_layouts.json ]; then
+            if [ -f build/top/layouts.json ]; then python3 tools/loadouts_top.py --raw build/top/layouts.json; else python3 tools/loadouts_top.py; fi
+          fi
       - name: Commit if changed
         run: |
           git config user.name "github-actions[bot]"

@@ -85,3 +85,13 @@ table.presetdiff td.changed { color: var(--gold); }
 @media (min-width: 601px) { .paneltabs { gap: 0; } .paneltabs button { padding-inline: 8px; } }
 /* touch-only devices have no keyboard for the shortcuts */
 @media (hover: none) and (pointer: coarse) { #keysBtn { display: none; } }
+
+/* ---- "Why is this room here?" under the layout picture (js/roomwhy.js) ---- */
+.whybox { margin: var(--s2) 0; }
+.whybox label { font-weight: 600; }
+.whybox select { max-width: 100%; }
+#whyOut:not(:empty) { margin-top: 6px; padding: 8px 12px; background: var(--panel2); border-left: 3px solid var(--gold); }
+#whyOut ul { margin: 4px 0 0; padding-left: 18px; }
+#whyOut li { margin: 2px 0; }
+#whyOut p { margin: 4px 0 0; }
+#layoutSvg svg { cursor: pointer; }

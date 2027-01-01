@@ -3,7 +3,9 @@
 //  - each counter works in the right direction: adding engines stops more missiles, Interdictor Gates stop boarders,
 //    anti-air stops craft, more shields soak more lasers, and the ship that gets the counter wins more often
 //  - the rooms use the game's own numbers (data/rooms.json) and the mechanics behave: missiles skip shields, armor
-//    cuts laser damage but not boarders', cloak makes shots miss and radar ends it, power and shields matter
+//    cuts laser damage but not boarders', cloak makes shots miss and radar ends it, power, shields and armor matter
+//  - the fight rules shot by shot: armor stacks, room HP, targeting order, shields soak, hull vs system damage,
+//    destroyed rooms pass damage to the hull, destroyed weapons stop and damaged ones slow down
 // Run: node tools/test_battle.js            (add --rank for the better-ranked ship's win rate over all top-100 pairs)
 "use strict";
 const fs = require("fs"), path = require("path");
@@ -133,10 +135,9 @@ function variant(i, tag, keep) {      // a copy of top-100 layout i with some ro
   ok(more.armorTiles === A.armorTiles + 30 && more.armorCover > A.armorCover && more.armorReduction > A.armorReduction, `withArmor +30: cover ${pct(A.armorCover)} -> ${pct(more.armorCover)}`);
   ok(less.armorCover < A.armorCover && none.armorCover === 0 && none.armorTiles === 0, `withArmor -half: ${pct(less.armorCover)}, none: ${pct(none.armorCover)}`);
   ok(A.rooms.every((x, i) => x !== more.rooms[i]) && Math.abs(BM.fromTop(layouts[0]).armorCover - A.armorCover) < 1e-12, "withArmor copies the rooms (the ship itself is unchanged)");
-  // armor cuts room damage only (not hull damage), so it moves a fight little: a ship against a copy of itself with
-  // all armor gone, and with 30 tiles more (the "Armor until it flips" panel says so)
+  // armor matters: each touching tile adds its value, and it cuts the system damage that also comes off the hull
   const wNone = BM.duel(A, none, 1500, 4).pA, wMore = BM.duel(more, A, 1500, 4).pA;
-  ok(Math.abs(wNone - 0.5) < 0.1 && Math.abs(wMore - 0.5) < 0.1, `armor moves a fight little: ${pct(wNone)} against itself without armor, ${pct(wMore)} with 30 more against itself`);
+  ok(wNone > 0.58 && wMore > 0.52, `armor matters: ${pct(wNone)} against itself without armor, ${pct(wMore)} with 30 more against itself`);
   // the flip point search: the steps it yields and a result in the form the page shows
   const g = BM.armorFlip(A, B, { sims: 200, edgesPerArmor: epa });
   let x, steps = 0;
@@ -160,11 +161,81 @@ function variant(i, tag, keep) {      // a copy of top-100 layout i with some ro
   ok(Math.abs(self.pA - 0.5) < 0.12, `vsMany includes the ship itself near 50% (${pct(self.pA)})`);
 }
 
-// better-ranked ship win rate (for the README), 80 fights per pair
+// ---------------------------------------------------------------- fight rules, one shot at a time
+{
+  const T = BM._t, C = BM.constants;
+  // a small ship: a 2x2 laser with 4 armor tiles beside it (one per side edge... two on top, two below), a reactor, a shield
+  const mini = (armor) => BM.fromTop({ rank: 900 + armor, name: "mini" + armor, ship_name: "x", rooms: [
+    [0, 0, 2, 2, "Laser", "", "Plasma Discharger"], [3, 0, 3, 2, "Reactor", "", "Small Reactor"], [7, 0, 3, 2, "Shield", "", "Shield Generator"],
+    ...[[0, -1], [1, -1], [0, 2], [1, 2]].slice(0, armor).map(([x, y]) => [x, y, 1, 1, "Armor", "", "Armor"])] });
+  const s0 = mini(0), s4 = mini(4), R = T.rng(1);
+  const las = (s) => s.rooms.find((r) => r.role === "laser");
+  const V = s4.armorPct, D4 = las(s4).defBonus + 4 * V * C.ARMOR_SCALE;
+  ok(Math.abs(BM.reduction(las(s4)) - D4 / (100 + D4)) < 1e-9 && BM.reduction(las(s0)) < BM.reduction(las(s4)),
+    `armor stacks: 4 touching tiles of ${V} give ${pct(BM.reduction(las(s4)))} less system damage (none: ${pct(BM.reduction(las(s0)))})`);
+  ok(T.roomHp(las(s4)) === las(s4).power && T.roomHp({ power: 0, w: 3, h: 2 }) === 6 * C.ROOM_HP_PER_TILE, `room HP: a powered room has its power bars (${las(s4).power}), others per tile`);
+  // aim: weapons first, then shields, then reactors
+  const st = T.state(s4, R);
+  ok(st.rooms[T.aimed(st)].r.role === "laser", "targeting: the laser is aimed at first");
+  st.rooms[T.aimed(st)].hp = 0;
+  ok(st.rooms[T.aimed(st)].r.role === "shield", "targeting: then the shield room");
+  st.rooms[T.aimed(st)].hp = 0;
+  ok(st.rooms[T.aimed(st)].r.role === "reactor", "targeting: then the reactor");
+  // one shot: shields soak it, hull damage skips armor, system damage is cut by armor, destroyed rooms pass it to the hull
+  const shoot = (s, shot, prep) => {
+    const att = T.state(s0, T.rng(2)), def = T.state(s, T.rng(3));
+    const aim = C.AIM; C.AIM = 1;
+    if (prep) prep(def);
+    const h0 = def.hull, rm = def.rooms.map((x) => x.hp);
+    T.land(att, def, shot, "laser", 1, T.rng(4), 0, true);
+    C.AIM = aim;
+    return { hull: h0 - def.hull, room: def.rooms.map((x, k) => rm[k] - x.hp), shield: def.shield };
+  };
+  const up = shoot(s4, { sh: 1, sy: 2, t: "Laser" });
+  ok(up.hull === 0 && up.room.every((v) => v === 0) && up.shield === s4.shieldPool - 1, `shields soak a laser shot while up (shield ${s4.shieldPool} -> ${up.shield})`);
+  const noSh = (d) => { d.shield = 0; };
+  const hu = shoot(s4, { hu: 2, t: "Laser" }, noSh), sy4 = shoot(s4, { sy: 2, t: "Laser" }, noSh), sy0 = shoot(s0, { sy: 2, t: "Laser" }, noSh);
+  ok(Math.abs(hu.hull - 2) < 1e-9 && hu.room.every((v) => v === 0), `hull damage goes to the hull only, armor does not cut it (${hu.hull})`);
+  const red = BM.reduction(las(s4));
+  ok(Math.abs(sy4.room[0] - 2 * (1 - red)) < 1e-9 && Math.abs(sy4.hull - 2 * (1 - red) * C.SYSTEM_TO_HULL) < 1e-9 && sy0.room[0] > sy4.room[0],
+    `system damage: room and hull take ${sy4.room[0].toFixed(2)} with armor, ${sy0.room[0].toFixed(2)} without`);
+  const dead = shoot(s4, { sy: 2, ap: 1, t: "Laser" }, (d) => { d.shield = 0; d.rooms.forEach((x) => { x.hp = 0; x.red = red; }); });
+  ok(Math.abs(dead.hull - 2 * (1 - red)) < 1e-9, `a destroyed room passes system damage (not AP) to the hull (${dead.hull.toFixed(2)})`);
+  // a destroyed weapon stops firing; a damaged one fires slower
+  const a1 = T.state(s4, T.rng(5)), d1 = T.state(s0, T.rng(6));
+  a1.rooms.forEach((x) => { x.next = 0; });
+  T.fire(a1, d1, 0, T.rng(7));
+  const fired = a1.stats.fired;
+  const a2 = T.state(s4, T.rng(5)); a2.rooms.forEach((x) => { x.next = 0; if (x.r.role === "laser") x.hp = 0; });
+  T.fire(a2, d1, 0, T.rng(7));
+  ok(fired > 0 && a2.stats.fired === 0, `a destroyed weapon stops firing (${fired} shots -> ${a2.stats.fired})`);
+  const a3 = T.state(s4, T.rng(5)); a3.rooms.forEach((x) => { x.next = 0; if (x.r.role === "laser") x.hp = x.max / 2; });
+  T.fire(a3, d1, 0, T.rng(7)); T.fire(a1, d1, 0.01, T.rng(7));
+  const w1 = a1.weapons[0], w3 = a3.weapons[0];
+  ok(w3.next > w1.next, `a half-destroyed weapon reloads slower (${w1.next.toFixed(1)} s -> ${w3.next.toFixed(1)} s)`);
+}
+{
+  // focused fire: weapons are destroyed more often, and earlier, than with spread shots
+  const aim = BM.constants.AIM;
+  const lost = (a) => { BM.constants.AIM = a; let w = 0, all = 0;
+    for (let i = 0; i < 10; i++) { const r = BM.replay(ships[i], ships[i + 20], { pool: 8 }); all += r.events.length; w += r.events.filter((e) => ["laser", "missile", "craft", "board"].includes(e.role)).length; }
+    return [w / 10, all / 10]; };
+  const [wf, af] = lost(aim), [ws, as] = lost(0);
+  BM.constants.AIM = aim;
+  const dw = BM.duel(ships[0], ships[20], 300, 8);
+  ok(dw.a.weaponsLost > 0 && dw.a.weaponsLost <= dw.a.knocked, `duel counts enemy weapons knocked out (${dw.a.weaponsLost.toFixed(1)} of ${dw.a.knocked.toFixed(1)} rooms)`);
+  ok(wf > ws + 1, `targeting: ${wf.toFixed(1)} weapons destroyed per replay (of ${af.toFixed(1)} rooms), ${ws.toFixed(1)} (of ${as.toFixed(1)}) with shots spread at random`);
+}
+
+// better-ranked ship win rate (for the README), 80 fights per pair, by rank gap
 if (process.argv.includes("--rank")) {
   let w = 0, n = 0;
-  for (let i = 0; i < ships.length; i++) for (let j = i + 1; j < ships.length; j++) { w += BM.duel(ships[i], ships[j], 80).pA; n++; }
-  console.log(`better-ranked ship wins ${pct(w / n)} of ${n} pairs`);
+  const gaps = [[1, 9], [10, 29], [30, 59], [60, 99]], g = gaps.map(() => [0, 0]);
+  for (let i = 0; i < ships.length; i++) for (let j = i + 1; j < ships.length; j++) {
+    const p = BM.duel(ships[i], ships[j], 80).pA, d = ships[j].rank - ships[i].rank, k = gaps.findIndex(([lo, hi]) => d >= lo && d <= hi);
+    w += p; n++; if (k >= 0) { g[k][0] += p; g[k][1]++; }
+  }
+  console.log(`better-ranked ship wins ${pct(w / n)} of ${n} pairs; by rank gap: ` + gaps.map(([lo, hi], k) => `${lo}-${hi}: ${pct(g[k][0] / g[k][1])}`).join(", "));
 }
 console.log(fails ? `${fails} check(s) failed` : "all checks passed");
 process.exit(fails ? 1 : 0);

@@ -182,6 +182,12 @@ function el(tag, attrs, ...kids) {
   kids.forEach((k) => e.append(k));
   return e;
 }
+// a label tied to its input (screen readers read the label with the field; clicking the label focuses it)
+let labelSeq = 0;
+function labelled(text, input) {
+  if (!input.id) input.id = "fld" + ++labelSeq;
+  return [el("label", { text, for: input.id }), input];
+}
 function numField(value, onChange, step) {
   const i = el("input", { type: "number", step: step || "any" });
   i.value = value;
@@ -471,7 +477,7 @@ function buildGrid(containerId, fields, store, step) {
   const box = $(containerId);
   box.innerHTML = "";
   fields.forEach(([key, label]) => {
-    box.append(el("label", { text: label }), numField(store[key], (n) => { store[key] = n; saveSettings(); }, step));
+    box.append(...labelled(label, numField(store[key], (n) => { store[key] = n; saveSettings(); }, step)));
   });
 }
 function buildStructure() {
@@ -480,7 +486,7 @@ function buildStructure() {
   const box = $("structure");
   [["priority_range", "Priority armor sweet spot (low)", 0], ["priority_range", "Priority armor sweet spot (high)", 1],
    ["combat_range", "Combat armor sweet spot (low)", 0], ["combat_range", "Combat armor sweet spot (high)", 1]].forEach(([k, label, i]) => {
-    box.append(el("label", { text: label }), numField(cfgState[k][i], (n) => { cfgState[k][i] = Math.round(n); saveSettings(); }, "1"));
+    box.append(...labelled(label, numField(cfgState[k][i], (n) => { cfgState[k][i] = Math.round(n); saveSettings(); }, "1")));
   });
 }
 function buildWeights() {
@@ -489,7 +495,7 @@ function buildWeights() {
   WEIGHT_GROUPS.forEach(([title, fields]) => {
     box.append(el("div", { class: "wgroup", text: title }));
     const g = el("div", { class: "grid2" });
-    fields.forEach(([key, label]) => g.append(el("label", { text: label }), numField(cfgState.settings[key], (n) => { cfgState.settings[key] = n; saveSettings(); })));
+    fields.forEach(([key, label]) => g.append(...labelled(label, numField(cfgState.settings[key], (n) => { cfgState.settings[key] = n; saveSettings(); }))));
     box.append(g);
   });
 }
@@ -828,6 +834,7 @@ function handle(m, slot) {
         if (engineRestarting) { engineRestarting = false; $("progressText").textContent = $("progressText").textContent.replace(/ \(stopped\)$/, ""); }
         $("status").textContent = "Ready"; $("startBtn").disabled = false;
       }
+      if (typeof PWA !== "undefined") PWA.engineReady();    // keep the Pyodide files for offline use (js/pwa.js)
       break;
     case "log": if (slot === pool[0]) $("status").textContent = m.msg; break;
     case "progress": slot.prog = m; if (running) { $("status").textContent = "Searching..."; showProgress(); } break;
@@ -1287,7 +1294,7 @@ function toolWorker() {
     if (m.type === "ready") toolReady = true;
     if (m.id == null) { if (m.type === "error") { toolFail(m.message); w.terminate(); toolW = null; } return; }
     const p = toolWaiting.get(m.id);
-    if (!p) return;
+    if (!p || /_part$/.test(m.type)) return;          // (progress of a long call, e.g. "many_part")
     toolWaiting.delete(m.id);
     if (m.type === "tool_error" || m.type === "error") p.reject(new Error(friendlyError(m.message))); else p.resolve(m);
   };
@@ -1988,4 +1995,5 @@ restoreMine();
 restoreResults();
 if (!found.length && mine.length) setLayouts([], false);
 updateSavedNote();
-ensurePool(1);
+// the engine (Pyodide, ~10 MB) starts once the page's own data is in, so the first paint does not wait on it
+Promise.all([Top100.load({ page: true }).catch(() => null), GameRooms.load()]).finally(() => { if (!pool.length) ensurePool(1); });

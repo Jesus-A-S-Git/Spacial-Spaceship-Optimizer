@@ -335,7 +335,7 @@ function closestSection(doc) {
   const ex = $("clExample");
   ex.replaceChildren(el("option", { value: "", text: "Choose a top-100 ship..." }), ...lays.slice().sort((x, y) => x.rank - y.rank)
     .map((l) => el("option", { value: String(l.rank), text: `#${l.rank} ${l.name} - ${l.ship_name}` })));
-  $("clHullList").replaceChildren(...(Hulls.search ? Hulls.search("") : []).map((s) => el("option", { value: s.name })));
+  $("clHullList").replaceChildren(...hullOptions(Hulls.search ? Hulls.search("") : []));
   ex.onchange = () => {
     const l = layoutOf(+ex.value);
     if (!l) return;
@@ -346,7 +346,7 @@ function closestSection(doc) {
     closestState.hullId = l.ship_id;
     findClosest();
   };
-  $("clText").addEventListener("input", () => { closestState.exclude = null; ex.value = ""; });
+  $("clText").addEventListener("input", () => { closestState.exclude = null; closestState.hullId = null; ex.value = ""; });
   $("clHull").addEventListener("input", () => { closestState.hullId = null; });
   $("clGo").onclick = findClosest;
   $("clSame").onchange = () => { if ($("clText").value.trim()) findClosest(); };
@@ -378,10 +378,10 @@ async function readPasted(text, hullName, hullId) {
   if (P.skipped.length) warn.push(`${plural(P.skipped.length, "line")} not read.`);
   if (!rooms.length) return { error: "No rooms found in the text. It should look like the optimizer's Copy coordinates: one room per line, \"Name [Type] (3x2) -> x, y\"." };
   const L = { rooms, armor: P.armor, lifts: P.lifts, vents: P.vents };
-  const ships = Hulls.search ? Hulls.search("") : [];
-  // (several hulls can share a name: the example's own hull first)
-  let hull = (hullId != null && ships.find((s) => s.id === hullId && normName(s.name) === normName(hullName))) || ships.find((s) => normName(s.name) === normName(hullName));
-  let guessNote = "";
+  // (several hulls can share a name: the example's own hull, else the one the layout fits; js/analyze.js pickHull)
+  const picked = pickHull(hullName, hullId, L);
+  let hull = picked && picked.hull;
+  let guessNote = picked ? picked.note : "";
   if (!hull && hullName.trim()) warn.push(`No hull named "${hullName.trim()}": guessed one from the layout instead.`);
   if (!hull) {
     const fits = guessHulls(L);
@@ -401,6 +401,7 @@ async function findClosest() {
   const R = await readPasted(text, $("clHull").value, st.hullId);
   if (R.error) { note("bad", (R.warn || []).concat([R.error])); $("clOut").hidden = true; return; }
   $("clHull").value = R.hull.name;
+  st.hullId = R.hull.id;
   const mine = LayoutTypes.features(R.L, R.hull.rows, st.doc);
   if (mine.extra.length) R.warn.push(`Room types no top ship runs are left out of the room mix: ${mine.extra.map(catLabel).join(", ")}.`);
   note("warn", st.exclude != null ? [] : R.warn);
@@ -452,7 +453,7 @@ function renderClosest() {
     el("ul", {}, ...diffs.map((x) => el("li", { text: x.text }))));
   if (l.ship_id !== R.hull.id) box.append(el("p", { class: "muted", text: `A different hull (${l.ship_name}): positions are compared on each hull's own outline, left to right and top to bottom.` }));
   box.append(el("p", {}, galleryLink(l.rank, "Open this layout in Ships & layouts"), document.createTextNode(" "),
-    el("a", { class: "btnlink small", href: optimizerLink(l.ship_id), text: "Open its hull in the optimizer" })));
+    el("a", { class: "btnlink small", href: optimizerLink(l.ship_id), text: "Open its hull in the optimizer" }), document.createTextNode(" "), copyToOptimizer(l)));
 }
 
 // ---------------------------------------------------------------- tab loaders

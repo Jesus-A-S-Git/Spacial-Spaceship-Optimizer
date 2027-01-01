@@ -96,6 +96,7 @@ table.mu .tag { margin-right: 4px; }
 .replayevents li:focus-visible { outline: 2px solid var(--gold); }
 .replayevents .et { min-width: 3.5em; font-variant-numeric: tabular-nums; }
 .ships .layoutbox .dmg { pointer-events: none; }
+.ships .layoutbox .aim { pointer-events: none; stroke: var(--gold); stroke-width: 2.5; stroke-dasharray: 4 3; }
 .fliplist { margin: 8px 0; padding-left: 20px; }
 .fliplist li + li { margin-top: 4px; }
 .allstats { display: grid; grid-template-columns: repeat(auto-fill, minmax(160px, 1fr)); gap: 8px; margin: 8px 0; }

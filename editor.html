@@ -9,7 +9,16 @@
   <meta name="theme-color" content="#0a0d18">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono&family=IBM+Plex+Sans:wght@400;500;600&family=Pixelify+Sans:wght@500;600&family=Silkscreen&display=swap">
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono&family=IBM+Plex+Sans:wght@400;500;600&family=Pixelify+Sans:wght@500;600&family=Silkscreen&display=swap" media="print" onload="this.media='all'">
+  <noscript><link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono&family=IBM+Plex+Sans:wght@400;500;600&family=Pixelify+Sans:wght@500;600&family=Silkscreen&display=swap"></noscript>
+  <!-- the data this page needs at once: fetched while the scripts load -->
+  <link rel="preload" href="data/rooms.json" as="fetch" crossorigin>
+  <link rel="preload" href="data/top_page.json" as="fetch" crossorigin>
+  <link rel="preload" href="data/top_layouts.json" as="fetch" crossorigin>
+  <link rel="preload" href="data/ships.json" as="fetch" crossorigin>
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" href="icons/icon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="icons/icon-192.png">
   <link rel="stylesheet" href="css/theme.css">
   <link rel="stylesheet" href="css/style.css">
   <link rel="stylesheet" href="css/editor.css">
@@ -43,6 +52,7 @@
         <button type="button" id="addVentBtn" class="small" title="Add a vent on a free spot near the selection (E)" aria-keyshortcuts="E" disabled>+ Vent</button>
         <button type="button" id="multiBtn" class="small" aria-pressed="false" title="Tap adds to the selection (or hold Shift)">Multi-select</button>
         <button type="button" id="copyDeckBtn" class="small" title="Copy the deck (the rows the selected rooms cover) to paste it on another deck of the same width (Ctrl+C)" aria-keyshortcuts="Control+C" disabled>Copy deck</button>
+        <label class="inline small armorprev" title="Show at once where the engine would put armor (while you drag too); the engine's own armor replaces it when the score arrives"><input type="checkbox" id="armorPrev" checked> Armor preview</label>
         <span class="zoom">
           <button type="button" id="zoomOut" class="small icon" title="Zoom out (-)" aria-label="Zoom out">&minus;</button>
           <button type="button" id="zoomFit" class="small" title="Fit to the width">Fit</button>
@@ -65,6 +75,10 @@
         <select id="pasteAt" aria-label="Deck to paste on"></select>
         <button type="button" id="pasteGo" class="small primary" aria-keyshortcuts="Control+V">Paste</button>
         <button type="button" id="pasteNo" class="small" aria-label="Forget the copied deck">&times;</button>
+        <div id="pasteWarn" class="pastewarn" hidden role="alert">
+          <span id="pasteWarnText"></span>
+          <span class="toolbar tight"><button type="button" id="pasteShove" class="small primary">Shove</button><button type="button" id="pasteSkip" class="small">Skip</button><button type="button" id="pasteAnyway" class="small">Paste anyway</button><button type="button" id="pasteBack" class="small">Cancel</button></span>
+        </div>
       </div>
       <div id="canvasWrap" class="edwrap fit">
         <svg id="canvas" tabindex="0" role="application" aria-roledescription="layout editor" aria-describedby="selInfo edHelpShort"
@@ -80,17 +94,18 @@
         <summary>How to edit (mouse, touch, keyboard)</summary>
         <ul class="muted">
           <li><b>Move</b>: drag a room, lift or vent; it snaps to whole tiles. Click a piece to select it, Shift+click (or <i>Multi-select</i> on a phone) to add more, and drag one of them to move them all. Drag on an empty spot to select everything in a box.</li>
-          <li><b>Lifts</b>: drag the small bars at the ends of a selected lift to make it longer or shorter, or use the <i>Lift</i> buttons. <i>Draw lift</i>: drag down a free column. <i>+ Lift</i> puts a 3-tile lift on the nearest free spot.</li>
+          <li><b>Lifts</b>: drag either end of a lift (or the small bars of a selected one) to make it longer or shorter, or use the <i>Lift</i> buttons. An end snaps to a deck floor within a tile; while you drag, green end bars are beside a room's floor, orange ones are not (the engine's search cuts such an end off), and small squares mark the decks the lift reaches. <i>Draw lift</i>: drag down a free column. <i>+ Lift</i> puts a 3-tile lift on the nearest free spot.</li>
           <li><b>Vents</b>: with <i>Vents</i>, tap a free tile to add one and a vent to remove it; <i>+ Vent</i> adds one near the selection.</li>
           <li><b>Swap</b>: select two rooms and press <i>Swap</i> (S): each takes the other's floor row, left edges lined up, as in the engine's swap.</li>
-          <li><b>Shove</b>: drop a room on others (or swap two rooms of different widths) and the bar above the layout offers <i>Shove</i> (Enter): the rooms in the way move sideways along their deck into free tiles, as far as needed, and the rooms they bump move on too. It is only offered when the result is legal. While you drag, dashed outlines show where they would go. A room dropped on one other room can also <i>Swap instead</i>.</li>
+          <li><b>Shove</b>: drop a room on others (or swap two rooms of different widths) and the bar above the layout offers <i>Shove</i> (Enter): the rooms in the way move sideways along their deck into free tiles, as far as needed (when the deck is full, to the nearest free spot on the deck above or below), and the rooms they bump move on too. It is only offered when the result is legal. While you drag, dashed outlines show where they would go. A room dropped on one other room can also <i>Swap instead</i>.</li>
           <li><b>Rooms</b>: the <i>Rooms</i> panel lists the room list. <i>+</i> adds one more of a kind on the nearest free spot, <i>&minus;</i> removes one, a game room's name and <i>Add</i> adds any room, <i>Change selected</i> turns the selected room into another. Delete removes the selected rooms too. Room list edits are steps of the history like any other.</li>
-          <li><b>Decks</b>: select a room (or several) and press <i>Copy deck</i> (Ctrl+C): the rows they cover are the deck. Pick another deck of the same width in the bar and press <i>Paste</i> (Ctrl+V): its rooms and vents give way to copies of the copied ones (the room list follows), lifts stay.</li>
+          <li><b>Decks</b>: select a room (or several) and press <i>Copy deck</i> (Ctrl+C): the rows they cover are the deck. Pick another deck of the same width in the bar and press <i>Paste</i> (Ctrl+V): its rooms and vents give way to copies of the copied ones (the room list follows), lifts stay. Copied rooms that would not fit there (on a room reaching into the deck, a lift or resource space) show red, and the bar asks first: <i>Shove</i> the rooms in the way, <i>Skip</i> the copied rooms that do not fit, or <i>Paste anyway</i>.</li>
           <li><b>Keyboard</b> (click the layout or Tab to it): <kbd>]</kbd> / <kbd>[</kbd> next / previous piece, arrows move one tile,
             <kbd>Shift</kbd>+<kbd>&uarr;</kbd>/<kbd>&darr;</kbd> make the selected lift longer at the top / bottom, <kbd>Alt</kbd>+<kbd>&darr;</kbd>/<kbd>&uarr;</kbd> shorter at the top / bottom,
             <kbd>S</kbd> swap, <kbd>Delete</kbd> remove, <kbd>L</kbd> / <kbd>E</kbd> add a lift / vent, <kbd>Ctrl</kbd>+<kbd>A</kbd> all rooms, <kbd>Esc</kbd> clear,
             <kbd>Ctrl</kbd>+<kbd>Z</kbd> / <kbd>Ctrl</kbd>+<kbd>Y</kbd> undo / redo, <kbd>+</kbd> / <kbd>-</kbd> zoom.</li>
-          <li>Red outlines mark what is not legal (checked at once in the page, then by the engine). <b>Armor and bonus rooms are placed by the engine</b> each time it scores; after an edit they are faded until the new score arrives.</li>
+          <li>Red outlines mark what is not legal (checked at once in the page, then by the engine). <b>Armor and bonus rooms are placed by the engine</b> each time it scores. With <i>Armor preview</i> on, dashed gold squares show at once (while you drag too) where the engine would put armor; the engine's own armor replaces them when the score arrives. Off: the old armor is faded until then.</li>
+          <li><b>Compare with opened</b> (History panel): arrows from where rooms were when the layout was opened to where they are now, added rooms green, removed rooms and lifts / vents red, and the score change by term.</li>
         </ul>
       </details>
     </section>
@@ -172,6 +187,8 @@
         <h2 id="histTitle">History</h2>
         <p class="muted">Every edit with its score change. Pick a step to go back to it (later steps stay as redo).</p>
         <ol id="history" class="history"></ol>
+        <div class="toolbar tight"><button type="button" id="diffBtn" class="small" aria-pressed="false" aria-controls="diffBox">Compare with opened</button></div>
+        <div id="diffBox" class="diffbox" hidden aria-live="polite"></div>
       </section>
 
       <section class="panel" aria-labelledby="saveTitle">
@@ -201,5 +218,6 @@
   <script src="js/layoutio.js"></script>
   <script src="js/editorcore.js"></script>
   <script src="js/editor.js"></script>
+  <script src="js/pwa.js"></script>
 </body>
 </html>

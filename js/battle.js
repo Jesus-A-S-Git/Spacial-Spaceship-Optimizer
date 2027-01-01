@@ -21,7 +21,13 @@ const BATTLE_CONSTANTS = {
   HULL_HP: 35,                // [assumed] the same for every ship. Real hull HP is per ship design (ShipDesign Hp), but the
                               // newest design list we could read (2024) stops at level 12, where Titans have 34-35 HP;
                               // level-13/14 hulls (every top-100 ship) are not in it.
-  ROOM_HP_PER_TILE: 1,        // [assumed] room HP per tile it covers (room HP is not in the room designs). No crew repairs.
+  ROOM_HP_PER_TILE: 1,        // [assumed] room HP per tile it covers. Room HP is not in the room designs (data/rooms.json has
+                              // no HP field: see README "Ship vs ship", "Rules"). No crew repairs.
+  ROOM_HP_RULE: "power",      // [assumed] "power": a room that uses power has HP = its power bars (MaxSystemPower [data]), as
+                              // a hit room loses power bars in the game; rooms without power (and "tiles"): ROOM_HP_PER_TILE x tiles
+  DAMAGE_SLOWS: true,         // [assumed] a damaged room that uses power works at its share of HP left (like fewer power bars)
+  SYSTEM_TO_HULL: 1,          // [assumed] share of the system damage a live room takes (after armor) that also comes off the
+                              // hull. Hull damage (HullDamage) always goes to the hull only; AP (DirectSystemDamage) to the room.
   // weapons ---------------------------------------------------------------------------------------------------------
   // Per room [data]: reload, cooldown, volley, volley delay, per-projectile shield / hull / system / AP damage, EMP and
   // fire length. Launchers and hangars fire the ammo the player loads (not in the room design), so they use these
@@ -40,6 +46,13 @@ const BATTLE_CONSTANTS = {
   // x share of the room's outline touching armor x ARMOR_SCALE; damage reduction = D / (100 + D) (YaDc "innate armor").
   // AP (DirectSystemDamage) ignores armor and does not reach the hull from a destroyed room [source: wiki via PSS-BattleStats].
   ARMOR_SCALE: 1.0,           // [assumed] how much of an armor block's value a touching room gets
+  ARMOR_STACK: true,          // [assumed] true: every armor tile touching a room adds its value (D = defence bonus + value x
+                              // touching tiles). false: the old rule, value x share of the outline touching armor.
+  // targeting [assumed]: each ship aims every weapon at one enemy room, picked by role in this order (weapons by damage per
+  // second first, then shields, power ...), and moves to the next once it is destroyed. AIM of the shots hit that room; the
+  // rest land on a random room (bigger rooms more often), like spread and misses. Boarders land in a random room.
+  TARGET_ORDER: ["laser", "missile", "craft", "shield", "board", "reactor", "antiair", "antimissile", "cloak", "antitele", "radar", "booster", "crew", "trap", "other"],
+  AIM: 0.75,
   // Engines [data + source]: each engine's Capacity is its dodge modifier (YaDc "Dodge modifier"). The ship's evasion
   // pool is the sum (x power), refilled every second by the room type's evasion regeneration (official patch notes
   // v0.999.60: Engine 4%, Ship Thrusters 3%). [assumed] how the pool is spent:
@@ -299,7 +312,9 @@ const BattleModel = (() => {
     return s;
   }
   // damage reduction of a room: D / (100 + D), D = own defence bonus + armor value x share of outline touching armor
-  const reduction = (r) => { const D = r.defBonus + r.armorPct * r.cover * C.ARMOR_SCALE; return D > 0 ? D / (100 + D) : 0; };
+  // with ARMOR_STACK, cover x outline length = the number of armor tiles touching the room (each counts once)
+  const armorD = (r) => r.armorPct * r.cover * C.ARMOR_SCALE * (C.ARMOR_STACK ? 2 * (r.w + r.h) : 1);
+  const reduction = (r) => { const D = r.defBonus + armorD(r); return D > 0 ? D / (100 + D) : 0; };
 
   // ---------------------------------------------------------------- the duel
   function rng(seed) {   // mulberry32
@@ -307,27 +322,46 @@ const BattleModel = (() => {
     return () => { a = (a + 0x6d2b79f5) >>> 0; let t = a; t = Math.imul(t ^ (t >>> 15), t | 1); t ^= t + Math.imul(t ^ (t >>> 7), t | 61); return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
   }
   function state(s, R) {
-    const rooms = s.rooms.map((r) => ({ r, hp: C.ROOM_HP_PER_TILE * r.w * r.h, red: reduction(r), emp: 0, fire: 0,
+    const rooms = s.rooms.map((r) => ({ r, hp: roomHp(r), max: roomHp(r), red: reduction(r), emp: 0, fire: 0,
       next: R() * cycle(r), craftHp: 0, craftNext: 0 }));    // random first activation
     const role = () => ({ dmg: 0, stopped: 0, shield: 0, armor: 0, hull: 0 });
     const by = (f) => rooms.filter((x) => f(x.r));
-    return { s, rooms, hull: C.HULL_HP, shield: s.shieldPool, evasion: s.antiMissile * s.powerFactor,
+    // targeting: the rooms this ship's enemy aims at, in TARGET_ORDER (weapons: most damage per second first)
+    const rank = (r) => { const i = C.TARGET_ORDER.indexOf(r.role); return i < 0 ? C.TARGET_ORDER.length : i; };
+    const order = rooms.map((x, k) => k).sort((i, j) => rank(rooms[i].r) - rank(rooms[j].r) || dps(rooms[j].r) - dps(rooms[i].r) || i - j);
+    const area = rooms.reduce((t, x) => t + x.r.w * x.r.h, 0);
+    return { s, rooms, order, area, aim: -1, hull: C.HULL_HP, shield: s.shieldPool, evasion: s.antiMissile * s.powerFactor,
       luck: 1 + (R() * 2 - 1) * C.FIGHT_LUCK, cloakUntil: -1, gateReady: [], snap: null,
       weapons: by((r) => WEAPON_ROLES.has(r.role) && r.reload > 0 && (r.shot || r.craft || r.role === "board")),
       shields: by((r) => r.role === "shield"), engines: by((r) => r.role === "antimissile"),
       antiair: by((r) => r.role === "antiair" && r.shot && r.reload > 0), gates: by((r) => r.role === "antitele"),
       traps: by((r) => r.role === "trap"), cloaks: by((r) => r.role === "cloak"), radars: by((r) => r.role === "radar"),
-      stats: { fired: 0, intercepted: 0, blocked: 0, missed: 0, shield: 0, hull: 0, armor: 0, knocked: 0,
+      stats: { fired: 0, intercepted: 0, blocked: 0, missed: 0, shield: 0, hull: 0, armor: 0, knocked: 0, weaponsLost: 0,
         role: { laser: role(), missile: role(), craft: role(), board: role() } } };
   }
-  const up = (x, t) => x.hp > 0 && x.emp <= t;    // room works (not destroyed, not EMP'd)
+  const roomHp = (r) => (C.ROOM_HP_RULE === "power" && r.power > 0 ? r.power : C.ROOM_HP_PER_TILE * r.w * r.h);
+  const up = (x, t) => x.hp > 0 && x.emp <= t;
+  // how fast a damaged room works (DAMAGE_SLOWS): its share of HP left, at least a quarter, for rooms that use power
+  const health = (x) => (C.DAMAGE_SLOWS && x.r.power > 0 ? Math.max(0.25, x.hp / x.max) : 1);
+  // the room of `def` the enemy aims at now: the first live room in def.order (kept until it is destroyed)
+  function aimed(def) {
+    if (def.aim >= 0 && def.rooms[def.aim].hp > 0) return def.aim;
+    def.aim = -1;
+    for (const k of def.order) if (def.rooms[k].hp > 0) { def.aim = k; break; }
+    return def.aim;
+  }
+  function randomRoom(def, R) {    // bigger rooms are hit more often
+    let u = R() * def.area;
+    for (const x of def.rooms) { u -= x.r.w * x.r.h; if (u < 0) return x; }
+    return def.rooms[def.rooms.length - 1];
+  }    // room works (not destroyed, not EMP'd)
   function powerFactor(st) {     // cached until a room is knocked out
     if (st.snap != null) return st.snap;
     let made = 0, need = 0;
     for (const x of st.rooms) if (x.hp > 0) { if (x.r.role === "reactor") made += x.r.gen; else need += x.r.power; }
     return (st.snap = need ? Math.min(1, made / need / C.POWER_REF) : 1);
   }
-  // one projectile lands on `def`: shields, then a random room (dead rooms pass system damage to the hull), armor
+  // one projectile lands on `def`: shields, then the aimed room (or a random one), armor
   function land(att, def, shot, role, mult, R, t, shieldable) {
     const rs = att.stats.role[role];
     if (shieldable && def.shield > 0 && shot.t !== "Rocket") {
@@ -337,11 +371,15 @@ const BattleModel = (() => {
       att.stats.shield += absorbed; rs.shield += absorbed;
       return sh;
     }
-    const x = def.rooms[Math.floor(R() * def.rooms.length)];
+    if (!def.rooms.length) { def.hull -= ((shot.sy || 0) + (shot.ap || 0) + (shot.hu || 0)) * mult; return 0; }
+    const k = role !== "board" && R() < C.AIM ? aimed(def) : -1;
+    const x = k >= 0 ? def.rooms[k] : randomRoom(def, R);
     const sy = (shot.sy || 0) * mult, ap = (shot.ap || 0) * mult, hu = (shot.hu || 0) * mult;
     const after = sy * (1 - x.red);
+    // a live room takes system (after armor) + AP damage, and SYSTEM_TO_HULL of the system damage + AP also hits the
+    // hull; a destroyed room passes all its system damage (after armor) to the hull, and AP stops there
     const toRoom = after + (x.hp > 0 ? ap : 0);
-    const hull = toRoom + hu;
+    const hull = (x.hp > 0 ? (after + ap) * C.SYSTEM_TO_HULL : after) + hu;
     att.stats.armor += sy - after; rs.armor += sy - after;
     att.stats.hull += hull; rs.hull += hull;
     def.hull -= hull;
@@ -349,7 +387,7 @@ const BattleModel = (() => {
       x.hp -= toRoom;
       if (shot.emp) x.emp = Math.max(x.emp, t + shot.emp);
       if (shot.fire) x.fire = Math.max(x.fire, shot.fire * C.TICKS);
-      if (x.hp <= 0) { att.stats.knocked++; def.snap = null; }
+      if (x.hp <= 0) { att.stats.knocked++; if (WEAPON_ROLES.has(x.r.role)) att.stats.weaponsLost++; def.snap = null; }
     }
     return 0;
   }
@@ -362,7 +400,7 @@ const BattleModel = (() => {
       if (!up(w, t)) continue;
       if (r.role === "craft") { fireCraft(att, def, w, t, R, mult, pf); continue; }
       if (w.next > t) continue;
-      w.next = t + (r.reload / pf) + r.cooldown + (r.shot ? (vol(r.shot) - 1) * (r.shot.vd || 0) : 0);
+      w.next = t + (r.reload / (pf * health(w))) + r.cooldown + (r.shot ? (vol(r.shot) - 1) * (r.shot.vd || 0) : 0);
       const rs = att.stats.role[r.role];
       if (r.role === "board") {
         const dmg = C.BOARD_DMG * mult;
@@ -419,7 +457,7 @@ const BattleModel = (() => {
     for (const x of st.shields) if (x.hp > 0) {
       shieldMax += x.r.cap;
       if (up(x, t) && x.r.reload) {
-        if (x.next <= t) { st.shield += x.r.restore; x.next = t + x.r.reload / pf; }
+        if (x.next <= t) { st.shield += x.r.restore; x.next = t + x.r.reload / (pf * health(x)); }
       }
     }
     st.shield = Math.min(st.shield, shieldMax);
@@ -430,7 +468,7 @@ const BattleModel = (() => {
       if (!up(x, t) || x.next > t) continue;
       const targets = en.weapons.filter((w) => w.r.role === "craft" && w.craftHp > 0);
       if (!targets.length) continue;
-      x.next = t + x.r.reload / pf + x.r.cooldown + (vol(x.r.shot) - 1) * (x.r.shot.vd || 0);
+      x.next = t + x.r.reload / (pf * health(x)) + x.r.cooldown + (vol(x.r.shot) - 1) * (x.r.shot.vd || 0);
       for (let i = 0; i < vol(x.r.shot); i++) {
         const live = targets.filter((w) => w.craftHp > 0);
         if (!live.length) break;
@@ -444,7 +482,7 @@ const BattleModel = (() => {
     if (Math.abs(t - Math.round(t)) < 1e-9) for (const x of st.rooms) if (x.fire > 0) {
       const ap = x.hp > 0 ? x.fire / 500 : 0;
       x.fire = Math.max(0, x.fire - C.TICKS);
-      if (ap) { x.hp -= ap; st.hull -= ap; en.stats.hull += ap; if (x.hp <= 0) { en.stats.knocked++; st.snap = null; } }
+      if (ap) { x.hp -= ap; st.hull -= ap; en.stats.hull += ap; if (x.hp <= 0) { en.stats.knocked++; if (WEAPON_ROLES.has(x.r.role)) en.stats.weaponsLost++; st.snap = null; } }
     }
     // cloak: hide for Capacity ticks every reload + cooldown; enemy radar ends it each time the radar fires
     for (const x of st.cloaks) if (up(x, t) && x.next <= t && st.cloakUntil <= t) {
@@ -460,8 +498,9 @@ const BattleModel = (() => {
     const A = state(a, R), B = state(b, R);
     let t = 0;
     const note = (t) => {
-      const hp = (S) => S.rooms.map((x) => Math.round(100 * Math.max(0, x.hp) / (C.ROOM_HP_PER_TILE * x.r.w * x.r.h)) / 100);
-      trace.samples.push({ t, hull: [Math.max(0, A.hull), Math.max(0, B.hull)], shield: [A.shield, B.shield], hp: [hp(A), hp(B)] });
+      const hp = (S) => S.rooms.map((x) => Math.round(100 * Math.max(0, x.hp) / x.max) / 100);
+      // aim: the room of that ship its enemy aims at (index, -1 = none)
+      trace.samples.push({ t, hull: [Math.max(0, A.hull), Math.max(0, B.hull)], shield: [A.shield, B.shield], hp: [hp(A), hp(B)], aim: [aimed(A), aimed(B)] });
     };
     if (trace) note(0);
     for (; t < C.MAX_TIME; t += C.DT) {
@@ -488,7 +527,7 @@ const BattleModel = (() => {
   function duel(a, b, n, seed) {
     const R = rng(seed == null ? seedOf(a, b) : seed);
     n = n || C.SIMS;
-    const keys = ["fired", "intercepted", "blocked", "missed", "shield", "hull", "armor", "knocked"];
+    const keys = ["fired", "intercepted", "blocked", "missed", "shield", "hull", "armor", "knocked", "weaponsLost"];
     const tot = { a: Object.fromEntries(keys.map((k) => [k, 0])), b: Object.fromEntries(keys.map((k) => [k, 0])) };
     const rk = ["dmg", "stopped", "shield", "armor", "hull"], roles = ["laser", "missile", "craft", "board"];
     const rz = () => Object.fromEntries(roles.map((ro) => [ro, Object.fromEntries(rk.map((k) => [k, 0]))]));
@@ -607,6 +646,7 @@ const BattleModel = (() => {
   }
 
   return { setup, fromTop, fromBuild, learnCategories, measureArmor, duel, reduction, dps, replay, withArmor, armorFlip, vsMany, summarize, get constants() { return C; },
+    _t: { state, land, fire, aimed, rng, roomHp },     // internals, for tools/test_battle.js
     get catalogue() { return catalogue; } };
 })();
 if (typeof module !== "undefined" && module.exports) module.exports = Object.assign(BattleModel, { BATTLE_CONSTANTS });
@@ -767,6 +807,7 @@ if (typeof document !== "undefined") (() => {
       ["Offense", "Shots stopped by the enemy (avg per fight)", fmt(r.a.intercepted + r.a.blocked + r.a.missed, 1), fmt(r.b.intercepted + r.b.blocked + r.b.missed, 1), false, "Missiles / craft shot down, boarding blocked, cloak misses."],
       ["Offense", "Hull damage dealt per minute (simulated)", fmt(dpmEff(r.a), 1), fmt(dpmEff(r.b), 1), true, "What gets through shields and armor."],
       ["Offense", "Enemy rooms knocked out (avg)", fmt(r.a.knocked, 1), fmt(r.b.knocked, 1), true, ""],
+      ["Offense", "Enemy weapon rooms knocked out (avg)", fmt(r.a.weaponsLost, 1), fmt(r.b.weaponsLost, 1), true, "Each ship aims at the enemy's strongest weapons first, then shields and power."],
       ["Defense", "Shield points", fmt(A.shieldPool), fmt(B.shieldPool), true, "Sum of shield rooms' capacity (game data)."],
       ["Defense", "Shield restored per second", fmt(A.shieldRegen * A.powerFactor, 2), fmt(B.shieldRegen * B.powerFactor, 2), true, "Each shield room restores its points every reload (game data)."],
       ["Defense", "Damage soaked by shields (avg)", fmt(r.b.shield, 1), fmt(r.a.shield, 1), true, "Lasers, cannons and craft hit the shield while it is up; missiles and boarders go around it."],
@@ -861,7 +902,10 @@ if (typeof document !== "undefined") (() => {
         const cross = document.createElementNS(SVGNS, "path");
         cross.setAttribute("d", `M${x0 + 2} ${y0 + 2}L${x0 + w - 2} ${y0 + h - 2}M${x0 + w - 2} ${y0 + 2}L${x0 + 2} ${y0 + h - 2}`);
         cross.setAttribute("class", "dead"); cross.setAttribute("stroke", "#fff"); cross.setAttribute("stroke-width", "2"); cross.setAttribute("display", "none");
-        g.append(o, cross);
+        const aim = document.createElementNS(SVGNS, "rect");     // the room the enemy aims at (dashed outline)
+        ["x", "y", "width", "height"].forEach((k) => aim.setAttribute(k, base.getAttribute(k)));
+        aim.setAttribute("class", "aim"); aim.setAttribute("fill", "none"); aim.setAttribute("display", "none");
+        g.append(o, cross, aim);
       }
       return g;
     });
@@ -881,6 +925,8 @@ if (typeof document !== "undefined") (() => {
         const hp = smp.hp[j][q];
         g.querySelector(".dmg").setAttribute("fill-opacity", String(hp >= 1 ? 0 : 0.25 + 0.6 * (1 - hp)));
         g.querySelector(".dead").setAttribute("display", hp <= 0 ? "inline" : "none");
+        const aim = g.querySelector(".aim");
+        if (aim) aim.setAttribute("display", smp.aim && smp.aim[j] === q && !end ? "inline" : "none");
       });
     });
     const cur = $("replayChart").querySelector(".cursor");
@@ -923,7 +969,7 @@ if (typeof document !== "undefined") (() => {
       el("span", { class: "et", text: fmt(e.t) + " s" }), el("span", { class: "tag " + (e.side === "a" ? "ta" : "tb"), text: who(e.side) }),
       document.createTextNode(` ${e.name} destroyed`)));
     if (r.events.length > 60) evs.push(el("li", { class: "muted", text: `... and ${r.events.length - 60} more.` }));
-    if (!r.events.length) evs.push(el("li", { class: "muted", text: "No room was destroyed: every hit spread over the rooms (rooms have 1 HP per tile here)." }));
+    if (!r.events.length) evs.push(el("li", { class: "muted", text: "No room was destroyed: the shields held, or the hull went first." }));
     $("replayEvents").replaceChildren(...evs);
     $("replayEvents").querySelectorAll("li[data-t]").forEach((li) => { li.tabIndex = 0; li.onclick = () => { const k = r.samples.findIndex((s) => s.t >= +li.dataset.t - 1e-9); showReplayAt(k < 0 ? r.samples.length - 1 : k); }; li.onkeydown = (e) => { if (e.key === "Enter") li.onclick(); }; });
     showReplayAt(r.samples.length - 1);
@@ -992,7 +1038,7 @@ if (typeof document !== "undefined") (() => {
     else items.push(`${nm(u.side)} (wins ${pct(res.start[u.side])} now) is not favoured even with ${u.curve[u.curve.length - 1][0]} more armor tiles: armor alone does not turn this fight here.`);
     if (f.k != null) items.push(`${nm(f.side)} stays favoured until it loses about ${-f.k} of its ${S[f.side].armorTiles} armor tiles.`);
     else if (S[f.side].armorTiles) items.push(`${nm(f.side)} stays favoured even with no armor at all (all ${S[f.side].armorTiles} tiles gone).`);
-    items.push(`In this model armor cuts the damage shots do to rooms (${pct(A.armorReduction)} on average for A, ${pct(B.armorReduction)} for B) but not their hull damage, so it moves fights much less than shields or power.`);
+    items.push(`In this model armor cuts the damage shots do to rooms (${pct(A.armorReduction)} on average for A, ${pct(B.armorReduction)} for B) and, as system damage also reaches the hull, some of the hull loss too.`);
     $("flipMsg").textContent = `${res.sims} fights per step.`;
     const chart = el("div", { class: "flipchart" });
     chart.innerHTML = flipChart(res);
