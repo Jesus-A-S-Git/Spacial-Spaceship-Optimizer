@@ -972,11 +972,11 @@ optimizer learned:
   about 6 s for 99 ships). A scatter plot (log-scaled score, hover or tap a dot, arrow keys, *Show as a table*) shows
   score against rank or trophies, or score per room; *Mark a hull* picks out one hull's ships. Spearman's rho with a
   5000-shuffle permutation test, over all ships and within hulls flown by 4+ players (shuffled only inside each hull,
-  so the hull and room list do not stand in for rank). On the current data there is **no link**: rho +0.04 with rank
-  (p 0.70), +0.04 with trophies, -0.04 within hulls (9 hulls, 69 ships). The page says so plainly: rank depends on crew,
+  so the hull and room list do not stand in for rank). On the current data there is **no link**: rho +0.02 with rank
+  (p 0.85), +0.02 with trophies, -0.10 within hulls (9 hulls, 69 ships). The page says so plainly: rank depends on crew,
   room levels, research and how the player fights, none of which the layout score sees. *Which parts of the score go
   with rank* tests each score term (with q-values): better-ranked ships lose more points to armor outside a room's
-  range (rho -0.33, q 0.02), the only clear one; they do not score better in sum.
+  range (rho -0.30, q 0.02), the only clear one; they do not score better in sum.
 * `tools/insights_top.py` runs in the Action after the loadouts (`--only planner,digest,score` picks parts).
   `PYTHONHASHSEED=0 python3 tools/test_insights.py` and `node tools/test_insights.js` check it.
 * **Download CSV** (above every table): the table as shown (current filter and view), UTF-8 with a BOM so
