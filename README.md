@@ -865,6 +865,7 @@ than the baseline`, or `RESULT: REGRESSION` and exit status 1 when the mean scor
 - `--only 8,14` runs only those ranks (for looking into one ship).
 - `python3 tools/test_engine_moves.py` (a few seconds) checks that the moves that reshape a full hull (open a lift
   column, split or merge lifts, vent gaps) and every other search move keep real top-100 layouts legal.
+- `python3 tools/test_engine_speed.py` (about a minute) checks that the speed-ups below change no result.
 - Unused open tiles and the longest empty run are reported per ship and compared too. Top-100 ships fill their hull,
   so the standard benchmark leaves only ~2.6 unused tiles per run; to measure layouts with spare space, set
   `BENCH_DROP=6` (drop every 6th non-priority room) and `BENCH_BONUS=1` (bonus fillers on, as on the page).
@@ -872,6 +873,34 @@ than the baseline`, or `RESULT: REGRESSION` and exit status 1 when the mean scor
   engine (`BENCH_SRC=old_ship_layout_finder.py`) and the new one at the same time, each with half the cores, e.g.
   `--seconds 45 --rounds 2 --jobs 2`. `--rounds` runs like the page: rounds of `--seconds`, each continuing from
   the best layouts found so far.
+
+### Faster scoring (same results)
+
+Most of the search time goes into scoring layouts that are then thrown away. Two shortcuts make this cheaper
+without changing any result:
+
+- **Score bound.** The slow part of a score is the crew walking: every shortest path between every pair of combat
+  rooms. Everything else (armor, space, patterns, lifts, vents) is scored first. Walking can only cost points, and
+  a trip is never shorter than the straight line (across, plus `1 + LIFT_COST` per row up); cut-off rooms are
+  counted exactly from the walking graph. When even that best case leaves the layout below the score it must
+  beat, the paths are skipped. The hill climbs (polish, every small hand edit, same-size swaps, close-up moves,
+  vent pruning) use it directly. The annealing uses it too: it draws the same random number as before, and it
+  only needs the exact score when the bound alone would still accept the layout. So every decision and every
+  random number stays the same. The bound is off when a walking weight is negative or `VENT_LINK_COST` is below
+  1; `BOUND_PRUNE = False` turns it off.
+- **Faster shoving.** `legalize` (it shoves rooms apart after a move) checks only what a shove can change, and
+  stops at once when nothing overlaps.
+
+Measured with `tools/benchmark_top.py --ships 4 --restarts 6 --seed 1,2,3 --configs top`: all 12 runs give exactly
+the same layouts and scores as before, in 24% less time (2444 s instead of 3201 s). A layout scored in full costs
+the same as before; one the bound rejects costs about a third less, and in the hill climbs most are rejected. In
+the page this means more search in the same seconds: in time mode (`--ships 6 --seconds 40 --configs top --seed
+1,2`, old and new engine side by side) the mean score rose from -259 to -178, better on 8 of 12 runs.
+
+One more exhaustive small-edit pass on these 12 finished layouts (every room moved to a free spot or nudged 1-3
+tiles, every swap, every lift and vent edit, until nothing helps) gains nothing: the clean-up already leaves a
+layout that no single hand edit improves, when it has the time to finish (the benchmark gives it that time; a
+short page run may not, and there the speed-up helps).
 
 Resource space: only resource rooms may sit on `r` tiles (lifts, vents, armor and filler never do). With
 *Resource rooms may also use normal x tiles* (`RESOURCE_ANYWHERE`, on by default) a resource room may also sit on

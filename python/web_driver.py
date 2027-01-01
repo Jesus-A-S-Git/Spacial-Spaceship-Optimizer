@@ -1328,7 +1328,7 @@ def suggest_edits(cfg_json, source_path, emit_fn):
             if k in seen:
                 continue
             seen.add(k)
-            sc = m.score_only(cand)
+            sc = m.score_only(cand, base[0] + 1e-6)
             if sc <= base[0] + 1e-6:
                 continue
             rr = m.finalize_again(cand)
