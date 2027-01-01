@@ -101,7 +101,7 @@ const BattleModel = (() => {
       const lv = (r) => (r.levels || [0, 0])[1];
       const r = ok.reduce((a, b) => (lv(b) > lv(a) ? b : a));
       const d = { type: r.type, category: r.category || "", power: r.power || 0, powerGen: r.powerGen || 0,
-        capacity: r.capacity || 0, w: r.w, h: r.h, level: lv(r), name: k, combatFrom: null };
+        capacity: r.capacity || 0, w: r.w, h: r.h, level: lv(r), name: k, display: String(r.name).replace(/\s+Lv\s*\d+$/i, "").trim(), combatFrom: null };
       // combat stats: this level's, else the highest level of the family that has them (older API data may stop
       // below the newest levels), else the type's typical design (filled in below)
       const src = COMBAT.some((c) => c in r) ? r : ds.filter((x) => COMBAT.some((c) => c in x)).sort((a, b) => lv(b) - lv(a))[0];
@@ -245,6 +245,36 @@ const BattleModel = (() => {
     rooms.forEach((r) => { r.cover = shielded.includes(r) ? cover : 0; r.armorPct = armorPct; });
     return finish({ id: "mine", label: "My build (optimizer page)", ship: cfg.hullName || "your hull", rank: null, rooms,
       armorTiles: armorN, armorPct, placed: false });
+  }
+  // an optimizer layout (own tab, project tab, search history entry, or a pasted one read by js/layoutio.js):
+  // rooms {name, cat, x, y, w, h} with positions, armor [[x, y]]. Room names are the user's ("Laser #2"): a name the
+  // game data knows uses its design, any other the most used top-100 room of its page category (like fromBuild).
+  function fromLayout(l, id, label) {
+    const rooms = [], armor = (l.armor || []).map(([x, y]) => [+x, +y]);
+    (l.rooms || []).forEach((r) => {
+      const nm = String(r.label || r.name || "").replace(/\s*#\s*\d+$/, "").trim();
+      const d = design(nm, "");
+      const w = +r.w || 1, h = +r.h || 1;
+      if (d) { rooms.push(mkRoom(nm, d.type, +r.x, +r.y, w, h)); return; }
+      const t = catMedian[r.cat];
+      const m = t ? mkRoom(t.name, t.type, +r.x, +r.y, w, h) : mkRoom(nm, CAT_TYPE[r.cat] || "Other", +r.x, +r.y, w, h);
+      m.name = nm; m.known = false;
+      rooms.push(m);
+    });
+    const a = design("Armor", "Wall"), armorPct = a ? a.capacity : 0;
+    applyArmor(rooms, armor, armorPct);
+    return finish({ id, label, ship: l.hullName || "your hull", rank: null, rooms, armorTiles: armor.length, armorPct, placed: true });
+  }
+  // a copy of ship s with room k replaced by the design `name` (same place, same armor around it)
+  function swapRoom(s, k, name) {
+    const d = design(name, "");
+    if (!d || !s.rooms[k]) return null;
+    const old = s.rooms[k];
+    const rooms = s.rooms.map((r) => Object.assign({}, r));
+    const m = mkRoom(d.display || name, d.type, old.x, old.y, old.w, old.h);
+    m.cover = old.cover; m.armorPct = old.armorPct;
+    rooms[k] = m;
+    return finish(Object.assign({}, s, { id: s.id + "@" + k + ">" + base(name), rooms }));
   }
   // typical room per page category, from the top-100 ships (the most used room family of that category)
   function learnCategories(layouts, catOfFn) {
@@ -645,7 +675,7 @@ const BattleModel = (() => {
     return { n: rows.length, avg, wins, even, worst: sorted.slice(0, 3), best: sorted.slice(-3).reverse() };
   }
 
-  return { setup, fromTop, fromBuild, learnCategories, measureArmor, duel, reduction, dps, replay, withArmor, armorFlip, vsMany, summarize, get constants() { return C; },
+  return { setup, fromTop, fromBuild, fromLayout, swapRoom, learnCategories, measureArmor, duel, reduction, dps, replay, withArmor, armorFlip, vsMany, summarize, get constants() { return C; },
     _t: { state, land, fire, aimed, rng, roomHp },     // internals, for tools/test_battle.js
     get catalogue() { return catalogue; } };
 })();
@@ -1156,6 +1186,11 @@ if (typeof document !== "undefined") (() => {
     $("mineNote").textContent = mine ? "\"My build\" uses the room list and armor count saved by the optimizer page in this browser."
       : "Tip: build a room list on the optimizer page and it shows up here as \"My build\".";
     run();
+    // the tournament, loadout tuner and model rules panels (js/battlelab.js) use the ships and the fight above
+    window.BattlePage = { layouts, ships, sides, shipOf, roomsJson, analysis: top.analysis, get mine() { return mine; },
+      get edgesPerArmor() { return edgesPerArmor; }, rerun() { resetFlip(); resetAll(); lastPair = ""; run(); },
+      pick(a, b) { if (a) sides.a = a; if (b) sides.b = b; $("findA").value = $("findB").value = ""; fillSelect("a"); fillSelect("b"); run(); } };
+    document.dispatchEvent(new Event("battleready"));
   }).catch((e) => {
     console.error(e);
     $("loadMsg").classList.add("error");

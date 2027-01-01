@@ -124,6 +124,100 @@
         <div id="allOut" class="tablewrap allwrap"></div>
       </section>
 
+      <div id="labPanels" hidden>
+      <section class="panel" id="tourPanel" aria-labelledby="tourTitle">
+        <h2 id="tourTitle">Tournament</h2>
+        <p class="muted">Pick ships and every one fights every other one (a round robin). The standings rank them by an Elo-style rating
+          fitted to all the results; &plusmn; is a 95% range from the number of fights. The fights run in the background, so the page stays usable.</p>
+        <div class="tourpick">
+          <div>
+            <h3>Top 100</h3>
+            <div class="toolbar tight">
+              <button type="button" id="tourTop10" class="small">Top 10</button><button type="button" id="tourTop25" class="small">Top 25</button>
+              <button type="button" id="tourTopAll" class="small">All top 100</button><button type="button" id="tourAB" class="small">A and B</button>
+            </div>
+            <input type="search" id="tourFind" placeholder="Search rank, player or hull" autocomplete="off" aria-label="Search the top 100">
+            <select id="tourPick" size="5" multiple aria-label="Top-100 ships to add"></select>
+            <button type="button" id="tourAdd" class="small">Add selected</button>
+          </div>
+          <div>
+            <h3>Yours</h3>
+            <select id="tourOwn" aria-label="Your layouts from the optimizer page" aria-describedby="tourOwnNote"></select>
+            <button type="button" id="tourOwnAdd" class="small">Add</button>
+            <p id="tourOwnNote" class="muted"></p>
+            <details class="paste">
+              <summary>Paste a layout</summary>
+              <label for="tourPaste" class="muted">Copy coordinates text (optimizer or layout editor) or a downloaded layout file's text:</label>
+              <textarea id="tourPaste" rows="5" spellcheck="false"></textarea>
+              <div class="toolbar tight"><input type="text" id="tourPasteName" placeholder="Name (optional)" aria-label="Name of the pasted layout" maxlength="60">
+                <button type="button" id="tourPasteAdd" class="small">Add pasted layout</button></div>
+              <p id="tourPasteMsg" class="muted" role="status"></p>
+            </details>
+          </div>
+        </div>
+        <h3>In the tournament</h3>
+        <div id="tourList" class="chips" aria-live="polite"></div>
+        <div class="toolbar tight">
+          <label for="tourN">Fights per pair</label>
+          <select id="tourN"><option value="50">50</option><option value="100" selected>100</option><option value="200">200</option><option value="500">500</option></select>
+          <button type="button" id="tourClear" class="small">Clear list</button>
+          <button type="button" id="tourBtn" class="primary">Run the tournament</button><button type="button" id="tourCancel" class="small" hidden>Cancel</button>
+          <span id="tourMsg" class="muted" role="status"></span>
+        </div>
+        <p id="tourEst" class="muted"></p>
+        <div id="tourOut" hidden>
+          <div class="toolbar tight"><button type="button" id="tourCsv" class="small">Export CSV</button></div>
+          <div id="tourStand" class="tablewrap allwrap"></div>
+          <h3>Head to head</h3>
+          <p class="muted">Each row is a ship in standings order; a cell is how often it beats the column ship. Hover or tap a cell for the numbers.</p>
+          <div class="heatwrap"><canvas id="tourHeat" role="img"></canvas></div>
+          <div class="legend heatkey" aria-hidden="true"><span><i style="background:rgb(255,154,77)"></i>Row ship loses</span><span><i style="background:rgb(52,60,86)"></i>Even</span><span><i style="background:rgb(92,180,255)"></i>Row ship wins</span></div>
+          <p id="tourHeatRead" class="muted" aria-live="polite">&nbsp;</p>
+          <details id="tourMatrix"><summary>Head to head as a table</summary><div id="tourMatrixBody" class="tablewrap free"></div></details>
+          <div class="tourlists">
+            <div><h3>Most lopsided</h3><ol id="tourLop"></ol></div>
+            <div><h3>Against the ratings</h3><p class="muted">Pairs whose result is furthest from what the two ratings predict (beyond the noise): counters.</p><ol id="tourSur"></ol></div>
+          </div>
+        </div>
+      </section>
+
+      <section class="panel" id="tunePanel" aria-labelledby="tuneTitle">
+        <h2 id="tuneTitle">Loadout tuner for ship A</h2>
+        <p class="muted">Tries one change at a time on ship A: a room swapped for another room of the same size that top-100 ships build
+          (a laser for a missile launcher, a shield for a reactor ...), or armor tiles added or removed. Then it ranks the changes by how many
+          more fights A wins.</p>
+        <div class="toolbar tight">
+          <label for="tuneVs">Against</label>
+          <select id="tuneVs"><option value="b">Ship B</option><option value="top10" selected>The top 10</option><option value="top100">All top 100</option></select>
+          <label for="tuneN">Fights per change</label>
+          <select id="tuneN"><option value="300">300 (quick, rough)</option><option value="1000" selected>1000</option><option value="3000">3000 (slow, sharper)</option></select>
+          <button type="button" id="tuneBtn" class="primary">Tune ship A</button><button type="button" id="tuneCancel" class="small" hidden>Cancel</button>
+          <span id="tuneMsg" class="muted" role="status"></span>
+        </div>
+        <p id="tuneEst" class="muted"></p>
+        <div id="tuneOut" aria-live="polite"></div>
+      </section>
+
+      <section class="panel" id="rulesPanel" aria-labelledby="rulesTitle">
+        <h2 id="rulesTitle">Model rules and assumptions</h2>
+        <p class="muted">Move an assumption to see how much a result depends on it. The sensitivity check fights A against B across each
+          assumption's range.</p>
+        <div id="assume" class="assumegrid"></div>
+        <div class="toolbar tight">
+          <button type="button" id="assumeReset" class="small">Back to defaults</button>
+          <button type="button" id="sensBtn" class="primary">Sensitivity of A vs B</button><button type="button" id="sensCancel" class="small" hidden>Cancel</button>
+          <span id="sensMsg" class="muted" role="status"></span>
+        </div>
+        <p id="assumeNote" class="muted" aria-live="polite"></p>
+        <div id="sensOut" aria-live="polite"></div>
+        <details class="rules">
+          <summary>Every rule of the model</summary>
+          <p id="rulesCount" class="muted"></p>
+          <div id="rulesTable" class="tablewrap free"></div>
+        </details>
+      </section>
+      </div>
+
       <details class="panel how">
         <summary>How the estimate works</summary>
         <ul class="muted">
@@ -156,7 +250,11 @@
   <script src="js/hulls.js"></script>
   <script src="js/gamerooms.js"></script>
   <script src="js/top.js"></script>
+  <script src="js/layoutio.js"></script>
   <script src="js/battle.js"></script>
+  <script src="js/battletour.js"></script>
+  <script src="js/battletune.js"></script>
+  <script src="js/battlelab.js"></script>
   <script src="js/pwa.js"></script>
 </body>
 </html>

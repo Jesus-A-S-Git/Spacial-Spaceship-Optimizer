@@ -51,6 +51,10 @@ ship-optimizer-site/
 │   ├── analyzeloadouts.js       Top 100 page: Loadouts tab, hull gallery, Copy to optimizer links, Download CSV
 │   ├── analyzeinsights.js       Top 100 page: Room list planner, What changed and Score vs rank tabs
 │   ├── battle.js                Ship vs ship page and its mock battle model
+│   ├── battletour.js            Ship vs ship: tournament standings, ratings, CSV, your stored layouts
+│   ├── battletune.js            Ship vs ship: loadout tuner, model rules, assumptions, sensitivity
+│   ├── battlelab.js             Ship vs ship: the tournament, tuner and rules panels
+│   ├── battleworker.js          Ship vs ship: worker that runs the long fights
 │   ├── editorcore.js            Layout editor logic: rooms in engine order, edits, legality checks, undo / redo, setup signatures,
 │   │                            room list edits, shoves, deck copy / paste, What if spots
 │   ├── editor.js                Layout editor page: drawing, mouse / touch / keyboard, live score, suggestions, save / send
@@ -103,7 +107,7 @@ ship-optimizer-site/
 │   ├── test_insights.py         checks insights_top.py (typical lists, variants, digest, score vs rank, the data files)
 │   ├── test_insights.js         checks the optimizer's room-list links (#rooms=) for every hull in top_planner.json
 │   ├── test_top_paths.py        checks how top layouts are read (one-tile lifts, stacked vents, command rooms, power band)
-│   ├── test_battle.js           checks the Ship vs ship mock model
+│   ├── test_battle.js           checks the Ship vs ship mock model, tournament, tuner and sensitivity
 │   ├── test_projects.js         checks projects (round trip, strict import of untrusted files, storage) and presets
 │   ├── test_editor.js           checks the Layout editor logic (moves, swaps, lifts, vents, undo / redo, legality vs the engine, score terms)
 │   ├── test_pwa.js              checks sw.js in a fake browser (install list, network first, stale-while-revalidate, offline)
@@ -1297,6 +1301,53 @@ and the page says so.
 ship, 200 fights each (`BattleModel.vsMany`), filled in as it goes. It shows the average win share, how many it is
 favoured against and how many are about even, the hardest and easiest opponents, and a table to sort by rank, player,
 hull, win share or fight length; a row makes that ship B. #1 comes out favoured against 54 of the other 98, average 59%.
+
+**Tournament** (below the top-100 table; `js/battletour.js`, page part `js/battlelab.js`). Pick ships and every one
+fights every other one (a round robin). Add top-100 ships (Top 10, Top 25, all top 100, ships A and B, or any from the
+search list), your own layouts from the optimizer page in this browser (own layout tabs, the tabs of your projects,
+search history, and My build), or paste a layout (the Copy coordinates text of the optimizer or the layout editor, or a
+downloaded layout file; read by `js/layoutio.js`). Room names the game data does not know fight as the most used
+top-100 room of their category. Choose 50 to 500 fights per pair; the page shows the fights and the time before you start.
+The results:
+
+- **Standings**: matchups won / lost / even (within 2 points of 50%), the share of fights won with its 95% range, and an
+  Elo-style rating with its 95% range. The rating is a Bradley-Terry fit to every fight (400 points = 10 to 1 odds); each
+  ship also gets two fights against a 1500 ghost, so a ship that wins everything still has a finite rating. The ranges
+  only count the noise of the number of fights, not the model's assumptions.
+- **Head to head**: a heatmap of each ship's win share against every other (rows in standings order; blue = the row ship
+  wins, orange = it loses, grey = even). Hover or tap a cell for its numbers; a click on two top-100 ships fights them
+  above. The same numbers as a table under "Head to head as a table".
+- **Most lopsided** pairs, and **Against the ratings**: pairs whose result is further from what the two ratings predict
+  than the noise allows (counters, rock-paper-scissors).
+- **Export CSV**: the standings and the whole matrix (cells that start with = + - @ get a leading ' so a spreadsheet does
+  not run them).
+
+The top 10 with two own layouts (12 ships, 66 pairs, 50 fights each) takes about 2.5 s; all top 100 at 100 fights per
+pair (495,000 fights) takes a few minutes.
+
+**Loadout tuner for ship A** (`js/battletune.js`). It tries one change at a time on ship A: each room with a combat job
+swapped for a room of the same size that top-100 ships build (up to 6 per room, 60 in all, changes of job first: a laser
+for a missile launcher, a shield for a reactor ...), and 5, 10 or 20 armor tiles added or removed. Each change fights
+ship B, the top 10 or all of the top 100 (300, 1000 or 3000 fights per change, spread over the opponents), with the
+same seeds as the ship as it is, so both meet the same luck. The table ranks the changes by the gain in percentage
+points of fights won, with a 95% range from the binomial error of both numbers (on the safe side, as the same luck makes
+the real error smaller), and says "better", "worse" or "within noise". The best six are then run again with 4x the fights
+and fresh luck ("Check"). A plain note says how many fights a 3-point gain needs to stand out (about 2,100). At 300
+fights per change against the top 10 it takes about 10 s.
+
+**Model rules and assumptions.** Three assumptions have sliders: the aim share (`AIM`, 40-100%), the room HP rule
+(power bars or 1 per tile) and the system-to-hull share (`SYSTEM_TO_HULL`, 0-1.5). A change re-runs the fight above at
+once (and clears the flip point and top-100 table); the tournament and the tuner use the values when they start. They are
+not saved. **Sensitivity of A vs B** fights A against B 1000 times at each setting: each assumption over its range with the
+others as set, and the 8 mixes of the range ends (18 settings, a few seconds). It shows A's win share at each setting
+with its 95% range, the spread, and whether the favourite changes. #1 against #10 ranges from 27% to 69%: such a result
+depends on the assumptions. **Every rule of the model** lists the 28 rules with their source (game data, a named source,
+or assumed) and the constants each uses, with their values now; `tools/test_battle.js` checks that every constant in
+`BATTLE_CONSTANTS` has a rule.
+
+The long runs use a pool of up to 4 workers (`js/battleworker.js`, one fewer than the processor's cores), so the page
+stays responsive; Cancel stops them. Where workers cannot start (a page opened from a file), the fights run on the page
+in short slices.
 
 The **Weapon matchups** table shows, per weapon type, how much of its damage the enemy's counter stopped (dodged, shot
 down, blocked, soaked by shields or lost to cloak).

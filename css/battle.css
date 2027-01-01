@@ -112,3 +112,52 @@ table.alltable .sortbtn { background: none; border: 0; box-shadow: none; padding
   table.alltable td { white-space: normal; }
   table.alltable th:nth-child(3), table.alltable td:nth-child(3) { display: none; }
 }
+/* tournament, loadout tuner, model rules (js/battlelab.js) */
+.tourpick { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--s5); }
+.tourpick > div { display: flex; flex-direction: column; gap: 6px; min-width: 0; align-items: flex-start; }
+.tourpick select, .tourpick input[type=search], .tourpick textarea, .tourpick details { width: 100%; }
+.tourpick h3, #tourPanel h3 { margin: 6px 0 2px; font: 600 var(--fs-md)/1.3 var(--font-body); }
+.tourpick textarea { font: var(--fs-xs)/1.4 var(--font-mono); }
+.tourpick .paste summary { cursor: pointer; }
+.chip.entrant { display: inline-flex; align-items: center; gap: 4px; font-size: var(--fs-sm); }
+.chip .chipx { min-height: 0; padding: 0 6px; line-height: 1.4; background: none; box-shadow: none; border: 0; color: var(--muted); cursor: pointer; font-size: 15px; }
+.chip .chipx:hover, .chip .chipx:focus-visible { color: var(--text); }
+#tourList { max-height: 180px; overflow: auto; }
+.pm { color: var(--muted); font-size: var(--fs-xs); white-space: nowrap; }
+.heatwrap { overflow: auto; max-width: 100%; }
+#tourHeat { display: block; cursor: crosshair; touch-action: manipulation; }
+.heatkey { margin: 6px 0 0; }
+table.matrix th, table.matrix td { padding: 2px 4px; font-size: var(--fs-xs); }
+.tourlists { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--s5); }
+.tourlists ol { padding-left: 22px; margin: 4px 0; font-size: var(--fs-sm); }
+.tourlists li + li { margin-top: 3px; }
+table.tunetable tr.v-better td:nth-child(4) { color: var(--good); }
+table.tunetable tr.v-worse td:nth-child(4) { color: var(--bad); }
+table.tunetable td:first-child { min-width: 14em; }
+.assumegrid { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 10px var(--s5); margin: 8px 0; }
+.assume { display: grid; grid-template-columns: 1fr auto; gap: 4px 8px; align-items: center; }
+.assume label { font-weight: 600; }
+.assume input[type=range], .assume select { grid-column: 1 / -1; width: 100%; accent-color: var(--accent); }
+.assume output { grid-row: 1; grid-column: 2; font-variant-numeric: tabular-nums; color: var(--gold); }
+.assume .muted { grid-column: 1 / -1; font-size: var(--fs-xs); }
+table.senstable tr.now td { font-weight: 600; background: var(--panel2); }
+table.senstable td.strip { min-width: 160px; width: 40%; }
+.strip .track { position: relative; display: block; height: 14px; background: var(--well); box-shadow: inset 0 0 0 1px var(--border); }
+.strip .track i { position: absolute; top: 0; bottom: 0; display: block; }
+.strip .half { left: 50%; width: 0; border-left: 1px dashed var(--gold); }
+.strip .err { top: 5px; bottom: 5px; background: var(--sa); opacity: .45; }
+.strip .dot { width: 8px; height: 8px; top: 3px; margin-left: -4px; border-radius: 50%; background: var(--sa); box-shadow: 0 0 0 2px var(--well); }
+.rules summary { cursor: pointer; font-weight: 600; }
+table.rulestable td { vertical-align: top; font-size: var(--fs-sm); }
+table.rulestable td.vals { font-size: var(--fs-xs); min-width: 12em; overflow-wrap: anywhere; }
+.src { display: inline-block; padding: 0 6px; font-size: var(--fs-xs); white-space: nowrap; box-shadow: inset 0 0 0 1px var(--border); }
+.src-data { color: var(--good); }
+.src-source { color: var(--accent); }
+.src-assumed { color: var(--warn); }
+@media (max-width: 700px) {
+  .tourpick, .tourlists { grid-template-columns: 1fr; }
+  table.tourtable th:nth-child(3), table.tourtable td:nth-child(3) { display: none; }
+  table.rulestable th:first-child, table.rulestable td:first-child { display: none; }
+}
+.tourpick > div > * { flex: none; }
+table.rulestable td.vals { max-width: 16em; }

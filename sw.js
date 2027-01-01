@@ -9,14 +9,14 @@
 // VERSION names the caches. Changing it (tools/build_sw_version.py does it from the files' contents) makes browsers
 // install this worker again; the new worker drops the old caches and open pages show "A new version ... Reload".
 // Without a change the site is still fresh: network-first pages notice changed files themselves (see fresh()).
-const VERSION = "v-111e967e68e5";
+const VERSION = "v-1eba4767d431";
 const SHELL = "shell-" + VERSION, DATA = "data-" + VERSION;
 const PYODIDE = "https://cdn.jsdelivr.net/pyodide/v0.26.4/full/";
 const RUNTIME = "pyodide-v0.26.4", FONTS = "fonts-v1";
 const RUNTIME_FILES = ["pyodide.js", "pyodide.asm.js", "pyodide.asm.wasm", "python_stdlib.zip", "pyodide-lock.json"];
 const PAGES = ["index.html", "analyze.html", "battle.html", "editor.html"];
 const EXTRA = ["./", "manifest.webmanifest", "icons/icon.svg", "icons/icon-192.png", "icons/icon-512.png",
-  "js/worker.js", "python/ship_layout_finder.py", "python/web_driver.py"];
+  "js/worker.js", "js/battleworker.js", "python/ship_layout_finder.py", "python/web_driver.py"];
 const KEEP = new Set([SHELL, DATA, RUNTIME, FONTS]);
 
 const scope = () => self.registration.scope;

@@ -236,6 +236,162 @@ function variant(i, tag, keep) {      // a copy of top-100 layout i with some ro
   ok(wf > ws + 1, `targeting: ${wf.toFixed(1)} weapons destroyed per replay (of ${af.toFixed(1)} rooms), ${ws.toFixed(1)} (of ${as.toFixed(1)}) with shots spread at random`);
 }
 
+// ---------------------------------------------------------------- tournament (js/battletour.js)
+const BT = require(path.join(root, "js/battletour.js")), TU = require(path.join(root, "js/battletune.js"));
+{
+  const pr = BT.pairs(6);
+  ok(pr.length === 15 && new Set(pr.map((x) => x.join())).size === 15 && pr.every(([i, j]) => i < j), "pairs: every pair once");
+  // ratings recover known Elo gaps: 200 points = 76% (ships 0 > 1 > 2, 200 apart)
+  const e = (d) => 1 / (1 + Math.pow(10, -d / 400));
+  const res = [{ i: 0, j: 1, n: 20000, pA: e(200) }, { i: 1, j: 2, n: 20000, pA: e(200) }, { i: 0, j: 2, n: 20000, pA: e(400) }];
+  const { P, N } = BT.table(3, res);
+  ok(P[1][0] === 1 - P[0][1] && P[0][0] === null && N[2][0] === 20000, "table: symmetric shares, fights both ways, empty diagonal");
+  const r = BT.ratings(P, N);
+  ok(Math.abs(r.elo[0] - r.elo[1] - 200) < 6 && Math.abs(r.elo[1] - r.elo[2] - 200) < 6, `ratings recover 200-point gaps: ${r.elo.map((v) => v.toFixed(0)).join(", ")}`);
+  ok(Math.abs(r.elo.reduce((t, v) => t + v, 0) / 3 - 1500) < 1e-6, "ratings average 1500");
+  const few = BT.ratings(P, N.map((row) => row.map((v) => v / 100)));
+  ok(few.se[0] > 5 * r.se[0], `rating error grows with fewer fights (${r.se[0].toFixed(1)} -> ${few.se[0].toFixed(1)} Elo)`);
+  // a ship that wins every fight still gets a finite rating
+  const sweep = BT.table(3, [{ i: 0, j: 1, n: 100, pA: 1 }, { i: 0, j: 2, n: 100, pA: 1 }, { i: 1, j: 2, n: 100, pA: 0.5 }]);
+  const rs = BT.ratings(sweep.P, sweep.N);
+  ok(rs.elo.every(isFinite) && rs.elo[0] > rs.elo[1] + 300 && Math.abs(rs.elo[1] - rs.elo[2]) < 1, `a clean sweep gets a high finite rating (${rs.elo.map((v) => v.toFixed(0)).join(", ")})`);
+  const st = BT.standings(sweep.P, sweep.N);
+  ok(st[0].i === 0 && st[0].won === 2 && st[0].lost === 0 && st[0].share === 1 && st[1].even === 1 && st.map((x) => x.place).join() === "1,2,3",
+    "standings: order, matchups won / lost / even, win share");
+  ok(st.every((x) => x.shareErr > 0 && x.shareErr < 0.1 && x.eloErr > 0), "standings carry 95% ranges");
+  const lop = BT.lopsided(sweep.P, sweep.N, 5);
+  ok(lop.length === 3 && lop[0].p === 1 && lop[0].w === 0 && lop[2].p === 0.5, "lopsided: most one-sided pairs first");
+  // rock-paper-scissors: every ship beats the next one; the ratings are all equal and every pair is a surprise
+  const rps = BT.table(3, [{ i: 0, j: 1, n: 500, pA: 0.8 }, { i: 1, j: 2, n: 500, pA: 0.8 }, { i: 0, j: 2, n: 500, pA: 0.2 }]);
+  const re = BT.ratings(rps.P, rps.N).elo, sur = BT.surprises(rps.P, rps.N, re, 5);
+  ok(Math.max(...re) - Math.min(...re) < 1 && sur.length === 3 && sur.every((x) => x.p === 0.8 && Math.abs(x.expected - 0.5) < 0.01), "surprises: a rock-paper-scissors triangle is found");
+  ok(BT.surprises(P, N, r.elo, 5).length === 0, "surprises: none when the ratings explain every result");
+  // CSV: header, one line per ship, then the matrix; quotes doubled, formulas defused
+  const csv = BT.csv(['=cmd|"x"', "b, c", "plain"], st, sweep.P).trim().split("\n");
+  ok(csv[0].startsWith("place,ship,") && csv.length === 1 + 3 + 1 + 1 + 3, `csv: ${csv.length} lines`);
+  ok(csv[1].includes(`"'=cmd|""x"""`) && csv.some((l) => l.startsWith('"b, c"')), "csv: formula guard and quoting");
+  ok(BT.binomErr(0.5, 100) > 0.09 && BT.binomErr(0.5, 100) < 0.1 && BT.binomErr(1, 100) > 0, "binomial 95% error of a share");
+}
+{
+  // a real round robin: the same seed gives the same table; a ship against an exact copy is about even
+  const five = ships.slice(0, 5), copy = Object.assign({}, ships[3], { id: "copy", label: "copy" });
+  const a = BT.playPair(five, 0, 1, 200, 3), b = BT.playPair(five, 0, 1, 200, 3);
+  ok(a.pA === b.pA, "playPair is repeatable");
+  const c = BT.playPair([ships[3], copy], 0, 1, 2000, 0);
+  ok(Math.abs(c.pA - 0.5) < 0.05, `a ship against its copy in a tournament: ${pct(c.pA)}`);
+  const res = BT.pairs(5).map(([i, j]) => BT.playPair(five, i, j, 100, 0)), t = BT.table(5, res), st = BT.standings(t.P, t.N);
+  const share = st.reduce((s, x) => s + x.share, 0) / 5;
+  ok(Math.abs(share - 0.5) < 1e-9 && st.length === 5, `a round robin of 5 top ships: win shares average 50% (${st.map((x) => pct(x.share)).join(", ")})`);
+}
+{
+  // the user's own layouts in storage: own tabs, project tabs and search history; damaged entries left out
+  const l = { rooms: [{ name: "Laser #1", label: "Laser", cat: "laser", x: 0, y: 0, w: 2, h: 2 }], armor: [[2, 0]], grid: ["big"] };
+  const mem = { shipOptimizerMine: [Object.assign({ origin: "Imported" }, l), { rooms: "no" }],
+    shipOptimizerProjects: [{ name: "Proj", tabs: [l, { rooms: [{ name: "x", x: 0, y: 0, w: -1, h: 2 }] }] }],
+    shipOptimizerHistory: [{ t: 1700000000000, hullName: "Hull", score: 12.3, layout: l }, { t: "bad", layout: l }] };
+  const store = { getItem: (k) => { const m = /^(\w+)\.v1$/.exec(k); return m && mem[m[1]] ? JSON.stringify(mem[m[1]]) : k === "junk" ? "{" : null; } };
+  const own = BT.ownLayouts(store);
+  ok(own.length === 3 && own.map((o) => o.group).join() === "Own tabs,Projects,Search history", `own layouts: ${own.map((o) => o.label).join(" | ")}`);
+  ok(own.every((o) => !("grid" in o.layout) && o.layout.armor.length === 1), "own layouts keep only rooms and armor");
+  ok(BT.ownLayouts({ getItem: () => "{" }).length === 0 && BT.ownLayouts({ getItem: () => { throw new Error("blocked"); } }).length === 0, "own layouts: broken or blocked storage gives none");
+}
+{
+  // fromLayout: a top-100 layout written as an optimizer layout fights like the original (one whose armor is all
+  // plain Armor: an optimizer layout's armor tiles have no type, so they count as Armor)
+  const li = Math.max(0, layouts.findIndex((l) => l.rooms.every((r) => !(r[4] === "Armor" || r[4] === "Wall") || /^armor$/i.test(String(r[6]).replace(/\s+Lv\s*\d+$/i, "")))));
+  const l = layouts[li], rooms = [], armor = [];
+  for (const [x, y, w, h, type, , name] of l.rooms) {
+    if (type === "Armor" || type === "Wall") armor.push([x, y]);
+    else if (type !== "Lift" && type !== "Corridor") rooms.push({ name: name + " #1", cat: "", x, y, w, h });
+  }
+  const s0 = ships[li], s1 = BM.fromLayout({ rooms, armor }, "own", "own");
+  const near = (a, b) => Math.abs(a - b) < 1e-9;
+  ok(near(s0.armorReduction, s1.armorReduction) && near(s0.dpm, s1.dpm) && near(s0.shieldPool, s1.shieldPool) && s1.unknown === s0.unknown,
+    `fromLayout matches fromTop: armor cut ${pct(s1.armorReduction)}, ${s1.dpm.toFixed(0)} damage a minute`);
+  const d = BM.duel(s0, s1, 2000, 5).pA;
+  ok(Math.abs(d - 0.5) < 0.05, `the top layout against its optimizer-layout copy: ${pct(d)}`);
+  // a room name the game does not know is fought as the typical room of its page category
+  BM.learnCategories(layouts, (type) => (type === "Laser" ? "laser" : type.toLowerCase()));
+  const u = BM.fromLayout({ rooms: [{ name: "My big gun", cat: "laser", x: 0, y: 0, w: 2, h: 2 }], armor: [] }, "u", "u");
+  ok(u.unknown === 1 && u.rooms[0].role === "laser" && u.rooms[0].name === "My big gun" && u.weaponDps.laser > 0, "an unknown room fights as its category's typical room");
+}
+// ---------------------------------------------------------------- loadout tuner (js/battletune.js)
+{
+  const A = ships[0], cands = TU.candidates(A, ships);
+  const swaps = cands.filter((c) => c.kind === "swap"), arm = cands.filter((c) => c.kind === "armor");
+  ok(swaps.length > 10 && swaps.every((c) => { const r = A.rooms[c.k]; const f = ships.flatMap((s) => s.rooms).find((x) => x.name === c.to);
+    return r.name !== c.to && f && ((f.w === r.w && f.h === r.h) || (f.w === r.h && f.h === r.w)) && !["other", "crew"].includes(r.role) && !["other", "crew"].includes(f.role); }),
+  `tuner: ${swaps.length} swaps, each for a different top-100 room of the same size with a combat job`);
+  ok(arm.length >= 3 && arm.every((c) => A.armorTiles + c.delta >= 0), `tuner: ${arm.length} armor changes`);
+  const bare = Object.assign({}, A, { armorTiles: 3 });
+  ok(TU.candidates(bare, ships).filter((c) => c.kind === "armor").every((c) => c.delta > 0), "tuner: never removes more armor than the ship has");
+  const c = swaps[0], B = TU.build(A, c, 2);
+  ok(B.rooms[c.k].name === c.to && B.rooms[c.k].x === A.rooms[c.k].x && B.rooms[c.k].cover === A.rooms[c.k].cover &&
+    B.rooms.every((r, k) => k === c.k || r.name === A.rooms[k].name) && A.rooms[c.k].name === c.from, `swap: ${c.label} in place, ship A unchanged`);
+  ok(TU.build(A, { kind: "base" }) === A && TU.build(A, { kind: "armor", delta: 10 }, 2).armorTiles === A.armorTiles + 10, "build: base and armor changes");
+  const opps = ships.slice(1, 4);
+  const s1 = TU.score(A, opps, 50, 9), s2 = TU.score(A, opps, 50, 9);
+  ok(s1.n === 150 && s1.wins === s2.wins, "score: fights per opponent, repeatable");
+  const viaTask = TU.runTask([A].concat(opps), 2, { kind: "tune", a: 0, cand: c, opps: [1, 2, 3], nPer: 50, seed: 9 }), direct = TU.score(B, opps, 50, 9);
+  ok(viaTask.wins === direct.wins, "runTask (the worker's entry) gives what score gives");
+  // gain, its 95% range and the verdict
+  const rk = TU.rank({ wins: 500, n: 1000 }, [{ id: "up", wins: 600, n: 1000 }, { id: "same", wins: 510, n: 1000 }, { id: "down", wins: 400, n: 1000 }]);
+  ok(rk.map((r) => r.id + ":" + r.verdict).join() === "up:better,same:within noise,down:worse" && Math.abs(rk[0].err - 1.96 * Math.sqrt(0.24 / 1000 + 0.25 / 1000)) < 1e-12,
+    "rank: best first, gain +- binomial error, verdicts");
+  ok(TU.fightsFor(0.03, 0.5) > 1500 && TU.fightsFor(0.03, 0.5) < 2500, `fights needed to see a 3-point gain: ${TU.fightsFor(0.03, 0.5)}`);
+  // a clear loss is seen: swapping every shield room away loses fights against shooters
+  const shields = A.rooms.map((r, k) => [r, k]).filter(([r]) => r.role === "shield");
+  if (shields.length) {
+    let W = A;
+    shields.forEach(([, k]) => { W = BM.swapRoom(W, k, "Bedroom") || W; });
+    const base = TU.score(A, opps, 300, 4), worse = TU.score(W, opps, 300, 4);
+    const v = TU.rank(base, [Object.assign({}, worse)])[0];
+    ok(v.gain < 0, `losing every shield room costs ${(100 * -v.gain).toFixed(1)} points (${v.verdict})`);
+  }
+}
+// ---------------------------------------------------------------- rules, assumptions, sensitivity
+{
+  const C = BM.constants, used = new Set(TU.RULES.flatMap((r) => r.keys));
+  const missing = Object.keys(C).filter((k) => !used.has(k)), extra = [...used].filter((k) => !(k in C));
+  ok(!missing.length && !extra.length, `rules: every constant has a rule${missing.length ? " (missing " + missing.join(", ") + ")" : ""}${extra.length ? " (unknown " + extra.join(", ") + ")" : ""}`);
+  ok(TU.RULES.every((r) => ["data", "source", "assumed"].includes(r.src) && r.text.length > 20), `rules: ${TU.RULES.length}, each with a source`);
+  ok(TU.ASSUMPTIONS.every((a) => TU.RULES.some((r) => r.src === "assumed" && r.keys.includes(a.key)) && TU.clean(a.key, C[a.key]) != null),
+    "every slider is an assumed rule, and its default is valid");
+  ok(TU.clean("AIM", 5) === null && TU.clean("AIM", "0.6") === 0.6 && TU.clean("ROOM_HP_RULE", "hp") === null && TU.clean("HULL_HP", 10) === null, "clean: out-of-range and unknown values refused");
+  const aim = C.AIM;
+  TU.withConsts({ AIM: 0.5, ROOM_HP_RULE: "nope" }, () => ok(C.AIM === 0.5 && C.ROOM_HP_RULE === "power", "withConsts sets valid values only"));
+  try { TU.withConsts({ AIM: 0.9 }, () => { throw new Error("x"); }); } catch (e) { /* expected */ }
+  ok(C.AIM === aim, "withConsts puts the values back, also after an error");
+  const plan = TU.sensitivityPlan({});
+  const vals = (k) => new Set(plan.filter((p) => p.key === k).map((p) => p.value));
+  ok(plan[0].key === null && plan.filter((p) => p.key === "corner").length === 8 && vals("AIM").size === 4 && vals("ROOM_HP_RULE").size === 1 && vals("SYSTEM_TO_HULL").size === 4,
+    `sensitivity plan: now, each assumption over its range, 8 corners (${plan.length} settings)`);
+  ok(plan.every((p) => TU.ASSUMPTIONS.every((a) => TU.clean(a.key, p.consts[a.key]) !== null)), "sensitivity plan: every setting is valid");
+  const lo = TU.withConsts({ SYSTEM_TO_HULL: 0.5 }, () => BM.duel(ships[0], ships[9], 500, 11).pA), hi = TU.withConsts({ SYSTEM_TO_HULL: 1.5 }, () => BM.duel(ships[0], ships[9], 500, 11).pA);
+  const tl = TU.withConsts({ SYSTEM_TO_HULL: 0.5 }, () => BM.duel(ships[0], ships[9], 500, 11).avgTime), th = TU.withConsts({ SYSTEM_TO_HULL: 1.5 }, () => BM.duel(ships[0], ships[9], 500, 11).avgTime);
+  ok(lo !== hi && tl > th, `the system-to-hull share changes the fight: ${pct(lo)} / ${pct(hi)}, fights ${tl.toFixed(0)} s -> ${th.toFixed(0)} s`);
+  const sp = TU.spread([{ pA: 0.4 }, { pA: 0.6 }, { pA: 0.55 }]), sp2 = TU.spread([{ pA: 0.6 }, { pA: 0.7 }]);
+  ok(sp.flips && Math.abs(sp.width - 0.2) < 1e-12 && !sp2.flips && sp2.min === 0.6, "spread: range and whether the favourite changes");
+}
+{
+  // the worker (js/battleworker.js) in a sandbox: init, ships, tasks with their own assumption values
+  const vm = require("vm"), out = [];
+  const sandbox = { console, self: null, importScripts: (...fs) => fs.forEach((f) => vm.runInContext(fs_read(f), sandbox, { filename: f })) };
+  const fs_read = (f) => fs.readFileSync(path.join(root, "js", f), "utf8");
+  sandbox.self = sandbox; sandbox.postMessage = (m) => out.push(JSON.parse(JSON.stringify(m)));
+  vm.createContext(sandbox);
+  vm.runInContext(fs_read("battleworker.js"), sandbox, { filename: "battleworker.js" });
+  const send = (m) => sandbox.onmessage({ data: JSON.parse(JSON.stringify(m)) });
+  send({ type: "init", rooms, powerRatio: analysis.recommend && analysis.recommend.power_ratio });
+  send({ type: "ships", job: 1, ships: ships.slice(0, 3), epa: 2 });
+  send({ type: "task", job: 1, tid: 0, task: { kind: "pairs", list: [[0, 1], [0, 2]], n: 60, seed: 0 }, consts: { AIM: 0.75 } });
+  send({ type: "task", job: 1, tid: 1, task: { kind: "duel", a: 0, b: 1, n: 200, seed: 5 }, consts: { SYSTEM_TO_HULL: 0.5 } });
+  send({ type: "task", job: 2, tid: 2, task: { kind: "duel", a: 0, b: 1, n: 10, seed: 5 } });
+  const mainPair = BT.playPair(ships, 0, 1, 60, 0).pA, mainDuel = TU.withConsts({ SYSTEM_TO_HULL: 0.5 }, () => BM.duel(ships[0], ships[1], 200, 5).pA);
+  ok(out[0].type === "ready" && out[1].out[0].pA === mainPair && out[2].out.pA === mainDuel, "worker: the same results as on the page, with the task's assumption values");
+  ok(out[3].type === "error" && /not sent/.test(out[3].message), "worker: a task of another job is refused");
+}
+
 // better-ranked ship win rate (for the README), 80 fights per pair, by rank gap
 if (process.argv.includes("--rank")) {
   let w = 0, n = 0;
