@@ -297,7 +297,7 @@ const EditorCore = (() => {
   }
   // js/app.js setupSig for a hull and room list
   function setupSig(hull, rows) {
-    const t = hull.join("/") + "|" + rows.filter((r) => (r.count || 0) > 0).map((r) => [r.cat, r.w, r.h, r.count].join(",")).join(";");
+    const t = hull.join("/") + "|" + rows.filter((r) => (r.count || 0) > 0).map((r) => [r.cat === "command" ? "command:n" : r.cat, r.w, r.h, r.count].join(",")).join(";");
     let h = 5381;
     for (let i = 0; i < t.length; i++) h = ((h * 33) ^ t.charCodeAt(i)) >>> 0;
     return h.toString(36) + "." + t.length;

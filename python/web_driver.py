@@ -31,7 +31,7 @@ FLOAT_KEYS = {"PRIORITY_WEIGHT", "W_ARMOR", "W_UNARMORED", "W_PRIORITY_UNARMORED
 BOOL_KEYS = {"PLACE_BONUS_ROOMS": "place_bonus_rooms", "PLACE_BONUS_2X2": "place_bonus_2x2"}
 # What each booster boosts (measured on the top-100 ships); unknown boosters boost any combat room.
 COMBAT_TAGS = ["reactor", "shield", "priority", "laser", "antiair", "missile", "hangar", "antimissile", "antitele",
-               "boarding", "crewsupport", "cloak", "shieldsupport", "command", "utility", "combat"]
+               "boarding", "crewsupport", "cloak", "shieldsupport", "utility", "combat"]   # command rooms are non-combat
 BOOST_TARGETS = {
     "gunnery core": ["laser", "combat"],           # lasers and cannons
     "missile matrix": ["missile"],

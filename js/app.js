@@ -613,7 +613,9 @@ let engineRestarting = false;   // after Stop: the engine reloads in the backgro
 
 // Identity of the setup a layout belongs to: hull rows and room list. Saved layouts and results from another setup are never reused.
 function setupSig() {
-  const t = hullRows().join("/") + "|" + cfgState.rooms.filter((r) => (r.count || 0) > 0).map((r) => [r.cat, r.w, r.h, r.count].join(",")).join(";");
+  // command rows are marked: they moved from the combat to the non-combat group, which renumbers the rooms, so layouts
+  // saved before that no longer belong to the room list
+  const t = hullRows().join("/") + "|" + cfgState.rooms.filter((r) => (r.count || 0) > 0).map((r) => [r.cat === "command" ? "command:n" : r.cat, r.w, r.h, r.count].join(",")).join(";");
   let h = 5381;
   for (let i = 0; i < t.length; i++) h = ((h * 33) ^ t.charCodeAt(i)) >>> 0;
   return h.toString(36) + "." + t.length;

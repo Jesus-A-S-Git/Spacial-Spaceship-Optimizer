@@ -88,5 +88,22 @@ ratios = [A.power_ratio(s, fam) for s in ships]
 ok(all(r is None or pr[0] - 1e-3 <= r <= pr[1] + 1e-3 for r in ratios), "every top ship's power is inside the marked band")
 ok(all(r is None or r < 1 for r in ratios), "every top ship draws more at full power than its reactors make")
 
+# one-tile lifts: the search can still move a layout that has one (trim_lifts keeps them)
+import random  # noqa: E402
+for s in ships:
+    if not any(y0 == y1 for _, y0, y1 in s.lifts):
+        continue
+    cfg, rs = A.ship_cfg(s, an["patterns"])
+    mm = web_driver.build_module(cfg, SRC)
+    st = dict(pos=[(r["x"], r["y"]) for r in rs], lifts=list(s.lifts), vents=[])
+    st["vents"] = A.legal_vents(mm, st, s.vents)
+    rng = random.Random(1)
+    moved = 0
+    for _ in range(200):
+        r = mm.apply_op(mm.clone(st), rng, rng.randrange(12))
+        moved += r is not None and (r["pos"] != st["pos"] or r["lifts"] != st["lifts"])
+    ok(mm.trim_lifts(st) is not None and moved > 40, f"#{s.lay['rank']}: a layout with a one-tile lift can still be moved ({moved} of 200 moves)")
+    break
+
 print("all passed" if not fails else f"{fails} failed")
 sys.exit(1 if fails else 0)

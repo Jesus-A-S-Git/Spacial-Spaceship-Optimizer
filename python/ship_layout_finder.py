@@ -1064,6 +1064,9 @@ def trim_lifts(state):
     f = floor_tiles(state["pos"])
     out = []
     for x, y0, y1 in state["lifts"]:
+        if y0 == y1:                  # a one-tile lift, as some top ships run (a sideways corridor or a filler tile):
+            out.append((x, y0, y1))   # kept as it is; a longer lift trimmed down to one tile is still refused below
+            continue                  # (the engine itself does not make them)
         while y0 <= y1 and (x - 1, y0) not in f and (x + 1, y0) not in f:
             y0 += 1
         while y1 >= y0 and (x - 1, y1) not in f and (x + 1, y1) not in f:

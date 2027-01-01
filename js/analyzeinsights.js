@@ -293,10 +293,12 @@ function drawScore() {
     return bd <= 24 * 24 ? best : -1;
   };
   hit.addEventListener("pointermove", (ev) => { const i = nearest(ev); if (i >= 0) showAt(i); else if (ev.pointerType === "mouse") hide(); });
-  hit.addEventListener("pointerdown", (ev) => { const i = nearest(ev); if (i >= 0) showAt(i); else hide(); });
+  // on the svg (a tap can land on the svg, not the rect); a tap also gives the svg focus, so focus must not show #1 first
+  let tapped = false;
+  svg.addEventListener("pointerdown", (ev) => { tapped = true; const i = nearest(ev); if (i >= 0) showAt(i); else hide(); });
   hit.addEventListener("pointerleave", (ev) => { if (ev.pointerType === "mouse") hide(); });
   svg.style.touchAction = "pan-y";
-  svg.addEventListener("focus", () => showAt(cur < 0 ? order[0] : cur));
+  svg.addEventListener("focus", () => { if (tapped) { tapped = false; return; } showAt(cur < 0 ? order[0] : cur); });
   svg.addEventListener("blur", hide);
   svg.addEventListener("keydown", (ev) => {
     const k = order.indexOf(cur);

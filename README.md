@@ -203,8 +203,8 @@ on an empty spot while a finger on a piece drags it.
 
 Legality is checked at once in the page (`EditorCore.problems`, a port of `web_driver.layout_problems` with the same
 wording: rooms off the grid or sticking out of the hull, other rooms on resource space, resource rooms off it when not
-allowed, overlaps, one-tile lifts, lifts leaving the hull or running through rooms, vents on rooms, lifts or each other,
-touching vents, more vents than allowed). Problem pieces get a red outline and a list with *select* links. A legal layout
+allowed, overlaps, lifts leaving the hull or running through rooms, vents on rooms or lifts, touching vents in the
+original vent mode, more vents than allowed; one-tile lifts and stacked game-like vents are legal, as top ships run them). Problem pieces get a red outline and a list with *select* links. A legal layout
 is scored a moment after each edit by the engine in a Web Worker (js/worker.js message **`terms`** ->
 `web_driver.score_breakdown`, added for the editor: `score_layout` plus the score split into its terms, which always
 add up to it; anything not listed is "Other"), with the optimizer page's scoring settings from this browser (weights,
@@ -655,7 +655,8 @@ optimizer learned:
     share (`recommend.power_range` in `data/top_analysis.json`).
   Measured on the 99 layouts with the optimizer's walking model (before -> after): ships with a cut-off combat room
   80 -> 53, cut-off pairs 24558 -> 20928, cut-off rooms 925 -> 830, layouts the page refused 8 -> 0, vents dropped
-  37 -> 0, ships over the power mark 99 -> 0. The #1 ship now scores +248 with no cut-off room (top style).
+  37 -> 0, ships over the power mark 99 -> 0. The #1 ship now scores about +300 with no cut-off room (the site's defaults; the search keeps the one-tile lifts such
+  layouts have, it never makes new ones).
   What is left is real: 20 ships have 16 or more combat rooms no crew can walk to, and 8 ships have no lift at all
   (crew cannot change decks). Those 8 hulls have at most 2 free tiles, so no lift system is missing from the data.
   These players most likely place their crew in the rooms before a battle, and cut-off rooms also keep boarders out.

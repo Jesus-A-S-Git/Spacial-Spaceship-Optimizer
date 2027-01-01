@@ -170,12 +170,13 @@ const RunKitUI = (() => {
       top.replaceChildren(el("p", { class: "muted", text: ranks.size ? "" : "No top-100 player uses this hull, so there is nothing to compare with." }));
       return;
     }
+    const rowsAtEnd = hullRows();                 // the hull of this run (a queued run may change it before the data loads)
     loadTopShips().then((d) => {
       if (seq !== sumSeq) return;
       if (!d || !d.ships) { top.replaceChildren(); return; }
       const tops = [...ranks].map((rk) => d.ships[String(rk)]).filter(Boolean);
       let mine;
-      try { mine = ShipMeasures.measure(RunSummary.measureLayout(best), hullRows()); } catch (e) { top.replaceChildren(); return; }
+      try { mine = ShipMeasures.measure(RunSummary.measureLayout(best), rowsAtEnd); } catch (e) { top.replaceChildren(); return; }
       const rows = RunSummary.compareTop(mine, d.measures, tops);
       if (!rows.length) { top.replaceChildren(); return; }
       const f = RunSummary.fmtMeasure;
@@ -367,7 +368,12 @@ const RunKitUI = (() => {
     if (Q.running) {
       const left = RunQueue.waiting(Q);
       if (left) markTitle(RunTitle.done(scoreOf(best), BASE_TITLE, left));
-      setTimeout(nextRun, how === "error" ? 1500 : 300);
+      setTimeout(() => {
+        if (!running) { nextRun(); return; }
+        // a search started by hand in the gap: pause the queue without touching the settings that search runs with
+        Q.running = false; curId = null; pauseAfter = false; saveQ(); renderQueue();
+        qMsg.textContent = "Queue paused: a search was started by hand. Resume queue goes on with the waiting runs.";
+      }, how === "error" ? 1500 : 300);
     }
     return true;
   }

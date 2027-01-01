@@ -94,6 +94,7 @@ const RunQueue = (() => {
     if (!isObj(q) || q.v !== 1 || !Array.isArray(q.items)) return empty();
     const out = empty();
     out.running = !!q.running;
+    out.userResume = !!q.userResume;
     out.userCfg = isObj(q.userCfg) ? q.userCfg : null;
     out.seq = Number.isFinite(q.seq) ? q.seq : 0;
     const ids = new Set();
@@ -106,7 +107,7 @@ const RunQueue = (() => {
         id, label: String(it.label || "Run").slice(0, 120), cfg: it.cfg,
         seconds: Math.round(Math.min(MAX_SECONDS, Math.max(MIN_SECONDS, +it.seconds || 60))),
         status: STATUSES.includes(it.status) ? it.status : "waiting",
-        result: isObj(it.result) ? it.result : null, error: it.error ? String(it.error).slice(0, 300) : "",
+        result: isObj(it.result) && Number.isFinite(it.result.score) ? it.result : null, error: it.error ? String(it.error).slice(0, 300) : "",
       });
     });
     out.items = out.items.slice(0, MAX);
