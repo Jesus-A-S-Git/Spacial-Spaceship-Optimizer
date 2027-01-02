@@ -523,7 +523,7 @@ function roomGuideSection(g) {
 function hullGuideSection(g) {
   if (!g || !g.hulls || !g.hulls.length) return false;
   const sel = $("hgPick");
-  sel.replaceChildren(...g.hulls.map((h, i) => el("option", { value: String(i), text: `${h.name} (${plural(h.players, "player")})` })));
+  sel.replaceChildren(...g.hulls.map((h, i) => el("option", { value: String(i), "data-key": String(h.ship_id), text: `${h.name} (${plural(h.players, "player")})` })));
   const mdef = Object.fromEntries(g.measures.map(([k, label, kind]) => [k, { label, kind }]));
   let mode = "top";
   const render = () => {

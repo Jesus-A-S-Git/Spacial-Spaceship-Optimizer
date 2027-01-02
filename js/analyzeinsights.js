@@ -48,7 +48,7 @@ function useInOptimizer(a, h, list, armor, name) {
 function plannerSection(d) {
   if (!d || !Array.isArray(d.hulls) || !d.hulls.length) return false;
   INS.plan = d;
-  $("plHull").replaceChildren(...d.hulls.map((h, i) => el("option", { value: String(i), text: `${h.name} (${plural(h.players, "player")})` })));
+  $("plHull").replaceChildren(...d.hulls.map((h, i) => el("option", { value: String(i), "data-key": String(h.ship_id), text: `${h.name} (${plural(h.players, "player")})` })));
   $("plHull").onchange = () => { plannerBrackets(); drawPlan(); };
   $("plBracket").onchange = drawPlan;
   $("plAll").onchange = drawPlanTable;

@@ -19,6 +19,8 @@ ship-optimizer-site/
 │   ├── style.css                styling
 │   ├── analyze.css              Top 100 page
 │   ├── analyzetypes.css         Top 100 page: Layout types, Room pairs, Player changes, Closest ship tabs
+│   ├── players.css              Top 100 page: Players and Alliances tabs
+│   ├── search.css               the search box in every page's header
 │   ├── battle.css               Ship vs ship page
 │   ├── editor.css               Layout editor page
 │   ├── tuner.css                optimizer page: Room list tuner, Compare matrix, Setup history
@@ -55,6 +57,9 @@ ship-optimizer-site/
 │   ├── analyzetypes.js          Top 100 page: Layout types, Room pairs, Player changes and Closest ship tabs
 │   ├── analyzeloadouts.js       Top 100 page: Loadouts tab, hull gallery, Copy to optimizer links, Download CSV
 │   ├── analyzeinsights.js       Top 100 page: Room list planner, What changed and Score vs rank tabs
+│   ├── analyzeroute.js          Top 100 page: an address for every tab and pick (#players/<name>, #hullguide/<id>), back / forward
+│   ├── analyzeplayers.js        Top 100 page: Players and Alliances tabs, rebuilding a player's earlier layouts
+│   ├── search.js                every page: the search box in the header (players, alliances, hulls, rooms, tabs)
 │   ├── battle.js                Ship vs ship page and its mock battle model
 │   ├── battletour.js            Ship vs ship: tournament standings, ratings, CSV, your stored layouts
 │   ├── battletune.js            Ship vs ship: loadout tuner, model rules, assumptions, sensitivity
@@ -84,6 +89,8 @@ ship-optimizer-site/
 │   ├── top_stamps.json          deck patterns many top ships build the same way (Layout editor stamps)
 │   ├── top_types.json           layout types, room pairs against chance, every top ship's type measures (loaded on open)
 │   ├── top_changes.json         what each player changed between two refreshes (Player changes tab, loaded on open)
+│   ├── top_players.json         player pages, alliances, names for the search box (Players and Alliances tabs, ~65 KB)
+│   ├── top_timeline.json        each player's layout changes, snapshot to snapshot (loaded when a player card opens)
 │   ├── top_loadouts.json        loadouts by rank and hull size, rank tests, hull placement consensus (loaded on open)
 │   ├── top_planner.json         room lists per hull and rank bracket: typical list, variants (Room list planner tab)
 │   ├── top_digest.json          the latest refresh against the one before (What changed tab)
@@ -98,6 +105,7 @@ ship-optimizer-site/
 │   ├── history_top.py           measures every top-100 snapshot in the git history (Trends tab)
 │   ├── stamps_top.py            writes top_stamps.json (deck patterns of the top 100, for the Layout editor's Stamps)
 │   ├── layout_types_top.py      writes top_types.json and top_changes.json (Layout types, Room pairs, Player changes, Closest ship)
+│   ├── players_top.py           writes top_players.json and top_timeline.json (Players, Alliances, site search)
 │   ├── loadouts_top.py          writes top_loadouts.json (Loadouts tab, Hull guide gallery and placement consensus)
 │   ├── insights_top.py          writes top_planner.json, top_digest.json / .md and top_score_rank.json
 │   ├── benchmark_top.py         measures how close the optimizer gets to real top ships (16 ships, 4 setups); --save / --compare check engine changes
@@ -113,6 +121,8 @@ ship-optimizer-site/
 │   ├── test_history_guides.py   checks the Trends, Room guide and Hull guide data against the main analysis
 │   ├── test_layout_types.py     checks layout_types_top.py (grouping, room pairs, change diffs, real snapshots, data files)
 │   ├── test_layout_types.js     checks js/layouttypes.js against the Python numbers on every top layout
+│   ├── test_players.py          checks players_top.py (history, timeline chain, alliance shuffle tests, the data file)
+│   ├── test_search.js           checks the search ranking, the page addresses and the timeline's layout rebuild
 │   ├── test_loadouts.py         checks loadouts_top.py (rank tests, size classes, consensus, the data file)
 │   ├── test_insights.py         checks insights_top.py (typical lists, variants, digest, score vs rank, the data files)
 │   ├── test_insights.js         checks the optimizer's room-list links (#rooms=) for every hull in top_planner.json
@@ -1188,6 +1198,48 @@ optimizer learned:
   a spare tile and the armor tile above the vent replaces a hull-edge one (4 of 17 converged layouts, mean vents 1.1
   -> 1.6 per ship). The hull-edge vents players use (31% of theirs) have no effect in the walking model (a vent
   links only the rooms or lift on its left and right), so nothing was changed for them.
+
+
+## Players, alliances, site search and links to every view
+
+* **Players** (tab, `data/top_players.json`, `tools/players_top.py`): a searchable list of every top-100 player (type
+  a name, an alliance, a hull or a build). Each player's card shows: rank, trophies, best rank and how many snapshots
+  they were in; links to open the layout in the optimizer, the hull in the optimizer, the layout in the layout editor
+  and Ship vs ship; trophies over the snapshots (a line chart) and a table of rank, rank move, trophies and hull per
+  snapshot; the layout now; the layout timeline; their rooms against the typical build on their hull; and the three
+  closest layouts in the top 100.
+* **Layout timeline**: what the player changed between two refreshes in a row, newest first (moved, added, removed,
+  replaced rooms, armor, lifts, vents, a new hull). Long lists fold after 8 changes. Opening an entry draws the layout
+  before and after, with the changed rooms outlined. The pictures are rebuilt by undoing each change from the layout
+  now, so they exist only while the player stayed in the top 100 and on the same hull up to now. The details load
+  from `data/top_timeline.json` (about 100 KB) when a card opens.
+* **Build against the typical build on this hull**: rooms per type, armor tiles, lift columns and vents of the player
+  next to the median of the top players on the same hull (or of the whole top 100 when they are the only one), and
+  the most common build on that hull.
+* **Alliances** (tab): alliances with top-100 players, with how many, a dot strip of their ranks (1 left, 100 right),
+  best and median rank, their main hulls and builds. Pick one for its members (linked to their player cards), the
+  middle half of their ranks, hulls, builds and layout types.
+* **Do alliance mates lay out their ships alike?** Each layout is described by the 13 layout-type measures of the
+  *Layout types* tab (standardised). The tab compares the average distance between two players of the same alliance
+  with two players of different alliances, and shuffles the alliance names 2000 times to see how often chance gives
+  a distance as low. A second shuffle only swaps players on the same hull, because alliance mates sometimes fly the
+  same hull. Per alliance with 3 or more top players it shows how often a random group of the same size is as alike.
+  With the current data the answer is no: 4.92 inside against 4.95 across, p = 0.38 (same-hull shuffle p = 0.39).
+  It measures layout habits only, and most alliances have few top players, so read small differences as noise.
+* **Site search**: a box under the page links in the header of all four pages. It finds players (by name, alliance,
+  hull or build; "#12" finds rank 12), alliances, hulls, room types, room designs, the Top 100 tabs and the pages.
+  Arrow keys move through the results, Enter opens one, Escape closes the list. Press "/" to jump to the box (on the
+  optimizer page "/" stays its own ship search). Names like "★BlackBird★" are found by "blackbird"; a word with
+  letters left out ("flbrk") still finds "Fleetbreaker". The names load from `data/top_players.json` the first time
+  the box is used.
+* **Links to every view**: every Top 100 tab and pick has an address, so any view can be shared and the browser's
+  back and forward buttons step through what you picked. `analyze.html#players/<name>`, `#alliances/<name>`,
+  `#hullguide/<ship id>`, `#planner/<ship id>`, `#rooms/<room design>` or `#rooms/cat:laser`, `#trends/<view>`; other
+  pickers of a tab that are not at their first value follow as `?id=value` (for example
+  `#trends/hulls?trFrom=1`). Old links (`#builds`, `#secGates`) still work.
+* `tools/players_top.py` runs in the Action after `layout_types_top.py` (about 3 s). It reads every earlier
+  `data/top_layouts.json` from git, like `history_top.py`; `--no-git` skips the timeline. `PYTHONHASHSEED=0 python3
+  tools/test_players.py` and `node tools/test_search.js` check it.
 
 ## Builds (Top 100 page)
 

@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="description" content="How the top 100 Pixel Starships ladder players build their ships: builds, loadouts by rank and hull size, rooms, power, gate placement, layouts, room and hull guides, a room list planner, trends over time, what changed since the last refresh, engine score vs rank, layout types, room pairs, player changes and the closest top ship to yours.">
+  <meta name="description" content="How the top 100 Pixel Starships ladder players build their ships: builds, loadouts by rank and hull size, rooms, power, gate placement, layouts, room and hull guides, a room list planner, trends over time, what changed since the last refresh, engine score vs rank, layout types, room pairs, player changes, the closest top ship to yours, player pages and alliances.">
   <meta name="color-scheme" content="dark">
   <title>Top 100 Analysis</title>
   <meta name="theme-color" content="#0a0d18">
@@ -25,6 +25,8 @@
   <link rel="stylesheet" href="css/analyzetypes.css">
   <link rel="stylesheet" href="css/extras.css">
   <link rel="stylesheet" href="css/analyzeinsights.css">
+  <link rel="stylesheet" href="css/players.css">
+  <link rel="stylesheet" href="css/search.css">
 </head>
 <body>
   <header>
@@ -53,6 +55,8 @@
       <a href="#closest" role="tab" data-tab="closest">Closest ship</a>
       <a href="#optimizer" role="tab" data-tab="optimizer">Optimizer check</a>
       <a href="#scorerank" role="tab" data-tab="scorerank">Score vs rank</a>
+      <a href="#players" role="tab" data-tab="players">Players</a>
+      <a href="#alliances" role="tab" data-tab="alliances">Alliances</a>
     </nav>
     <div class="tabpane" data-tab="overview" hidden>
       <p class="tabintro">The big picture: what the top 100 have in common and what sets the top 10 apart.</p>
@@ -603,6 +607,35 @@
       <div class="tablewrap tall"><table id="srTerms"></table></div>
     </section>
     </div>
+    <div class="tabpane" data-tab="players" hidden>
+      <p class="tabintro">Every top-100 player: rank and trophies over the snapshots, their layout now, what they changed from one refresh to the next, and their build next to the typical build on their hull. Each player has a link to share (the address bar).</p>
+    <section class="panel" id="secPlayers">
+      <h2>Players</h2>
+      <div id="plyMsg" class="muted" role="status" aria-live="polite"></div>
+      <div class="guide">
+        <div class="guidelist">
+          <label class="muted" for="plySearch">Find a player <span id="plyCount"></span></label>
+          <input type="search" id="plySearch" placeholder="Name, alliance, hull or build" autocomplete="off" aria-controls="plyList">
+          <ul id="plyList" class="pick" aria-label="Top players"></ul>
+        </div>
+        <div id="plyCard" class="guidecard" aria-live="polite"></div>
+      </div>
+    </section>
+    </div>
+    <div class="tabpane" data-tab="alliances" hidden>
+      <p class="tabintro">Which alliances have the most top-100 players, how their ranks spread, the hulls and builds their members fly, and whether members lay out their ships alike.</p>
+    <section class="panel" id="secAlliances">
+      <h2>Alliances</h2>
+      <div id="alMsg" class="muted" role="status" aria-live="polite"></div>
+      <div id="alTiles" class="tiles"></div>
+      <div class="tablewrap tall"><table id="alTable"></table></div>
+      <div id="alCard" class="guidecard"></div>
+    </section>
+    <section class="panel" id="secAlike">
+      <h2>Do alliance mates lay out their ships alike?</h2>
+      <div id="alAlike"></div>
+    </section>
+    </div>
   </main>
 
   <footer class="muted">Data: top 100 of the PixyShip ladder, refreshed every two weeks (1st and 15th of the month) by the repository's GitHub Action
@@ -622,6 +655,9 @@
   <script src="js/share.js"></script>
   <script src="js/analyzeloadouts.js"></script>
   <script src="js/analyzeinsights.js"></script>
+  <script src="js/analyzeroute.js"></script>
+  <script src="js/analyzeplayers.js"></script>
+  <script src="js/search.js"></script>
   <script src="js/taptip.js"></script>
   <script src="js/pwa.js"></script>
 </body>

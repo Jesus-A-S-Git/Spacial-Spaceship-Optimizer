@@ -1112,11 +1112,16 @@ function setupTabs() {
     }
   });
   $("pageTabs").hidden = false;
+  let shown = null;
   const open = (hash, scroll) => {
-    const id = (hash || "").replace(/^#/, "");
+    // #tab, #secId, or a shared view: #tab/selection?control=value (js/analyzeroute.js)
+    const full = (hash || "").replace(/^#/, "");
+    const id = full.split(/[/?]/)[0];
     const sec = id && document.getElementById(id);
     const pane = sec && sec.classList.contains("tabpane") ? sec : sec ? sec.closest(".tabpane") : null;
     const name = (pane || panes[0]).dataset.tab;
+    if (name === shown && full !== id) scroll = false;        // (the same tab, another selection: stay where the reader is)
+    shown = name;
     panes.forEach((p) => { p.hidden = p.dataset.tab !== name; });
     document.querySelectorAll("#pageTabs a").forEach((x) => {
       const on = x.dataset.tab === name;
@@ -1129,6 +1134,7 @@ function setupTabs() {
     // a tab whose data loads on first open: scroll again once it is drawn (the section grew)
     const wait = loadTab(name);
     if (wait && sec && !sec.classList.contains("tabpane") && scroll) wait.then(() => sec.scrollIntoView({ block: "start" }));
+    if (typeof AnalyzeRoute !== "undefined") AnalyzeRoute.apply(name, full, wait);
   };
   document.querySelectorAll("#pageTabs a").forEach((x) => { x.href = "#" + x.dataset.tab; });
   // tab ids for the panes so #builds works
@@ -1150,5 +1156,6 @@ function setupTabs() {
     tabs[j].focus();
   });
   window.addEventListener("hashchange", () => open(location.hash, true));
+  window.addEventListener("popstate", () => open(location.hash, true));     // (back / forward over pushed views)
   open(location.hash, !!location.hash);
 }

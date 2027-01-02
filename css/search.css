@@ -1,0 +1,18 @@
+/* Site search box in the header of every page (js/search.js) */
+.sitesearch { position: relative; max-width: 380px; margin: 0 2px var(--s2); }
+.sitesearch input { width: 100%; }
+.sitesearch-list {
+  position: absolute; z-index: 50; left: 0; right: 0; top: calc(100% + 2px); margin: 0; padding: 4px; list-style: none;
+  max-height: min(60vh, 420px); overflow-y: auto; background: var(--panel); box-shadow: inset 0 0 0 2px var(--border-hi), 0 8px 24px rgba(0, 0, 0, .5);
+}
+.sitesearch-list li { display: grid; grid-template-columns: auto minmax(0, 1fr); column-gap: 8px; padding: 6px 8px; cursor: pointer; min-height: 32px; align-items: baseline; }
+.sitesearch-list li b { font-weight: 600; overflow-wrap: anywhere; }
+.sitesearch-list li small { grid-column: 2; color: var(--muted); font-size: var(--fs-xs); overflow-wrap: anywhere; }
+.sitesearch-list li .ssk { grid-row: span 2; font: var(--fs-xs)/1.4 var(--font-pixel); color: var(--muted); min-width: 7.5em; }
+.sitesearch-list li[aria-selected="true"], .sitesearch-list li:hover { background: var(--accent-dim); box-shadow: inset 3px 0 0 var(--accent); }
+.sitesearch-list li.muted { cursor: default; display: block; }
+@media (max-width: 600px) {
+  .sitesearch { max-width: none; }
+  .sitesearch-list li .ssk { min-width: 0; }
+  .sitesearch-list li { min-height: 44px; }
+}

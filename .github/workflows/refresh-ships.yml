@@ -67,6 +67,12 @@ jobs:
         continue-on-error: true
         run: |
           if [ -f data/top_layouts.json ]; then python3 tools/layout_types_top.py; fi
+      - name: Player pages, alliances, site search
+        # writes data/top_players.json (Players and Alliances tabs, the search box in every page's header) and
+        # data/top_timeline.json (each player's layout changes, from the git history of data/top_layouts.json)
+        continue-on-error: true
+        run: |
+          if [ -f data/top_layouts.json ]; then python3 tools/players_top.py; fi
       - name: Loadouts and hull galleries
         # writes data/top_loadouts.json (Loadouts tab, Hull guide gallery and placement consensus); room levels are read
         # from the fresh PixyShip fetch when there is one
