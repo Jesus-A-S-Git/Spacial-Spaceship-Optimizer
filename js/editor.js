@@ -1000,14 +1000,12 @@ function topDoc(l) {
   const ship = Hulls.byId(l.ship_id);
   if (!ship) return { error: `The hull ${l.ship_name} is not in the ship list.` };
   const p = Top100.parse(l);
-  let note = "";
-  // Extended hulls: their added tiles are resource space in the game; if the layout breaks that, the plain hull
-  const ext = Hulls.isExtended(ship.name) ? Hulls.extendedResources(ship) : null;
-  let d = ext && ext.rows ? E.fromTop(p, ext.rows) : null;
-  if (d && E.problems(d, E.problemOpts(base)).some((q) => /resource space/.test(q.text))) { d = null; note = "Its Extended tiles are drawn as normal tiles (the layout has other rooms on them)."; }
-  if (!d) d = E.fromTop(p, ship.rows);
+  // the hull the Top 100 page's Copy to optimizer link uses (Top100.hullFor), so the layout scores the same here and there
+  const h = Top100.hullFor(ship, p);
+  const d = E.fromTop(p, h.rows);
   if (!d) return { error: "The rooms of that layout could not be read." };
-  d.shipId = ext && ext.rows && d.hull.join("/") === ext.rows.join("/") ? null : ship.id;
+  const note = h.plained ? `${h.plained} Extended tile${h.plained > 1 ? "s hold" : " holds"} other rooms, lifts or vents and ${h.plained > 1 ? "are" : "is"} drawn as normal hull.` : "";
+  d.shipId = ship.id;
   return { doc: d, name: `#${l.rank} ${l.name} (${ship.name})`, note };
 }
 function openTop(l) {

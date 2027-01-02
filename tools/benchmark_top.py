@@ -18,6 +18,10 @@ the changed engine is worse (lower mean score, less armor or more cut-off rooms 
     # ... change python/ship_layout_finder.py or python/web_driver.py ...
     python3 tools/benchmark_top.py --ships 8 --restarts 6 --seed 1,2,3 --configs top,top+templates --jobs 4 --compare /tmp/base.json
 
+--armor adds the armor report (--armor-from FILE: the same for a --save file, without a new run): per run the armor and crew-path terms of the player's and the engine's layout, the
+armor spots each room arrangement leaves (free tiles beside a combat room, of them beside two), lift tiles and
+armor placed.
+
 (--seed 1,2,3: every ship once per seed, less noise; --jobs 4: four ships at once, same results.)
 
 Also: BENCH_SRC=/path/to/other/ship_layout_finder.py runs another engine version with the same driver.
@@ -176,6 +180,86 @@ def _bench_one(args, log=None):
     return row, lines
 
 
+ARMOR_TERMS = ["armor value", "rooms without armor", "armor outside the room's range", "armor touching no combat room"]
+CREW_TERMS = ["cut-off combat room pairs", "detours", "worst trip (reach)", "combat-room travel"]
+
+
+def armor_spots(m, state):
+    """Where armor can go in a layout: (free tiles touching a combat room, of them touching 2+ combat rooms,
+    lift tiles, free tiles in all). The engine places armor on its own with the same greedy pick for both
+    layouts (a swap search finds nothing better on the top-100 ships), so what differs is the room arrangement."""
+    tiles, lifts, vents = m.occupancy(state)
+    fs = m._free_set()
+    spots = {}
+    for r in range(m.NC):
+        x, y = state["pos"][r]
+        for t in m.ring_of(x, y, m.ROOMS[r][2], m.ROOMS[r][3]):
+            if t in fs and t not in tiles and t not in lifts and t not in vents:
+                spots.setdefault(t, set()).add(r)
+    free = sum(1 for t in fs if t not in tiles and t not in lifts and t not in vents)
+    return len(spots), sum(1 for v in spots.values() if len(v) > 1), len(lifts), free
+
+
+def armor_report(rows, data, an, ships_by_id, style, log=print):
+    """Armor of the engine's layouts against the players' (same hull, rooms, armor and vent count), judged with the
+    settings the search ran with: the armor terms and the crew-path terms of the score, the armor spots the room
+    arrangement leaves, and how often the engine beats the player without the crew-path terms. Returns a dict."""
+    by_rank = {l["rank"]: l for l in data["layouts"]}
+    recs, mods = [], {}
+    for row in sorted(rows, key=lambda r: (r["rank"], r.get("seed", 1))):
+        l = by_rank.get(row["rank"])
+        if not l or not row.get("state"):
+            continue
+        if row["rank"] not in mods:
+            ship = A.Ship(l, ships_by_id[l["ship_id"]]["hull"])
+            settings = dict(SITE, ARMOR_COUNT=len(ship.armor), VENT_COUNT=len(ship.vents))
+            cfg, rooms = A.ship_cfg(ship, an["patterns"], settings=dict(settings, **style))
+            cfg["top50_priors"] = an.get("priors")
+            m = web_driver.build_module(cfg, SRC)
+            real = dict(pos=[(r["x"], r["y"]) for r in rooms], lifts=list(ship.lifts), vents=[])
+            real["vents"] = A.legal_vents(m, real, ship.vents)
+            mods[row["rank"]] = (m, real, A.score_terms(m, real))
+        m, real, rp = mods[row["rank"]]
+        st = row["state"]
+        eng = dict(pos=[tuple(p) for p in st["pos"]], lifts=[tuple(x) for x in st["lifts"]], vents=[tuple(v) for v in st["vents"]])
+        ep = A.score_terms(m, eng)
+        if not rp or not ep:
+            continue
+        recs.append(dict(rank=row["rank"], seed=row.get("seed", 1), need=m.ARMOR_COUNT, player=rp, engine=ep,
+                         spots=(armor_spots(m, real), armor_spots(m, eng)), placed=(len(rp[2]["armor"]), len(ep[2]["armor"]))))
+    if not recs:
+        return None
+    mean = lambda f: statistics.mean(f(r) for r in recs)
+    log("\n=== armor: engine vs player (the search's own score) ===")
+    log(f"  {'run':8} {'armor':>5} | {'spots P/E':>9} | {'2-room P/E':>10} | {'lift tiles P/E':>14} | {'placed P/E':>10} | armor terms P/E | crew terms P/E")
+    for r in recs:
+        (sp, se), (pp, pe) = r["spots"], r["placed"]
+        at = lambda p: sum(p[1][t] for t in ARMOR_TERMS)
+        ct = lambda p: sum(p[1][t] for t in CREW_TERMS)
+        log(f"  #{r['rank']:>3}/s{r['seed']:<2} {r['need']:>5} | {sp[0]:>4}/{se[0]:<4} | {sp[1]:>5}/{se[1]:<4} | {sp[2]:>7}/{se[2]:<6} | {pp:>5}/{pe:<4} |"
+            f" {at(r['player']):>7.0f}/{at(r['engine']):<7.0f} | {ct(r['player']):>7.0f}/{ct(r['engine']):<7.0f}")
+    out = dict(runs=len(recs), terms={})
+    for t in ARMOR_TERMS + CREW_TERMS:
+        p, e = mean(lambda r: r["player"][1][t]), mean(lambda r: r["engine"][1][t])
+        out["terms"][t] = dict(player=round(p, 1), engine=round(e, 1))
+        log(f"  {t:34} player {p:>8.1f}  engine {e:>8.1f}  ({e - p:+.1f})")
+    short = [r for r in recs if r["placed"][1] < r["need"]]
+    nocrew = lambda p: p[0] - sum(p[1][t] for t in CREW_TERMS)
+    out.update(engine_beats=sum(1 for r in recs if r["engine"][0] > r["player"][0]),
+               beats_without_crew=sum(1 for r in recs if nocrew(r["engine"]) > nocrew(r["player"])),
+               armor_short=len(short),
+               short_tiles=round(statistics.mean(r["need"] - r["placed"][1] for r in short), 1) if short else 0,
+               short_extra_lift_tiles=round(statistics.mean(r["spots"][1][2] - r["spots"][0][2] for r in short), 1) if short else 0,
+               two_room_spots=[round(mean(lambda r: r["spots"][0][1]), 1), round(mean(lambda r: r["spots"][1][1]), 1)],
+               mean_score=[round(mean(lambda r: r["player"][0]), 1), round(mean(lambda r: r["engine"][0]), 1)])
+    log(f"  engine beats the player on {out['engine_beats']} of {len(recs)} runs, without the crew-path terms on {out['beats_without_crew']}")
+    log(f"  armor spots touching two combat rooms: player {out['two_room_spots'][0]}, engine {out['two_room_spots'][1]} (mean)")
+    if short:
+        log(f"  {len(short)} runs place fewer armor tiles than asked ({out['short_tiles']} short on average); their lifts take "
+            f"{out['short_extra_lift_tiles']} more tiles than the player's")
+    return out
+
+
 KEYS = ["vents", "vents_useless", "armor_sum", "armor_pri", "armor_float", "lifts", "unreach", "travel", "nc_grouped", "edge_nc", "edge_com", "edge_pri", "empty", "longest_run"]
 
 
@@ -264,6 +348,8 @@ def main():
                     help="time mode: run like the page, in this many rounds of --seconds, each continuing from the best so far")
     ap.add_argument("--jobs", type=int, default=1, help="ships run at once (processes); results do not change")
     ap.add_argument("--only", default=None, help="comma list of ranks: run only these ships (of the --ships picked)")
+    ap.add_argument("--armor", action="store_true", help="also print the armor report (engine vs player, 'top' config)")
+    ap.add_argument("--armor-from", default=None, metavar="FILE", help="print the armor report of a --save file and stop")
     ap.add_argument("--tolerance", type=float, default=0.01, help="allowed drop for --compare (share, default 0.01 = 1%%)")
     a = ap.parse_args()
     global ROUNDS
@@ -279,6 +365,14 @@ def main():
         lays = [l for l in lays if l["rank"] in keep]
     probe = web_driver.build_module(dict(hull=["x" * 12] * 12, rooms=[], settings={"ARMOR_COUNT": 4}), SRC)
     styles = {"original": {}, "top": dict(probe.TOP_STYLE)}
+    if a.armor_from:
+        with open(a.armor_from, encoding="utf-8") as f:
+            saved = json.load(f)
+        for c in saved.get("configs", []):
+            if c.get("style") == "top" and c.get("rows"):
+                print(f"({c['name']}, {os.path.basename(a.armor_from)})")
+                armor_report(c["rows"], data, an, ships_by_id, styles["top"])
+        return
     extra = {k: float(v) for k, v in (x.split("=", 1) for x in a.set)}
     results = []
     for name in [c.strip() for c in a.configs.split(",") if c.strip()]:
@@ -295,6 +389,11 @@ def main():
                   f"at least real on {sm['armor_at_least_real']}/{sm['ships']} | unreachable {sm['optimizer']['unreach']:.0f} "
                   f"vs real {sm['real']['unreach']:.0f} | priority armor {sm['optimizer']['armor_pri']:.2f} vs {sm['real']['armor_pri']:.2f}"
                   f" | wasted armor {sm['optimizer']['armor_float']:.0f} | lifts {sm['optimizer']['lifts']:.1f} | vents {sm['optimizer']['vents']:.0f} (useless {sm['optimizer']['vents_useless']:.0f})", flush=True)
+    if a.armor:
+        for c in results:
+            if c["style"] == "top":
+                print(f"({c['name']})")
+                c["armor"] = armor_report(c["rows"], data, an, ships_by_id, styles["top"])
     if a.save and results:
         with open(a.save, "w", encoding="utf-8") as f:
             json.dump(dict(updated=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), ships=a.ships, seconds=a.seconds,

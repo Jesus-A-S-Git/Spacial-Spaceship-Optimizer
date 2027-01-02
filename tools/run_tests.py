@@ -23,7 +23,8 @@ import argparse, concurrent.futures as cf, glob, os, subprocess, sys, time
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 # tests that take more than ~10 s on a laptop; --fast skips them
 SLOW = {"tools/test_engine_speed.py", "tools/test_layout_tools.py", "tools/test_layoutio.js", "tools/test_share.js",
-        "tools/test_battle.js", "tools/test_cleanup_report.py", "tools/test_recommend.js", "tools/test_run_report.py"}
+        "tools/test_battle.js", "tools/test_cleanup_report.py", "tools/test_recommend.js", "tools/test_run_report.py",
+        "tools/test_top_scores.js"}
 TIMEOUT = 900   # seconds per check
 
 

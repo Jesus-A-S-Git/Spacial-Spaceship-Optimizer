@@ -110,8 +110,27 @@ const Top100 = (() => {
     }
     return out;
   }
+  // The hull a top layout is read on (the Top 100 page's Copy to optimizer link and the Layout editor both use it, so
+  // a layout scores the same in both): an Extended hull's added tiles are resource space in the game; tiles the player
+  // put other rooms, lifts or vents on stay plain hull, so the real layout fits. p = parse(l).
+  // {rows, plained: how many Extended tiles were made plain hull}
+  function hullFor(ship, p) {
+    if (!Hulls.isExtended(ship.name)) return { rows: ship.rows, plained: 0 };
+    const ext = Hulls.extendedResources(ship);
+    if (!ext.rows) return { rows: ship.rows, plained: 0 };
+    const g = ext.rows.map((r) => [...r]);
+    let plained = 0;
+    const plain = (x, y) => { if (g[y] && g[y][x] === "r") { g[y][x] = "x"; plained++; } };
+    p.rooms.forEach(([x, y, w, h, cat]) => {
+      if (catOf(cat).kind === "resource") return;
+      for (let yy = y; yy < y + h; yy++) for (let xx = x; xx < x + w; xx++) plain(xx, yy);
+    });
+    p.lifts.forEach(([x, a, b]) => { for (let y = a; y <= b; y++) plain(x, y); });
+    p.vents.forEach(([x, y]) => plain(x, y));
+    return { rows: plained ? g.map((r) => r.join("")) : ext.rows, plained };
+  }
   return {
-    load, parse, forShip, templates, similar,
+    load, parse, forShip, templates, similar, hullFor,
     get layouts() { return layouts || []; },
     get analysis() { return analysis; },
   };

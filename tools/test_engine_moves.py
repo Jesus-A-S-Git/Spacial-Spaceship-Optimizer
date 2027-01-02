@@ -2,7 +2,8 @@
 """Checks the search moves that reshape a full hull (python/ship_layout_finder.py): open a lift column through
 full decks (open_column, search move "lift_open"), split a tall lift in two / merge two (split_lift_cand,
 merge_lift_cand, move "lift_split") and set two rooms one tile apart with a vent between them (open_vent_gap,
-move "vent_gap"), on real top-100 player layouts (their own hulls and rooms):
+move "vent_gap") and line a combat room up with another so they share armor tiles (armor_spot, move
+"armor_spot"), on real top-100 player layouts (their own hulls and rooms):
 
   * every layout they return is legal (no room off the hull or on another room, lifts and vents on free tiles),
     keeps every room and stays within MIN_LIFTS..MAX_LIFTS and VENT_COUNT;
@@ -104,6 +105,31 @@ def main():
                     fy = y + m.ROOMS[r][3] - 1
                     gx = x + m.ROOMS[r][2] if d > 0 else x - 1
                     check((gx, fy) in [tuple(v) for v in c["vents"]], f"{what}: no vent beside the room's floor")
+        # armor_spot (move "armor_spot"): a spot on the hull lined up with another combat room, one free row above
+        # or below it (an armor belt both rooms share) or right beside it on its floor row
+        spots = 0
+        for r in range(m.NC):
+            p = m.armor_spot(st, r, rng)
+            if p is None:
+                continue
+            spots += 1
+            x, y = p
+            w, h = m.ROOMS[r][2], m.ROOMS[r][3]
+            check(m.rect_ok(x, y, w, h, r), f"#{l['rank']} armor_spot room {r}: {p} off the hull")
+            lined = False
+            for q in range(m.NC):
+                if q == r:
+                    continue
+                qx, qy = st["pos"][q]
+                qw, qh = m.ROOMS[q][2], m.ROOMS[q][3]
+                xo = x < qx + qw and qx < x + w
+                if xo and (y + h + 1 == qy or qy + qh + 1 == y):
+                    lined = True
+                if y + h == qy + qh and (x + w == qx or qx + qw == x):
+                    lined = True
+            check(lined, f"#{l['rank']} armor_spot room {r}: {p} not lined up with a combat room")
+        check(spots > 0, f"#{l['rank']}: armor_spot found no spot for any combat room")
+        n["armor_spot"] = spots
         bad = 0
         for op in range(m.NOPS):
             cur = st
@@ -130,7 +156,7 @@ def main():
                     cur = nxt if m2.occupancy(nxt) is not None else cur
             check(over == 0, f"#{l['rank']}: with {k} lifts fixed, a lift move changed the lift count")
         print(f"#{l['rank']} {l['ship_name']}: opened {n['open']} lift columns, {n['split']} splits, {n['merge']} merges, "
-              f"{n['vent']} vent gaps, {n.get('cands', 0)} clean-up lift edits; every move legal" + ("" if not FAILS else " (with failures above)"), flush=True)
+              f"{n['vent']} vent gaps, {n.get('cands', 0)} clean-up lift edits, armor spots for {n['armor_spot']} combat rooms; every move legal" + ("" if not FAILS else " (with failures above)"), flush=True)
         opened += n["open"] + n["vent"]        # (a full hull may have no room for either: counted over all ships)
     check(opened > 0, "no lift column or vent gap could be opened on any ship")
     print("\nRESULT: " + (f"{len(FAILS)} failures" if FAILS else "all checks passed"))

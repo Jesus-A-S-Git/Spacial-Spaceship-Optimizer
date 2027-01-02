@@ -199,6 +199,10 @@ VENT_LINK_COST = 1             # Cost to step between a vent and adjacent room /
 
 # 6) Search behavior (not score weights)
 ARMOR_COUNT = 45               # Number of armor tiles available
+ARMOR_SPOT_ODDS = 0.0          # starting odds of the search's armor_spot move (a combat room lined up with another
+                               # so their outlines share armor tiles); 0 = never (the default: searches are then the
+                               # same as without the move). Measured at 0.05 / 0.02: more armor value, no better score
+                               # (README, Armor: engine vs top players)
 PLACE_BONUS_ROOMS = True       # Automatically place bonus rooms
 SA_SOURCES = 12                 # Source count used by preliminary annealing scoring
 POPULATION_SIZE = 24           # Maximum number of diverse elite layouts retained
@@ -1679,10 +1683,10 @@ def vent_gap_spots(s):
 
 OP_NAMES = ["nudge", "snap", "relocate", "swap", "slide", "reorder",
             "lift_move", "lift_snap", "lift_fit", "lift_addrem", "vent", "deck", "lift_open", "lift_split",
-            "vent_gap"]
-OP_WEIGHTS = [0.13, 0.19, 0.05, 0.10, 0.10, 0.08, 0.08, 0.05, 0.08, 0.06, 0.08, 0.06, 0.04, 0.03, 0.04]   # starting odds, then adapted
+            "vent_gap", "armor_spot"]
+OP_WEIGHTS = [0.13, 0.19, 0.05, 0.10, 0.10, 0.08, 0.08, 0.05, 0.08, 0.06, 0.08, 0.06, 0.04, 0.03, 0.04, ARMOR_SPOT_ODDS]   # starting odds, then adapted
 NOPS = len(OP_NAMES)
-ROOM_OPS = (0, 1, 2, 3, 4, 5)            # moves that only touch rooms (used in the combat-only phase)
+ROOM_OPS = (0, 1, 2, 3, 4, 5, 15)        # moves that only touch rooms (used in the combat-only phase)
 ROOM_ALL = list(range(NR))
 ROOM_COMBAT = list(range(NC))
 
@@ -1888,6 +1892,52 @@ def merge_lift_cand(st, rng):
     return open_column(s, x, lo, hi, rng)
 
 
+ARMOR_SPOT_TARGETS = 6    # combat rooms the armor_spot move lines a room up with (one random sample per move)
+
+
+def armor_spot(st, r, rng):
+    """A spot for combat room r where its outline shares the most free tiles with other combat rooms' outlines,
+    so one armor tile there protects two rooms (what top players do with armor belts between decks): above or
+    below another combat room with one free row between them, or beside it on its floor row (no gap: crew walk
+    through). Spots that overlap fewer rooms, lifts and vents go first (legalize shoves the rest). None when
+    no spot fits the hull."""
+    x0, y0 = st["pos"][r]
+    w, h = ROOMS[r][2], ROOMS[r][3]
+    others = [q for q in range(NC) if q != r]
+    if not others:
+        return None
+    blocked = _blocked_tiles(st, skip=(r,))
+    combat = set()
+    for q in others:
+        qx, qy = st["pos"][q]
+        combat.update(rect_tiles(qx, qy, ROOMS[q][2], ROOMS[q][3]))
+    fs = _free_set()
+    cands = []
+    for q in rng.sample(others, min(ARMOR_SPOT_TARGETS, len(others))):
+        qx, qy = st["pos"][q]
+        qw, qh = ROOMS[q][2], ROOMS[q][3]
+        spots = [(x, qy - h - 1) for x in range(qx - w + 1, qx + qw)] + [(x, qy + qh + 1) for x in range(qx - w + 1, qx + qw)]
+        spots += [(qx - w, qy + qh - h), (qx + qw, qy + qh - h)]
+        for x, y in spots:
+            if (x, y) == (x0, y0) or not rect_ok(x, y, w, h, r):
+                continue
+            rt = rect_tiles(x, y, w, h)
+            hit = sum(1 for t in rt if t in blocked)
+            shared = free = 0
+            for t in ring_of(x, y, w, h):
+                if t in blocked or t not in fs or t in rt:
+                    continue
+                free += 1
+                if any((t[0] + dx, t[1] + dy) in combat for dx, dy in NEIGH):
+                    shared += 1
+            cands.append((hit, -(shared + 0.25 * free), rng.random(), x, y))
+    if not cands:
+        return None
+    cands.sort()
+    top = cands[:3]
+    return rng.choice(top)[3:]
+
+
 def apply_op(st, rng, op, combat_only=False, node=None):
     """node (optional, from the learned policy) names the room (0..NR-1) or lift (NR+i) the move acts on."""
     s = clone(st)
@@ -2038,6 +2088,13 @@ def apply_op(st, rng, op, combat_only=False, node=None):
         else:
             cand = None
         return cand if cand is not None else st
+    elif op == 15:                    # armor spot: a combat room to where its outline shares armor tiles with others
+        r = nr if nr is not None and nr < NC else (rng.randrange(NC) if NC else None)
+        spot = armor_spot(s, r, rng) if r is not None else None
+        if spot is None:
+            return st
+        pos[r] = spot
+        anchors = {r}
     elif op == 14:                    # set two side-by-side rooms one tile apart, with a vent on the floor between
         r = nr if nr is not None else rng.choice(pool)
         cand = open_vent_gap(s, r, rng.choice((-1, 1)), rng)
@@ -2091,7 +2148,7 @@ def adapt_weights(att, succ):
     """Blend the prior odds with each move type's observed improvement rate."""
     raw = [(succ[i] + 1.0) / (att[i] + 12.0) for i in range(NOPS)]
     tot = sum(raw)
-    w = [max(0.02, 0.5 * OP_WEIGHTS[i] + 0.5 * raw[i] / tot) for i in range(NOPS)]
+    w = [max(0.02, 0.5 * OP_WEIGHTS[i] + 0.5 * raw[i] / tot) if OP_WEIGHTS[i] > 0 else 0.0 for i in range(NOPS)]   # (odds 0 = move off)
     t = sum(w)
     return [x / t for x in w]
 
@@ -3011,7 +3068,7 @@ GNN_F = 20                       # features per node
 GNN_D = 48                       # hidden width
 GNN_L = 3                        # message-passing layers
 NN = NR + MAX_LIFTS              # node slots: every room, then every possible lift
-NEEDS_NODE = [True] * 9 + [False] * 6          # moves 0-8 act on one room/lift; add/remove lift, vent, deck (room optional), open / split a lift column (lift optional), vent gap (room optional) do not need one
+NEEDS_NODE = [True] * 9 + [False] * 6 + [False]         # moves 0-8 act on one room/lift; add/remove lift, vent, deck (room optional), open / split a lift column (lift optional), vent gap (room optional) do not need one
 REWARD_SCALE = 20.0              # a 20-point score change = reward 1.0
 NOOP_REWARD = -0.05              # wasted proposal (no legal change)
 BAD_REWARD = -0.3                # proposal that produced an illegal layout
@@ -3109,7 +3166,9 @@ def masks_for(ntype, combat_only):
     node_valid = np.zeros((NOPS, NN), bool)
     rooms = (ntype == 1) if combat_only else ((ntype == 1) | (ntype == 2))
     for o in range(NOPS):
-        if o in ROOM_OPS or o == 14:
+        if o == 15:
+            node_valid[o] = ntype == 1
+        elif o in ROOM_OPS or o == 14:
             node_valid[o] = rooms
         elif o in (6, 7, 8, 12, 13):
             node_valid[o] = ntype == 3

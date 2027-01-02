@@ -108,7 +108,7 @@ ship-optimizer-site/
 │   ├── players_top.py           writes top_players.json and top_timeline.json (Players, Alliances, site search)
 │   ├── loadouts_top.py          writes top_loadouts.json (Loadouts tab, Hull guide gallery and placement consensus)
 │   ├── insights_top.py          writes top_planner.json, top_digest.json / .md and top_score_rank.json
-│   ├── benchmark_top.py         measures how close the optimizer gets to real top ships (16 ships, 4 setups); --save / --compare check engine changes
+│   ├── benchmark_top.py         measures how close the optimizer gets to real top ships (16 ships, 4 setups); --save / --compare check engine changes; --armor reports armor vs players
 │   ├── test_layout_tools.py     checks the layout tools (score an imported layout, suggested edits, clean-up only)
 │   ├── test_cleanup_report.py   checks that a timed search shows each clean-up gain at once, with consistent scores
 │   ├── test_run_report.py       checks the clean-up report of a run (time, finished, proven) the run summary reads
@@ -132,6 +132,7 @@ ship-optimizer-site/
 │   ├── test_editor.js           checks the Layout editor logic (moves, swaps, lifts, vents, undo / redo, legality vs the engine, score terms,
 │   │                            arrange tools, stamps, layout check)
 │   ├── test_stamps.py           checks stamps_top.py (a pattern of three ships found once, mirror images, the data file)
+│   ├── test_top_scores.js       every top-100 layout scores the same in the Layout editor and in the optimizer (Copy to optimizer)
 │   ├── test_pwa.js              checks sw.js in a fake browser (install list, network first, stale-while-revalidate, offline)
 │   ├── test_roomwhy.js          checks the "Why is this room here?" text and helpers
 │   ├── test_util.js             checks js/util.js and that every page loads it before the scripts that use it
@@ -210,8 +211,14 @@ the engine's score after every edit. See [Layout editor](#layout-editor).
 * **Optimizer**: the search results and own tabs (Imported, Edited, ...) the optimizer page saved in this browser
   (`shipOptimizerResults.v1`, `shipOptimizerMine.v1`, read only). A layout of the optimizer's current hull and room
   list opens with that list (armor sweet spots included); an older one with the hull drawn in it and its own rooms.
-* **Top 100**: any top-100 ship (search by rank, player or hull) on its hull from `data/ships.json` (Extended hulls
-  with their added tiles as resource space when the layout keeps to that), with its own rooms and armor count.
+* **Top 100**: any top-100 ship (search by rank, player or hull) on its hull from `data/ships.json`, with its own
+  rooms and armor count. Extended hulls have their added tiles as resource space, except the tiles the player put
+  other rooms, lifts or vents on (`Top100.hullFor`, the same hull the Top 100 page's *Copy to optimizer* link
+  uses), and the room list has one row per room name, type and size in the same order as that link. So a top-100
+  layout scores the same in the editor and in the optimizer (`tools/test_top_scores.js` checks every one).
+  Before, the editor drew every Extended tile as normal hull as soon as one of them held another room: the engine
+  then had more armor spots there (on the 1 Jan data 56 of 95 top layouts scored differently, rank 29 by 10 points,
+  all of it armor value).
   `editor.html?rank=5` opens rank 5 directly.
 * **Paste**: the *Copy coordinates* text or a layout JSON (`LayoutIO.parse`), matched to the optimizer's room list or,
   when it does not match, a room list made from the layout (`LayoutIO.roomListFrom`). The hull is the one typed, else
@@ -1269,6 +1276,40 @@ python3 tools/grab_hull.py "Ship Name"        # writes hull_<name>.txt
 python3 tools/build_ship_list.py              # rebuilds data/ships.json
 ```
 
+## Armor: engine vs top players
+
+Engine vs top 100 shows the players ahead on every armor term of the engine's own score. Why, measured with
+`tools/benchmark_top.py --armor` (fixed work: 8 ships, `--restarts 3 --seed 1,2`, 16 runs, top style; the engine
+places armor for both layouts with the same greedy pick):
+
+| per run (mean)                         | player | engine |
+|----------------------------------------|-------:|-------:|
+| armor value                            |    966 |    883 |
+| rooms without armor                    |   -219 |   -172 |
+| armor outside the room's range         |   -318 |   -337 |
+| armor touching no combat room          |    -73 |    -25 |
+| cut-off combat room pairs              |  -6463 |      0 |
+| detours                                |   -858 |   -415 |
+| free tiles beside two combat rooms     |     57 |     38 |
+
+* **Not the placement.** A swap search over the armor tiles (take one out, put another in, until nothing gains)
+  finds nothing better than the greedy pick on any of the 32 player and engine layouts of Engine vs top 100.
+* **Not the armor count.** Both get the player's count.
+* **The room arrangement, in two ways.** (1) In 8 of 16 runs the engine cannot place all its armor: 15.6 tiles
+  short on average, and its lifts take 15.8 more tiles than the player's. Those players fly with few or no lifts
+  and pay for it in cut-off rooms (up to -17 900 points); the engine keeps every combat room on the crew path and
+  the lift tiles come out of the armor spots. (2) Where all armor fits, the players have more free tiles that touch
+  two combat rooms (57 against 38): belts of armor between decks, so each tile counts for two rooms.
+* **Tried: an armor-aware room move** (search move 15 `armor_spot`, `armor_spot()`): a combat room is put one free
+  row above or below another combat room (a shared belt), or right beside it on its floor row, at the spot whose
+  outline shares the most free tiles with other combat rooms. It does what it should on armor (armor value
+  883 -> 919, two-room spots 38 -> 43, armor terms together +27) but not on the score: fixed work mean score
+  17.7 -> -42.4 (better on 7, worse on 7 of 16 runs) and one run with 44 cut-off pairs; at lower odds (0.02)
+  17.7 -> -88.9, no cut-off rooms. Time mode (8 ships x 40 s, seeds 1-2): -686 -> -203 (better on 10, worse on 6;
+  the base run had one ship with 44 cut-off pairs). Because the fixed-work runs say worse and it costs crew paths
+  there, the move is off by default (`ARMOR_SPOT_ODDS = 0`: searches are exactly as before). Try it with
+  `--set ARMOR_SPOT_ODDS=0.05`.
+
 ## Checking an engine change
 
 Before changing `python/ship_layout_finder.py` or `python/web_driver.py`, save a baseline with the unchanged
@@ -1291,6 +1332,10 @@ than the baseline`, or `RESULT: REGRESSION` and exit status 1 when the mean scor
   A pure speed-up must give exactly the same numbers.
 - `--jobs 4` runs that many ships at once (one process each, same results as one at a time).
 - `--only 8,14` runs only those ranks (for looking into one ship).
+- `--armor` adds the armor report for the `top` config (`--armor-from FILE` prints it for a `--save` file): per run
+  the armor and crew-path terms of the player's and the engine's layout, the armor spots each room arrangement
+  leaves (free tiles beside a combat room, of them beside two), lift tiles and armor placed, and how often the
+  engine wins without the crew-path terms.
 - `python3 tools/test_engine_moves.py` (a few seconds) checks that the moves that reshape a full hull (open a lift
   column, split or merge lifts, vent gaps) and every other search move keep real top-100 layouts legal.
 - `python3 tools/test_engine_speed.py` (about a minute) checks that the speed-ups below change no result.

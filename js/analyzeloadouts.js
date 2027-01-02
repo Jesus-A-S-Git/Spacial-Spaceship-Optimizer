@@ -9,25 +9,8 @@
 function topSharePayload(l) {
   const ship = Hulls.byId(l.ship_id);
   if (!ship) return null;
-  let hull = ship.rows;
-  if (Hulls.isExtended(ship.name)) {
-    const ext = Hulls.extendedResources(ship);
-    if (ext.rows) hull = ext.rows;
-  }
   const p = Top100.parse(l);
-  // players do put other rooms, lifts and vents on some Extended tiles: those tiles stay plain hull, so the real
-  // layout fits
-  if (hull !== ship.rows) {
-    const g = hull.map((r) => [...r]);
-    const plain = (x, y) => { if (g[y] && g[y][x] === "r") g[y][x] = "x"; };
-    p.rooms.forEach(([x, y, w, h, cat]) => {
-      if (catOf(cat).kind === "resource") return;
-      for (let yy = y; yy < y + h; yy++) for (let xx = x; xx < x + w; xx++) plain(xx, yy);
-    });
-    p.lifts.forEach(([x, a, b]) => { for (let y = a; y <= b; y++) plain(x, y); });
-    p.vents.forEach(([x, y]) => plain(x, y));
-    hull = g.map((r) => r.join(""));
-  }
+  const hull = Top100.hullFor(ship, p).rows;
   const rows = new Map();
   p.rooms.forEach(([x, y, w, h, cat, short, name]) => {
     const key = [name, cat, w, h].join("|");

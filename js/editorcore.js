@@ -349,9 +349,10 @@ const EditorCore = (() => {
     const parsed = { rooms: [], bonus: [], lifts: p.lifts.map((l) => l.slice()), vents: p.vents.map((v) => v.slice()), armor: p.armor.map((a) => a.slice()), skipped: [] };
     p.rooms.forEach(([x, y, w, h, cat, short, name], i) => {
       const nm = String(name || catOf(cat).label).trim().slice(0, 40);
-      const k = [nm.toLowerCase(), w, h].join("|");
+      // one row per room design and size, as the Top 100 page's Copy to optimizer link groups them (same room order)
+      const c = CAT[cat] ? cat : "combat", k = [nm, c, w, h].join("|");
       if (byKey.has(k)) byKey.get(k).count++;
-      else { const row = { name: nm, cat: CAT[cat] ? cat : "combat", w, h, count: 1, armor: "", short: short || "" }; byKey.set(k, row); rows.push(row); }
+      else { const row = { name: nm, cat: c, w, h, count: 1, armor: "", short: short || "" }; byKey.set(k, row); rows.push(row); }
       parsed.rooms.push({ name: nm, label: nm, n: null, catLabel: catOf(cat).label, cat: "", w, h, x, y, line: i + 1 });
     });
     const mt = LayoutIO.match(parsed, rows, (c) => catOf(c).kind, (c) => catOf(c).label);
