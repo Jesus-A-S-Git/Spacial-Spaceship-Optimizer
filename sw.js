@@ -16,7 +16,7 @@ const RUNTIME = "pyodide-v0.26.4", FONTS = "fonts-v1";
 const RUNTIME_FILES = ["pyodide.js", "pyodide.asm.js", "pyodide.asm.wasm", "python_stdlib.zip", "pyodide-lock.json"];
 const PAGES = ["index.html", "analyze.html", "battle.html", "editor.html"];
 const EXTRA = ["./", "manifest.webmanifest", "icons/icon.svg", "icons/icon-192.png", "icons/icon-512.png",
-  "js/worker.js", "python/ship_layout_finder.py", "python/web_driver.py"];
+  "js/worker.js", "js/battleworker.js", "python/ship_layout_finder.py", "python/web_driver.py"];
 const KEEP = new Set([SHELL, DATA, RUNTIME, FONTS]);
 
 const scope = () => self.registration.scope;
