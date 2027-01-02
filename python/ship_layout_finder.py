@@ -3072,7 +3072,7 @@ NEEDS_NODE = [True] * 9 + [False] * 6 + [False]         # moves 0-8 act on one r
 REWARD_SCALE = 20.0              # a 20-point score change = reward 1.0
 NOOP_REWARD = -0.05              # wasted proposal (no legal change)
 BAD_REWARD = -0.3                # proposal that produced an illegal layout
-LOGP0 = np.log(np.array(OP_WEIGHTS) / sum(OP_WEIGHTS)) if np is not None else None   # policy = prior odds + learned correction
+LOGP0 = np.log(np.maximum(np.array(OP_WEIGHTS, dtype=float), 1e-12) / sum(OP_WEIGHTS)) if np is not None else None   # policy = prior odds + learned correction
 
 
 def _need_numpy():

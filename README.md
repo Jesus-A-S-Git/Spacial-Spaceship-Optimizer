@@ -1216,7 +1216,7 @@ optimizer learned:
   snapshot; the layout now; the layout timeline; their rooms against the typical build on their hull; and the three
   closest layouts in the top 100.
 * **Layout timeline**: what the player changed between two refreshes in a row, newest first (moved, added, removed,
-  replaced rooms, armor, lifts, vents, a new hull). Long lists fold after 8 changes. Opening an entry draws the layout
+  replaced rooms, armor, lifts, vents, a new hull). Lists of more than 10 changes fold. Opening an entry draws the layout
   before and after, with the changed rooms outlined. The pictures are rebuilt by undoing each change from the layout
   now, so they exist only while the player stayed in the top 100 and on the same hull up to now. The details load
   from `data/top_timeline.json` (about 100 KB) when a card opens.

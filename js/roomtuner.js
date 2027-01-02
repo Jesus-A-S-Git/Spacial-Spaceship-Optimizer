@@ -189,6 +189,7 @@ const RoomTuner = (() => {
     if (res.it && res.it.layout) {
       addMine(Object.assign(clone(res.it.layout), { origin: "Tuned", edits: 0, sig: setupSig(), scoreSig: scoreSig(), undo: [] }));
     } else if (layouts.length) renderTabs();
+    render();   // the other results were for the old room list: their Apply buttons must go off (else one would undo this)
     say(`Room list changed: ${res.c.short}. Its layout is the Tuned tab; search from it for a fully optimised layout. The setup history (settings panel) can undo this.`);
   }
   function render() {

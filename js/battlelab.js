@@ -27,20 +27,22 @@
     } catch (e) { pool.forEach((w) => w.terminate()); pool = []; }
     return pool;
   }
-  function stopPool() {
-    if (current) { current.cancelled = true; current = null; }
+  // a stopped job's promise is rejected, so whichever panel started it puts its own buttons back
+  function stopPool(why) {
+    if (current) { const j = current; current = null; j.cancelled = true; if (j.reject) j.reject(new Error(why || "cancelled")); }
     if (pool) pool.forEach((w) => w.terminate());
     pool = null;
   }
   // run tasks over ships; onDone(tid, out) per task; resolves when every task is done (rejects on an error)
   // (a task may carry its own assumption values in task.consts; else the page's values are used)
   function runJob(ships, tasks, onDone) {
-    if (current) stopPool();
+    if (current) stopPool("another run was started");
     const job = { id: ++jobSeq, cancelled: false, t0: performance.now() };
     current = job;
     const consts = Object.fromEntries(BattleTune.ASSUMPTIONS.map((a) => [a.key, BattleModel.constants[a.key]]));
     const epa = page.edgesPerArmor;
     return new Promise((resolve, reject) => {
+      job.reject = reject;
       let next = 0, left = tasks.length;
       if (!left) { resolve(job); return; }
       const finish = (tid, out) => { if (job.cancelled) return; onDone(tid, out); if (--left === 0) { current = null; resolve(job); } };

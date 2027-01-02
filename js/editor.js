@@ -171,9 +171,22 @@ function openDoc(d, label, opts) {
   nd.state = E.cloneState(h.state);
   // the layout as it was opened (for Compare with opened); a restored session keeps its own
   if (!opts.history || !nd.origin) nd.origin = { state: E.cloneState(h.items[0].state) };
+  // the same layout already open and not edited (e.g. a second "Open in the layout editor" click): show that tab
   stashTab();
+  const unedited = (t) => t.hist.items.length === 1;
+  const posKey = (st) => JSON.stringify([st.pos, st.lifts, st.vents]);
+  const same = opts.history ? -1 : tabs.findIndex((t) => unedited(t) && t.doc.name === nd.name && posKey(t.doc.state) === posKey(nd.state) && t.doc.hull.join("/") === nd.hull.join("/"));
+  if (same >= 0) {
+    if (same !== active) showTab(same, opts.quiet);
+    if (!opts.quiet) say(`${nd.name} is already open: showing its tab.`);
+    return;
+  }
   let dropped = null;
-  if (tabs.length >= TABS_MAX) dropped = tabs.splice(tabs.findIndex((t, k) => k !== active), 1)[0];
+  if (tabs.length >= TABS_MAX) {   // at the cap: close an unedited tab first, else the oldest one not shown
+    let k = tabs.findIndex((t, i) => i !== active && unedited(t));
+    if (k < 0) k = tabs.findIndex((t, i) => i !== active);
+    dropped = tabs.splice(k, 1)[0];
+  }
   tabs.push({ doc: nd, hist: h, sel: [], lastScored: null, id: ++tabSeq });
   active = -1;
   showTab(tabs.length - 1, opts.quiet);
