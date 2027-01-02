@@ -1054,9 +1054,9 @@ async function exportPng() {
     const pad = 36;
     cv.width = W * sc; cv.height = (H + pad) * sc;
     const g = cv.getContext("2d");
-    g.fillStyle = "#0a0d18"; g.fillRect(0, 0, cv.width, cv.height);
+    g.fillStyle = Theme.color("--bg", "#0a0d18"); g.fillRect(0, 0, cv.width, cv.height);   // (js/theme.js: the shown theme)
     g.drawImage(img, 0, 0, W * sc, H * sc);
-    g.fillStyle = "#e9edf9"; g.font = `${14 * sc}px IBM Plex Sans, system-ui, sans-serif`;
+    g.fillStyle = Theme.color("--text", "#e9edf9"); g.font = `${14 * sc}px IBM Plex Sans, system-ui, sans-serif`;
     g.fillText(`${doc.name}${c ? ` | score ${scoreOf(c).toFixed(1)}` : ""} | ${rs.length} rooms, ${doc.state.lifts.length} lifts, ${doc.state.vents.length} vents${c ? `, ${c.layout.armor.length} armor` : ""}`, 8 * sc, (H + 23) * sc);
     const blob = await new Promise((res) => cv.toBlob(res, "image/png"));
     download(fileBase() + ".png", blob);

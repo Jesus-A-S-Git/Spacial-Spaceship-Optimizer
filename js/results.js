@@ -346,8 +346,9 @@ const Results = (() => {
       cv.width = (w + 2 * pad) * S; cv.height = (h + 2 * pad + head) * S;
       const g = cv.getContext("2d");
       g.scale(S, S);
-      g.fillStyle = "#0a0d18"; g.fillRect(0, 0, w + 2 * pad, h + 2 * pad + head);
-      g.fillStyle = "#e9edf9"; g.font = "600 15px 'IBM Plex Sans', system-ui, sans-serif"; g.textBaseline = "middle";
+      // (page colours of the shown theme, js/theme.js; the ship picture itself stays dark)
+      g.fillStyle = Theme.color("--bg", "#0a0d18"); g.fillRect(0, 0, w + 2 * pad, h + 2 * pad + head);
+      g.fillStyle = Theme.color("--text", "#e9edf9"); g.font = "600 15px 'IBM Plex Sans', system-ui, sans-serif"; g.textBaseline = "middle";
       g.fillText(titleLine(l), pad, pad + head / 2 - 6);
       g.imageSmoothingEnabled = false;
       g.drawImage(img, pad, pad + head, w, h);

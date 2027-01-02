@@ -7,6 +7,7 @@
 //   Util.inkFor(hex, dark)            readable text colour on a #rrggbb background: `dark` (default "#000") or white
 //   Util.b64u(bytes) / unb64u(text)   base64url (no padding) of a Uint8Array and back; unb64u throws a readable error
 //   Util.download(name, data, type)   save a Blob, or text of the given MIME type, as a file
+//   Util.csv(rows)                    rows of cells -> CSV text (RFC 4180: quotes where needed, CRLF line ends)
 const Util = (() => {
   const ESC = { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" };
   const esc = (t) => String(t).replace(/[&<>"]/g, (c) => ESC[c]);
@@ -54,6 +55,16 @@ const Util = (() => {
     setTimeout(() => URL.revokeObjectURL(url), 1000);
   }
 
-  return { esc, el, pct, inkFor, b64u, unb64u, download };
+  // a cell that starts with = + - @ would run as a formula in a spreadsheet: quoted with a leading ' (numbers stay numbers)
+  function csvCell(v) {
+    if (v == null) return "";
+    if (typeof v === "number") return isFinite(v) ? String(v) : "";
+    let t = String(v);
+    if (/^[=+\-@\t\r]/.test(t) && !/^-?\d+(\.\d+)?$/.test(t)) t = "'" + t;
+    return /[",\r\n']/.test(t) ? '"' + t.replace(/"/g, '""') + '"' : t;
+  }
+  const csv = (rows) => rows.map((r) => r.map(csvCell).join(",")).join("\r\n") + "\r\n";
+
+  return { esc, el, pct, inkFor, b64u, unb64u, download, csv };
 })();
 if (typeof module !== "undefined" && module.exports) module.exports = Util;

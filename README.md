@@ -21,9 +21,11 @@ ship-optimizer-site/
 │   ├── analyzetypes.css         Top 100 page: Layout types, Room pairs, Player changes, Closest ship tabs
 │   ├── battle.css               Ship vs ship page
 │   ├── editor.css               Layout editor page
+│   ├── tuner.css                optimizer page: Room list tuner, Compare matrix, Setup history
 │   └── extras.css               Projects tab, presets, guided tour, shortcut sheet, tap tooltips (optimizer and Top 100 pages)
 ├── js/
-│   ├── util.js                  small helpers every page shares (HTML escaping, elements, base64url, downloads); loaded first
+│   ├── theme.js                 every page, in <head>: colour theme (dark, light, system), the theme button
+│   ├── util.js                  small helpers every page shares (HTML escaping, elements, base64url, downloads, CSV)
 │   ├── app.js                   settings forms, start/stop, SVG layout drawing, downloads
 │   ├── hulls.js                 "Find a ship hull" box (browser version of tools/grab_hull.py)
 │   ├── gamerooms.js             room-name autocomplete with real game sizes and types
@@ -42,6 +44,9 @@ ship-optimizer-site/
 │   ├── runkit.js                run experience, pure parts: run advisor numbers, batch queue storage, run summary
 │   ├── runkitui.js              run experience on the page: advice, run summary card, Polish now, done notice, queue
 │   ├── taptip.js                tap a picture for its hover text (phones); bigger labels on small pictures
+│   ├── roomtuner.js             Room list tuner: what one room more or fewer is worth, apply a change
+│   ├── comparematrix.js         Compare matrix: up to six layouts side by side, CSV download
+│   ├── setupundo.js             Setup history: restore points of the hull, room list and settings
 │   ├── tour.js                  first-visit guided tour, Help links, keyboard shortcuts ("?")
 │   ├── analyze.js               Top 100 page charts and layout gallery
 │   ├── analyzeguides.js         Top 100 page: Room guide, Hull guide and Trends tabs (line charts)
@@ -112,7 +117,9 @@ ship-optimizer-site/
 │   ├── test_editor.js           checks the Layout editor logic (moves, swaps, lifts, vents, undo / redo, legality vs the engine, score terms)
 │   ├── test_pwa.js              checks sw.js in a fake browser (install list, network first, stale-while-revalidate, offline)
 │   ├── test_roomwhy.js          checks the "Why is this room here?" text and helpers
-│   ├── test_util.js             checks js/util.js and that every page loads it first
+│   ├── test_util.js             checks js/util.js and that every page loads it before the scripts that use it
+│   ├── test_optimizer_extras.js checks the Room list tuner, Compare matrix, Setup history, theme and CSV logic
+│   ├── test_variants.py         checks web_driver.score_variants (tuner and matrix: rooms added / removed, scores, errors)
 │   ├── run_tests.py             runs every check above with a summary table (see Running the tests)
 │   ├── find_unused.py           lists functions nothing calls (a quick dead-code check)
 │   ├── jsonout.py               write_json for the data files (shared by layout_types_top.py and loadouts_top.py)
@@ -416,6 +423,52 @@ hull, 12 hulls, about 1.5 MB at most; the oldest go first, and when the storage 
 Your hull now is listed first and the best of each hull is starred. *Open* shows one as the **History** tab (an own
 tab, re-scored with the current scoring settings when they changed); for another hull or room list it first sets
 those (with *Undo*). *Remove* and *Clear history* delete entries. A layout found again replaces its older entry.
+
+## Room list tuner (what if I add or remove a room)
+
+Under the found layouts, *Room list tuner* answers "what is one room more or fewer worth on this hull?".
+Press *Try every change*. It works on the shown layout (or the search's best) and tries, one at a time:
+
+- one more room of each row of your room list ("adding a 2nd Shield Generator"),
+- one fewer room of each row (the row's last room leaves its spot),
+- with *Also try room types not in the list* ticked: one room of each type you do not have yet, at the best level
+  your ship level can build (starbux and event rooms are left out).
+
+A room is only tried when it fits the hull's free tiles. The other rooms stay where they are, a new room goes into free
+space, then the layout gets a short clean-up (*Time per change*: 2, 4 or 8 seconds). The layout itself first gets the
+same clean-up, so every change is compared with the same yardstick. The list shows the score change, best first, and
+the three score terms that change most. A change that needs more power than the reactors make is marked.
+
+*Apply* changes the room list and opens that layout as a **Tuned** tab: search from it for a fully optimised layout.
+The Setup history can undo it. *Cancel* stops after the change being tried (a few seconds at most); the page stays
+usable while it runs (the work runs in the tool worker, `web_driver.score_variants`, `js/worker.js` type `variants`).
+The score counts no firepower, so removing a weapon can score higher: use the list to judge space and placement.
+
+## Compare matrix
+
+*Compare matrix* puts up to six layouts side by side. Pick them from the layout tabs, the search history, your projects'
+tabs and the top-100 layouts on the same hull. *Compare* scores every layout again with the weights in your settings, each on
+its own hull, room list and armor count (top-100 layouts on the ship's plain hull, with the engine's own armor), so the
+numbers compare. The table shows a small picture, the score, every score term and key measures (armor, touch points,
+lifts, vents, travel, worst trip, cut-off rooms, unused tiles). The best value of each row is marked. *Download table
+(CSV)* saves it for a spreadsheet (text that looks like a formula is quoted, so it never runs).
+
+## Setup history (undo for hull, room list and settings)
+
+The settings panel has *Setup history*: restore points of your hull, room list and every setting (not the search
+time or the recommender's picks). A point is kept a moment after the setup stops changing, with a short note of what
+changed ("+1 Shield Generator; Armor tiles 45 -> 50"). *Undo last change* goes back one point; *Restore* goes back to
+any point. A restore keeps a new point too, so it can be undone the same way. *Keep this setup* marks the setup now
+as a point that is kept longest. The last 25 points are kept in this browser (`shipOptimizerSetupHistory.v1`).
+
+## Light theme and print
+
+The *Theme* button at the end of the site menu switches every page between **Dark** (the default), **Light** and
+**System** (follows your system's light or dark setting). The choice is kept in this browser
+(`shipOptimizerTheme.v1`) and applies before the page paints. The colours are the variables in `css/theme.css`:
+`:root` is dark, `:root[data-theme="light"]` light. Charts switch their text, lines and dots with the theme, and the PNG
+downloads use the page colours of the shown theme. Ship pictures keep their dark "space" look in both themes.
+Printing always uses the light colours.
 
 ## Run advisor, run summary, batch queue
 
@@ -1502,10 +1555,11 @@ opened). No file is fetched twice on any page. Sizes are before compression; Git
 - Every control is reachable with the keyboard and shows a gold focus ring. On the optimizer page the room list of
   *Why is this room here?* does what clicking the picture does.
 - Every input has a label tied to it (screen readers read the label with the field).
-- Text contrast is at least 4.5:1 (3:1 for large text) on the dark theme. Faded cells in the Room pairs table keep
+- Text contrast is at least 4.5:1 (3:1 for large text) in the dark and the light theme. Faded cells in the Room pairs table keep
   their numbers readable (a dark layer dims the colour, not the text).
 - With *reduce motion* set in the system, animations and transitions are off, and scripted smooth scrolling jumps.
-- `node tools/check_a11y.js http://127.0.0.1:8000/` (needs Playwright) checks all four pages on desktop and phone:
+- `node tools/check_a11y.js http://127.0.0.1:8000/` (needs Playwright) checks all four pages on desktop and phone, in
+  the dark and the light theme (`--theme light` or `--theme dark` for one):
   contrast of every visible text against its background, controls without a name, controls Tab cannot reach, and a
   visible focus ring on every control Tab reaches.
 

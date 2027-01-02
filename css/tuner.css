@@ -1,0 +1,48 @@
+/* Optimizer page: Room list tuner (js/roomtuner.js), Compare matrix (js/comparematrix.js), Setup history (js/setupundo.js). */
+.tunerbar label { display: inline-flex; align-items: center; gap: 6px; font-size: var(--fs-sm); }
+.tunerprog { margin: 6px 0; }
+#tunerBar { height: 100%; width: 0; background: repeating-linear-gradient(90deg, var(--accent) 0 8px, transparent 8px 10px); transition: width .3s steps(6); }
+.tunerlist { list-style: none; margin: 8px 0; padding: 0; display: grid; gap: 4px; }
+.tunerlist li { display: grid; grid-template-columns: 4.5em 1fr auto; gap: 4px 10px; align-items: center; padding: 6px 8px; background: var(--panel2); box-shadow: inset 0 0 0 1px var(--border); }
+.tunerlist li.base { background: none; }
+.tunerlist .tdelta { font: 600 var(--fs-md)/1.2 var(--font-body); text-align: right; font-variant-numeric: tabular-nums; }
+.tunerlist li.up .tdelta { color: var(--good); }
+.tunerlist li.down .tdelta { color: var(--warn); }
+.tunerlist li.na { opacity: .85; }
+.tunerlist .tbody { min-width: 0; }
+.tunerlist .tterms { display: block; }
+
+.matrixpick select { flex: 1 1 260px; max-width: 420px; }
+.mxchip { display: inline-flex; align-items: center; gap: 4px; padding-right: 2px; }
+.mxchip button.icon { width: 24px; min-height: 24px; padding: 0; }
+.matrixwrap { max-height: none; }
+table.matrix { min-width: 100%; }
+table.matrix th[scope="row"] { font-weight: 500; color: var(--text); font-size: var(--fs-sm); white-space: normal; min-width: 11em; }
+table.matrix td, table.matrix th.mxhead { min-width: 7.5em; }
+table.matrix td.mxpic { vertical-align: top; }
+table.matrix td.mxpic svg { display: block; width: 100%; max-width: 220px; height: auto; margin-left: auto; }
+table.matrix tr.mxgroup th { color: var(--accent); font: 400 11px/1.4 var(--font-pixel); letter-spacing: .06em; text-transform: uppercase; padding-top: 10px; }
+table.matrix tr.mxscore td { font-weight: 600; }
+table.matrix td.best { color: var(--good); font-weight: 600; box-shadow: inset 0 -2px 0 var(--good); }
+
+.setupundo { margin: 0 0 var(--s2); }
+.setuplist { list-style: none; margin: 6px 0; padding: 0; max-height: 280px; overflow: auto; display: grid; gap: 3px; }
+.setuplist li { display: grid; grid-template-columns: auto 1fr auto; gap: 8px; align-items: center; padding: 4px 6px; font-size: var(--fs-sm); background: var(--panel2); }
+.setuplist li.now { box-shadow: inset 3px 0 0 var(--accent); }
+.setuplist .suwhen { color: var(--muted); white-space: nowrap; font-variant-numeric: tabular-nums; }
+.setuplist .sulabel { min-width: 0; overflow-wrap: anywhere; }
+
+@media (max-width: 600px) {
+  .tunerlist li { grid-template-columns: 3.8em 1fr; }
+  .tunerlist li button { grid-column: 2; justify-self: start; }
+  .setuplist li { grid-template-columns: 1fr auto; }
+  table.matrix th[scope="row"] { min-width: 7.5em; }
+  table.matrix td, table.matrix th.mxhead { min-width: 5.5em; }
+  table.matrix td.mxpic svg { max-width: none; width: 9em; }
+  .setuplist .suwhen { grid-column: 1 / -1; }
+}
+@media print {
+  #tunerBox, #setupUndo, #matrixBox:not([open]), #matrixPicked, #matrixMsg { display: none !important; }
+  #matrixBox .tablewrap { overflow: visible; }
+  table.matrix td.best { color: #000; box-shadow: inset 0 -2px 0 #000; }
+}

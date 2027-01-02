@@ -278,3 +278,68 @@ summary:hover { color: var(--text); }
 }
 @media (max-width: 600px) { .updatebar { left: 12px; right: 12px; transform: none; justify-content: space-between; } }
 @media print { .updatebar { display: none !important; } }
+
+/* ==========================================================================
+   Light theme (js/theme.js sets data-theme="light" on <html>; dark is the default). The same variables, light
+   values; then the few rules that use a fixed colour. Ship pictures keep their dark "space" look in both themes.
+   Print always uses the light colours.
+   ========================================================================== */
+:root[data-theme="light"] {
+  color-scheme: light;
+  --bg: #eef1f7; --bg-star: #b8c2dc; --well: #ffffff;
+  --panel: #f8f9fc; --panel2: #e8ecf5; --panel3: #d8dff0;
+  --border: #b6c0d9; --border-hi: #8794b8; --field-border: #67749a;
+  --shade: #aab4cc; --light: rgba(255, 255, 255, .75);
+  --text: #131a2e; --muted: #48536f;
+  --accent: #0a5f8f; --accent-ink: #ffffff; --accent-dim: #cfe5f4;
+  --gold: #8a5a00; --good: #1b7a3c; --warn: #9a4700; --bad: #b3261e;
+  --warn-bg: #fff3dc; --warn-line: #d7a449; --warn-text: #553400;
+  --bad-bg: #fde9e9; --bad-line: #e08a8a; --bad-text: #761010;
+  /* page colours of analyze.css and battle.css */
+  --track: #dde3ef; --mid: #c2cadc; --sa: #1f6fb8; --sb: #b0520c; --sa-dim: #cfe3f7; --sb-dim: #f8dcc4;
+}
+/* dimmed text (a control that is off, a faint heat-map cell) needs less dimming on a light page */
+:root[data-theme="light"] label.inline:has(input:disabled), :root[data-theme="light"] .projform label.off { opacity: .65; }
+:root[data-theme="light"] table.heat td.pacell.faint { box-shadow: inset 0 0 0 200px rgba(248, 249, 252, .62); }
+:root[data-theme="light"] body { background-image: none; }
+:root[data-theme="light"] a:hover, :root[data-theme="light"] button.linkbtn:hover:not(:disabled) { color: #06415f; }
+:root[data-theme="light"] code { color: #163a5c; background: var(--panel2); }
+:root[data-theme="light"] .panel { box-shadow: 0 -2px 0 var(--bc), 0 2px 0 var(--bc), -2px 0 0 var(--bc), 2px 0 0 var(--bc), inset 0 2px 0 var(--light), 0 4px 0 rgba(40, 50, 80, .12); }
+:root[data-theme="light"] button.primary, :root[data-theme="light"] .btnlink:not(.small) {
+  --bc: #06415f;
+  box-shadow: 0 -2px 0 var(--bc), 0 2px 0 var(--bc), -2px 0 0 var(--bc), 2px 0 0 var(--bc), inset -2px -3px 0 #06415f, inset 2px 2px 0 rgba(255, 255, 255, .3);
+}
+:root[data-theme="light"] button.primary:hover:not(:disabled), :root[data-theme="light"] .btnlink:not(.small):hover { --face: #0b6fa6; --bc: #06415f; color: #fff; }
+:root[data-theme="light"] input[type=number], :root[data-theme="light"] input[type=text], :root[data-theme="light"] input[type=search],
+:root[data-theme="light"] textarea, :root[data-theme="light"] select { box-shadow: inset 1px 1px 0 rgba(0, 0, 0, .12); }
+:root[data-theme="light"] input::placeholder, :root[data-theme="light"] textarea::placeholder { color: #667090; }
+:root[data-theme="light"] input:hover, :root[data-theme="light"] select:hover, :root[data-theme="light"] textarea:hover { border-color: #4f5b80; }
+:root[data-theme="light"] tbody tr:hover td, :root[data-theme="light"] table > tr:hover > td { background: rgba(10, 95, 143, .06); }
+:root[data-theme="light"] .tablewrap {
+  background:
+    linear-gradient(90deg, var(--tw-bg) 50%, rgba(248, 249, 252, 0)) left / 32px 100% no-repeat local,
+    linear-gradient(270deg, var(--tw-bg) 50%, rgba(248, 249, 252, 0)) right / 32px 100% no-repeat local,
+    linear-gradient(90deg, rgba(10, 95, 143, .35), rgba(10, 95, 143, 0)) left / 14px 100% no-repeat scroll,
+    linear-gradient(270deg, rgba(10, 95, 143, .35), rgba(10, 95, 143, 0)) right / 14px 100% no-repeat scroll;
+}
+/* charts (svg role=img) drawn with the dark theme's text and line colours: the light theme's instead */
+:root[data-theme="light"] svg[role="img"] [fill="#9da8c8"] { fill: var(--muted); }
+:root[data-theme="light"] svg[role="img"] [fill="#e9edf9"] { fill: var(--text); }
+:root[data-theme="light"] svg[role="img"] [stroke="#e9edf9"] { stroke: var(--text); }
+:root[data-theme="light"] svg[role="img"] [stroke="#5a6aa0"] { stroke: var(--field-border); }
+:root[data-theme="light"] svg[role="img"] [stroke="#252e4d"] { stroke: var(--border); }
+:root[data-theme="light"] svg[role="img"] [stroke="#131a2d"] { stroke: var(--panel); }
+:root[data-theme="light"] svg[role="img"] [fill="#5cc8ff"] { fill: #1f82c4; }
+:root[data-theme="light"] svg[role="img"] [fill="#ffc857"] { fill: #c98a00; }
+/* the theme toggle (end of the site menu) */
+.topnav .themebtn { margin-left: auto; min-height: 32px; font: 400 11px/1 var(--font-pixel); letter-spacing: .04em; text-transform: uppercase; }
+@media (max-width: 600px) { .topnav .themebtn { grid-column: 1 / -1; margin-left: 0; min-height: 40px; font: 600 14px/1.2 var(--font-display); text-transform: none; } }
+@media print {
+  :root, :root[data-theme] {
+    color-scheme: light;
+    --bg: #fff; --well: #fff; --panel: #fff; --panel2: #f2f4f8; --panel3: #e6eaf2; --border: #b6c0d9; --border-hi: #8794b8;
+    --text: #000; --muted: #333; --accent: #0a5f8f; --accent-ink: #fff; --accent-dim: #dcecf7; --gold: #8a5a00;
+    --good: #1b7a3c; --warn: #9a4700; --bad: #b3261e; --warn-bg: #fff; --warn-text: #000; --bad-bg: #fff; --bad-text: #000;
+  }
+  .themebtn { display: none !important; }
+}

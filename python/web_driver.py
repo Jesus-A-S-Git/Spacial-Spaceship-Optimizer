@@ -1682,3 +1682,101 @@ def score_many(cfg_json, source_path, emit_fn):
             emit(dict(type="many_part", id=rid, results=part, done=k + 1, total=len(spots)))
             part, last = [], time.time()
     emit(dict(type="many", id=rid, base=base, results=out, done=len(spots), total=len(spots), elapsed=time.time() - t0))
+
+
+# ---- Room list tuner and Compare matrix (js/roomtuner.js, js/comparematrix.js; js/worker.js "variants")
+_VAR_MODS = {}      # setup key -> engine module, the latest few (a tuner run builds one per room-list variant)
+VARIANT_KEYS = ("layout", "template", "id", "variants", "seconds", "seed", "key")
+
+
+def _variant_module(cfg, source_path):
+    key = _setup_key({k: v for k, v in cfg.items() if k not in VARIANT_KEYS})
+    m = _VAR_MODS.pop(key, None)
+    if m is None:
+        m = build_module(cfg, source_path)
+        m.tick = lambda n: None
+    _VAR_MODS[key] = m
+    while len(_VAR_MODS) > 4:
+        del _VAR_MODS[next(iter(_VAR_MODS))]
+    return m
+
+
+def _variant_state(m, v, rng):
+    """The variant's starting layout: its own `layout` (rooms in this room list's order), or a `template` (a layout
+    of another room list: rooms go where a room of the same type and size was, the rest into free space)."""
+    if v.get("layout"):
+        return _state_from(m, v["layout"])
+    tpl = v.get("template")
+    if not tpl:
+        raise ValueError("The variant has no layout.")
+    st = template_state(m, tpl, rng)
+    if st is None:
+        raise ValueError("The rooms do not fit on the hull this way.")
+    return st
+
+
+def _clean_variant(m, res, rng, seconds):
+    """Short clean-up of one layout (final_touch passes until one gains nothing or the time is up)."""
+    deadline = time.time() + seconds
+    while time.time() < deadline:
+        try:
+            _, r2 = m.final_touch(m.clone(res[2]["state"]), res, rng, deadline)
+        except Exception:
+            break
+        if not r2 or r2[0] <= res[0] + 1e-6 or r2[2]["unreach"] > res[2]["unreach"]:
+            break
+        res = r2
+    return res
+
+
+def score_variants(cfg_json, source_path, emit_fn):
+    """Variants of the page's setup, each scored (Compare matrix) or placed and cleaned up for a short time (Room list
+    tuner). cfg["variants"] = [{key, rooms?, hull?, settings?, layout? | template?}]: rooms / hull / settings replace
+    the page's (settings are merged); `layout` = {pos, lifts, vents} in that room list's order, or `template` =
+    {rooms: [[x, y, w, h, cat]], lifts, vents}, a layout of another room list (see _variant_state).
+    cfg["seconds"] = clean-up time per variant (0 = score only, at most 30). Emits {type: "variants_part", id, done,
+    total} after each variant, then {type: "variants", id, items: [{key, layout, terms, start_score, problems, error,
+    elapsed}]}: layout as the search returns it, terms as score_breakdown's (of final_score)."""
+    emit = _tool_emit(emit_fn)
+    cfg = json.loads(cfg_json)
+    rid = cfg.get("id")
+    variants = cfg.get("variants") or []
+    if not isinstance(variants, list) or not variants:
+        emit(dict(type="tool_error", id=rid, message="No layouts to score."))
+        return
+    seconds = max(0.0, min(30.0, float(cfg.get("seconds") or 0)))
+    base = {k: v for k, v in cfg.items() if k not in VARIANT_KEYS}
+    items = []
+    for n, v in enumerate(variants[:40]):
+        t0 = time.time()
+        out = dict(key=v.get("key", n), layout=None, terms=None, problems=[], error=None)
+        try:
+            vc = dict(base)
+            for k in ("rooms", "hull"):
+                if v.get(k) is not None:
+                    vc[k] = v[k]
+            if v.get("settings"):
+                vc["settings"] = dict(base.get("settings") or {}, **v["settings"])
+            m = _variant_module(vc, source_path)
+            rng = random.Random(int(cfg.get("seed") or 11) + n)
+            st = _variant_state(m, v, rng)
+            probs = layout_problems(m, st)
+            out["problems"] = probs
+            if probs and not (len(probs) == 1 and "more than the" in probs[0]):
+                raise ValueError(probs[0])
+            score, res = m.score_state(st)
+            if not res:
+                raise ValueError("The engine could not score this layout.")
+            out["start_score"] = score
+            if seconds > 0:
+                res = _clean_variant(m, res, rng, seconds)
+            final = "final" in m.finalize.__code__.co_varnames
+            fin = (m.finalize(res[2]["state"], final=True) if final else None) or res
+            out["layout"] = layout_json(m, res)
+            out["terms"] = _score_terms(m, fin, final)
+        except (ValueError, KeyError, TypeError, IndexError, RuntimeError) as e:
+            out["error"] = str(e) or "This layout could not be scored."
+        out["elapsed"] = time.time() - t0
+        items.append(out)
+        emit(dict(type="variants_part", id=rid, done=n + 1, total=len(variants)))
+    emit(dict(type="variants", id=rid, items=items))

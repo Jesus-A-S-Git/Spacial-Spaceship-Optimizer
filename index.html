@@ -20,9 +20,11 @@
   <link rel="icon" href="icons/icon.svg" type="image/svg+xml">
   <link rel="apple-touch-icon" href="icons/icon-192.png">
   <link rel="stylesheet" href="css/theme.css">
+  <script src="js/theme.js"></script>
   <link rel="stylesheet" href="css/style.css">
   <link rel="stylesheet" href="css/extras.css">
   <link rel="stylesheet" href="css/runkit.css">
+  <link rel="stylesheet" href="css/tuner.css">
 </head>
 <body>
   <header>
@@ -105,6 +107,38 @@
         </div>
         <div id="diffOut"></div>
       </details>
+      <details id="tunerBox" class="sub" hidden>
+        <summary>Room list tuner: what if I add or remove a room</summary>
+        <p class="muted">Each change of the room list is tried on the layout: one more or one fewer room of each row, and one room of each
+          type you do not have yet. Rooms stay where they are, a new room goes into free space, then the layout gets a short clean-up.
+          The layout itself gets the same clean-up first, so the changes compare fairly. <span id="tunerFor"></span></p>
+        <div class="toolbar tight tunerbar">
+          <label>Time per change <select id="tunerTime"><option value="2">2 s (quick)</option><option value="4" selected>4 s</option><option value="8">8 s (careful)</option></select></label>
+          <label class="inline"><input type="checkbox" id="tunerNew" checked> Also try room types not in the list</label>
+          <button type="button" id="tunerGo" class="primary small">Try every change</button>
+          <button type="button" id="tunerStop" class="small" hidden>Cancel</button>
+        </div>
+        <div class="bar tunerprog" hidden><div id="tunerBar"></div></div>
+        <div id="tunerMsg" class="muted" role="status" aria-live="polite"></div>
+        <ol id="tunerOut" class="tunerlist"></ol>
+        <p class="muted">A short clean-up is not a full search: a change worth a little may be noise. The score does not count firepower, so
+          removing a weapon can score higher: use the list to judge space and placement, not your build. Apply a good change, then search from its layout.</p>
+      </details>
+      <details id="matrixBox" class="sub">
+        <summary>Compare matrix (up to six layouts from tabs, history, projects and the top 100)</summary>
+        <div class="toolbar tight matrixpick">
+          <label class="vh" for="matrixSrc">Layout to add</label>
+          <select id="matrixSrc"></select>
+          <button type="button" id="matrixAdd" class="small">Add</button>
+          <button type="button" id="matrixGo" class="primary small" disabled>Compare</button>
+          <button type="button" id="matrixClear" class="small">Clear</button>
+          <button type="button" id="matrixCsv" class="small" hidden>Download table (CSV)</button>
+        </div>
+        <div id="matrixPicked" class="chips"></div>
+        <div id="matrixMsg" class="muted" role="status"></div>
+        <div class="tablewrap matrixwrap"><table id="matrixTable" class="compare matrix"></table></div>
+        <p class="muted">Every layout is scored again with the weights in your settings, on its own hull and room list (top-100 layouts with the engine's own armor), so the numbers compare. The best value of each row is marked.</p>
+      </details>
       <div id="layoutWrap" hidden>
         <div id="printHead" class="printonly"></div>
         <div class="toolbar tight zoombar">
@@ -161,6 +195,17 @@
           <button type="button" role="tab" data-tab="projects">Projects</button>
         </div>
       </div>
+      <details id="setupUndo" class="sub setupundo">
+        <summary>Setup history <span id="setupUndoCount" class="muted"></span></summary>
+        <p class="muted">Restore points of your hull, room list and settings, kept a moment after each change. Restore one to go back after experimenting.</p>
+        <div class="toolbar tight">
+          <button type="button" id="setupUndoBtn" class="small">Undo last change</button>
+          <button type="button" id="setupKeepBtn" class="small" title="Mark the setup now as a restore point that is kept longest">Keep this setup</button>
+          <button type="button" id="setupClearBtn" class="small">Forget earlier setups</button>
+          <span id="setupUndoMsg" class="muted" role="status"></span>
+        </div>
+        <ol id="setupUndoList" class="setuplist"></ol>
+      </details>
 
       <section class="tabpane" data-tab="hull" id="secHull">
         <h2>Your hull <span id="hullBadge" class="badge" hidden></span></h2>
@@ -324,6 +369,9 @@
   <script src="js/shipmeasures.js"></script>
   <script src="js/runkit.js"></script>
   <script src="js/runkitui.js"></script>
+  <script src="js/roomtuner.js"></script>
+  <script src="js/comparematrix.js"></script>
+  <script src="js/setupundo.js"></script>
   <script src="js/taptip.js"></script>
   <script src="js/tour.js"></script>
   <script src="js/pwa.js"></script>

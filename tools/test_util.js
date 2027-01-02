@@ -73,7 +73,8 @@ for (const p of PAGES) {
   const srcs = [...fs.readFileSync(path.join(ROOT, p), "utf8").matchAll(/<script src="([^"]+)"/g)].map((m) => m[1]);
   srcs.forEach((s) => loadedSomewhere.add(s));
   const at = srcs.indexOf("js/util.js");
-  ok(at === 0, `${p} loads js/util.js first (at ${at})`);
+  // (js/theme.js comes first, in <head>, so a light page never paints dark; it does not use Util)
+  ok(at >= 0 && srcs.slice(0, at).every((s) => !users.has(s)), `${p} loads js/util.js before every script that uses it (at ${at})`);
   srcs.forEach((s, i) => { if (users.has(s)) ok(at >= 0 && at < i, `${p}: ${s} uses Util, js/util.js must come before it`); });
 }
 for (const u of users) ok(loadedSomewhere.has(u) || u === "js/worker.js", `${u} uses Util and is on a page`);

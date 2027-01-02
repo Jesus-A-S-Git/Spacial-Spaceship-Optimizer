@@ -173,6 +173,7 @@ function migrateRooms(s) {
 function saveSettings() {
   try { localStorage.setItem(STORE_KEY, JSON.stringify(cfgState)); } catch (e) { /* ignore */ }
   if (typeof settingsChangedForScore === "function" && typeof layouts !== "undefined" && layouts.length) settingsChangedForScore();
+  if (typeof SetupUndo !== "undefined" && SetupUndo.changed) SetupUndo.changed();   // js/setupundo.js: restore points
 }
 function el(tag, attrs, ...kids) {
   const e = document.createElement(tag);
@@ -1036,6 +1037,8 @@ function renderTabs() {
   renderCompare(shown);
   updateResultNotes();
   if (typeof Results !== "undefined") Results.afterTabs(shown);      // js/results.js: Compare two layouts
+  if (typeof RoomTuner !== "undefined" && RoomTuner.afterTabs) RoomTuner.afterTabs();            // js/roomtuner.js
+  if (typeof CompareMatrix !== "undefined" && CompareMatrix.afterTabs) CompareMatrix.afterTabs();   // js/comparematrix.js
 }
 // side-by-side numbers of the found layouts, best value of each row marked
 const COMPARE_ROWS = [

@@ -7,10 +7,14 @@
 //   * keyboard focus is visible (an outline or a box shadow) on every control Tab reaches.
 // Serve the site first, then:
 //     python3 -m http.server 8000 --bind 127.0.0.1 &
-//     node tools/check_a11y.js http://127.0.0.1:8000/            # desktop and phone, exit 1 on a problem
+//     node tools/check_a11y.js http://127.0.0.1:8000/            # desktop and phone, dark and light theme, exit 1 on a problem
+//     node tools/check_a11y.js http://127.0.0.1:8000/ --theme light   # one theme only (dark or light)
 "use strict";
 const { chromium, devices } = require("playwright");
-const BASE = (process.argv[2] || "http://127.0.0.1:8000/").replace(/\/?$/, "/");
+const ARGS = process.argv.slice(2);
+const BASE = (ARGS.find((a) => !a.startsWith("--") && ARGS[ARGS.indexOf(a) - 1] !== "--theme") || "http://127.0.0.1:8000/").replace(/\/?$/, "/");
+const THEME_ARG = ARGS.includes("--theme") ? ARGS[ARGS.indexOf("--theme") + 1] : "both";
+const THEMES = THEME_ARG === "both" ? ["dark", "light"] : [THEME_ARG];     // js/theme.js: the page's colour theme
 const PAGES = ["index.html", "analyze.html", "battle.html", "editor.html"];
 
 // runs in the page: every problem found on what is visible now
@@ -119,9 +123,11 @@ async function panels(page) {
 (async () => {
   const browser = await chromium.launch();
   let total = 0;
-  for (const [label, opts] of [["desktop", { viewport: { width: 1400, height: 900 } }], ["phone", Object.assign({}, devices["iPhone 13"], { deviceScaleFactor: 1 })]]) {
+  const combos = [];
+  for (const theme of THEMES) for (const d of [["desktop", { viewport: { width: 1400, height: 900 } }], ["phone", Object.assign({}, devices["iPhone 13"], { deviceScaleFactor: 1 })]]) combos.push([d[0] + (THEMES.length > 1 || theme !== "dark" ? " " + theme : ""), d[1], theme]);
+  for (const [label, opts, theme] of combos) {
     const ctx = await browser.newContext(Object.assign({ reducedMotion: "reduce" }, opts));
-    await ctx.addInitScript(() => { try { localStorage.setItem("shipOptimizerTour.v1", "done"); } catch (e) { /* */ } });
+    await ctx.addInitScript((t) => { try { localStorage.setItem("shipOptimizerTour.v1", "done"); localStorage.setItem("shipOptimizerTheme.v1", t); } catch (e) { /* */ } }, theme);
     for (const pg of PAGES) {
       const page = await ctx.newPage();
       await page.goto(BASE + pg);
@@ -135,7 +141,7 @@ async function panels(page) {
         add(await page.evaluate(audit));
       }
       let reached = 0;
-      if (label === "desktop") { const f = await focusCheck(page); add(f.bad); reached = f.reached; }
+      if (label.startsWith("desktop")) { const f = await focusCheck(page); add(f.bad); reached = f.reached; }
       const list = [...found.values()];
       total += list.length;
       console.log(`${label} ${pg}: ${list.length} problem${list.length === 1 ? "" : "s"}` + (reached ? ` (${reached} controls reached with Tab)` : ""));
