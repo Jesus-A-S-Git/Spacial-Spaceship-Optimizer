@@ -9,7 +9,7 @@
 // VERSION names the caches. Changing it (tools/build_sw_version.py does it from the files' contents) makes browsers
 // install this worker again; the new worker drops the old caches and open pages show "A new version ... Reload".
 // Without a change the site is still fresh: network-first pages notice changed files themselves (see fresh()).
-const VERSION = "v-259eaf448450";
+const VERSION = "v-a4e7b596f3f5";
 const SHELL = "shell-" + VERSION, DATA = "data-" + VERSION;
 const PYODIDE = "https://cdn.jsdelivr.net/pyodide/v0.26.4/full/";
 const RUNTIME = "pyodide-v0.26.4", FONTS = "fonts-v1";

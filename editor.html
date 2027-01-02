@@ -33,6 +33,7 @@
 
   <main class="editor">
     <section class="panel edcanvas" aria-labelledby="docTitle">
+      <div id="docTabs" class="doctabs" hidden></div>
       <div class="edhead">
         <h2 id="docTitle">No layout open</h2>
         <div class="edscore" aria-live="polite" aria-atomic="true">
@@ -53,6 +54,12 @@
         <button type="button" id="addVentBtn" class="small" title="Add a vent on a free spot near the selection (E)" aria-keyshortcuts="E" disabled>+ Vent</button>
         <button type="button" id="multiBtn" class="small" aria-pressed="false" title="Tap adds to the selection (or hold Shift)">Multi-select</button>
         <button type="button" id="copyDeckBtn" class="small" title="Copy the deck (the rows the selected rooms cover) to paste it on another deck of the same width (Ctrl+C)" aria-keyshortcuts="Control+C" disabled>Copy deck</button>
+        <span class="arrange" role="group" aria-label="Arrange the selection">
+          <button type="button" id="mirrorBtn" class="small" title="Mirror the selection left-right in its own box, each piece on its rows (M)" aria-keyshortcuts="M" disabled>Mirror</button>
+          <button type="button" id="mirrorDeckBtn" class="small" title="Mirror the selection to the other side of the ship, across the hull's width on its rows (Shift+M)" aria-keyshortcuts="Shift+M" disabled>Mirror across</button>
+          <button type="button" id="alignBtn" class="small" title="Put the selected rooms on one floor row (the one most of them use)" disabled>Align floors</button>
+          <button type="button" id="spreadBtn" class="small" title="Spread the selected rooms evenly between the first and the last" disabled>Distribute</button>
+        </span>
         <label class="inline small armorprev" title="Show at once where the engine would put armor (while you drag too); the engine's own armor replaces it when the score arrives"><input type="checkbox" id="armorPrev" checked> Armor preview</label>
         <span class="zoom">
           <button type="button" id="zoomOut" class="small icon" title="Zoom out (-)" aria-label="Zoom out">&minus;</button>
@@ -81,6 +88,11 @@
           <span class="toolbar tight"><button type="button" id="pasteShove" class="small primary">Shove</button><button type="button" id="pasteSkip" class="small">Skip</button><button type="button" id="pasteAnyway" class="small">Paste anyway</button><button type="button" id="pasteBack" class="small">Cancel</button></span>
         </div>
       </div>
+      <div class="stampbar" id="stampBar" hidden role="group" aria-label="Stamp to place">
+        <span id="stampInfo"></span>
+        <span id="stampMissing" class="muted" hidden></span>
+        <span class="toolbar tight"><label class="inline small"><input type="checkbox" id="stampAdd" checked> Add rooms the room list lacks</label><button type="button" id="stampCancel" class="small" aria-keyshortcuts="Escape">Put away</button></span>
+      </div>
       <div id="canvasWrap" class="edwrap fit">
         <svg id="canvas" tabindex="0" role="application" aria-roledescription="layout editor" aria-describedby="selInfo edHelpShort"
           aria-label="Layout. Arrow keys move the selection, ] and [ pick the next or previous piece." xmlns="http://www.w3.org/2000/svg"></svg>
@@ -101,6 +113,9 @@
           <li><b>Shove</b>: drop a room on others (or swap two rooms of different widths) and the bar above the layout offers <i>Shove</i> (Enter): the rooms in the way move sideways along their deck into free tiles, as far as needed (when the deck is full, to the nearest free spot on the deck above or below), and the rooms they bump move on too. It is only offered when the result is legal. While you drag, dashed outlines show where they would go. A room dropped on one other room can also <i>Swap instead</i>.</li>
           <li><b>Rooms</b>: the <i>Rooms</i> panel lists the room list. <i>+</i> adds one more of a kind on the nearest free spot, <i>&minus;</i> removes one, a game room's name and <i>Add</i> adds any room, <i>Change selected</i> turns the selected room into another. Delete removes the selected rooms too. Room list edits are steps of the history like any other.</li>
           <li><b>Decks</b>: select a room (or several) and press <i>Copy deck</i> (Ctrl+C): the rows they cover are the deck. Pick another deck of the same width in the bar and press <i>Paste</i> (Ctrl+V): its rooms and vents give way to copies of the copied ones (the room list follows), lifts stay. Copied rooms that would not fit there (on a room reaching into the deck, a lift or resource space) show red, and the bar asks first: <i>Shove</i> the rooms in the way, <i>Skip</i> the copied rooms that do not fit, or <i>Paste anyway</i>.</li>
+          <li><b>Tabs</b>: each layout you open gets a tab above the layout, with its own undo history. Click a tab to switch, &times; closes it, <i>Duplicate</i> opens a copy to try something else. The tabs stay in this browser (at most 8).</li>
+          <li><b>Arrange</b>: <i>Mirror</i> (M) flips the selection left-right in its own box, <i>Mirror across</i> (Shift+M) moves it to the other side of the ship. <i>Align floors</i> puts the selected rooms on one floor row, <i>Distribute</i> spreads them evenly between the first and the last. Each refuses, with the reason, when the result would not be legal.</li>
+          <li><b>Stamps</b>: drag a stamp from the <i>Stamps</i> panel onto the layout (or press it, then tap a green corner; on a phone, tap). Escape puts it away. <i>Save selection as my stamp</i> keeps the selected rooms (and their lifts and vents) as a stamp of your own.</li>
           <li><b>Keyboard</b> (click the layout or Tab to it): <kbd>]</kbd> / <kbd>[</kbd> next / previous piece, arrows move one tile,
             <kbd>Shift</kbd>+<kbd>&uarr;</kbd>/<kbd>&darr;</kbd> make the selected lift longer at the top / bottom, <kbd>Alt</kbd>+<kbd>&darr;</kbd>/<kbd>&uarr;</kbd> shorter at the top / bottom,
             <kbd>S</kbd> swap, <kbd>Delete</kbd> remove, <kbd>L</kbd> / <kbd>E</kbd> add a lift / vent, <kbd>Ctrl</kbd>+<kbd>A</kbd> all rooms, <kbd>Esc</kbd> clear,
@@ -153,6 +168,12 @@
         <div id="edStats" class="edstats"></div>
       </section>
 
+      <section class="panel" aria-labelledby="lintTitle">
+        <h2 id="lintTitle">Layout check</h2>
+        <p class="muted">Plain checks on the layout: combat rooms crew cannot reach, rooms with no armor, reactors and shields on the hull edge, lift ends and vents that link nothing, rooms far from the lifts, empty tiles. <i>Select</i> shows the pieces; <i>Fix</i> shows the score change before it changes anything.</p>
+        <div id="lintBox" class="lintbox" aria-live="polite"></div>
+      </section>
+
       <section class="panel" aria-labelledby="suggTitle">
         <h2 id="suggTitle">Suggest next edit</h2>
         <p class="muted">The engine tries every single hand edit (moves, nudges, swaps, lifts, vents) for 5 seconds and lists the best ones. It runs in a second engine, so the score keeps updating while it looks.</p>
@@ -182,6 +203,29 @@
           <button type="button" id="roomChange" class="small" disabled title="Turn the selected room into this one">Change selected</button>
         </div>
         <p id="roomMsg" class="muted" role="status"></p>
+      </section>
+
+      <section class="panel" aria-labelledby="stampTitle">
+        <h2 id="stampTitle">Stamps</h2>
+        <p class="muted">Deck patterns many top-100 ships build the same way. Drag one onto the layout, or press it and tap the layout: it only goes on a legal spot (green corners). Rooms of your room list of the same kind and size move into it; rooms your list lacks are added (or left out).</p>
+        <div class="toolbar tight">
+          <label for="stampFam" class="muted">Show</label>
+          <select id="stampFam">
+            <option value="all">All</option>
+            <option value="row">Rows of rooms</option>
+            <option value="lift">Rows with a lift</option>
+            <option value="belt">Rows with an armor belt</option>
+            <option value="block">Two decks</option>
+            <option value="mine">My stamps</option>
+          </select>
+        </div>
+        <div id="stampList" class="stamplist" role="list" aria-label="Stamps"></div>
+        <div class="toolbar tight stampsave">
+          <label for="stampName" class="vh">Name of the new stamp</label>
+          <input type="text" id="stampName" placeholder="Name (optional)" maxlength="60" autocomplete="off">
+          <button type="button" id="stampSave" class="small" disabled>Save selection as my stamp</button>
+        </div>
+        <p id="stampMsg" class="muted" role="status"></p>
       </section>
 
       <section class="panel" aria-labelledby="histTitle">
@@ -219,6 +263,8 @@
   <script src="js/top.js"></script>
   <script src="js/layoutio.js"></script>
   <script src="js/editorcore.js"></script>
+  <script src="js/editorstamps.js"></script>
+  <script src="js/editorlint.js"></script>
   <script src="js/editor.js"></script>
   <script src="js/pwa.js"></script>
 </body>

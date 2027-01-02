@@ -896,7 +896,85 @@ const EditorCore = (() => {
       .sort((x, y) => Math.abs(y.d) - Math.abs(x.d) || String(x.key).localeCompare(String(y.key)));
   }
 
+  // ================================================================ arrange: mirror, align floors, distribute
+  // Each takes the selected pieces ([{type, i}]; align and distribute only use rooms) and returns {state, moved} or
+  // {error} in plain words. The result must add no problem the layout did not have (else the first new one is the
+  // reason it is refused), so a legal layout stays legal.
+  // before: the texts of the layout's problems, when already known (a Set)
+  const problemTexts = (doc, opts) => new Set(blocking(problems(doc, opts)).map((p) => p.text));
+  function newProblem(doc, state, opts, before) {
+    before = before || problemTexts(doc, opts);
+    const after = blocking(problems(Object.assign({}, doc, state.rows ? { rows: state.rows } : {}, { state }), opts));
+    const fresh = after.find((p) => !before.has(p.text));
+    return fresh ? fresh.text : null;
+  }
+  const pieceBox = (doc, rs, p) => {
+    if (p.type === "room") { const [x, y] = doc.state.pos[p.i]; return [x, y, rs[p.i].w, rs[p.i].h]; }
+    if (p.type === "lift") { const [x, a, b] = doc.state.lifts[p.i]; return [x, a, 1, b - a + 1]; }
+    const [x, y] = doc.state.vents[p.i]; return [x, y, 1, 1];
+  };
+  function arranged(doc, state, movedN, opts, what) {
+    if (!movedN) return { error: `Nothing to ${what}: the selection already is that way.` };
+    const bad = newProblem(doc, state, opts);
+    return bad ? { error: `Not done (it would not be legal): ${bad}` } : { state, moved: movedN };
+  }
+  // left-right mirror image of the selection, each piece on its own rows. around "selection": within the box of the
+  // selection (the rooms swap sides in place); "deck": across the hull's width on those rows (to the other side of the ship)
+  function mirror(doc, pieces, opts) {
+    opts = opts || {};
+    const rs = rooms(doc), ok = pieces.filter((p) => (p.type === "room" ? doc.state.pos[p.i] : p.type === "lift" ? doc.state.lifts[p.i] : doc.state.vents[p.i]));
+    if (!ok.length) return { error: "Select the rooms (and lifts or vents) to mirror." };
+    const boxes = ok.map((p) => pieceBox(doc, rs, p));
+    let L = Math.min(...boxes.map((b) => b[0])), R = Math.max(...boxes.map((b) => b[0] + b[2] - 1));
+    if (opts.around === "deck") {
+      const sp = bandSpan(doc.hull, Math.min(...boxes.map((b) => b[1])), Math.max(...boxes.map((b) => b[1] + b[3] - 1)));
+      if (!sp) return { error: "Those rows have no hull tiles." };
+      L = sp.left; R = sp.right;
+    }
+    const s = cloneState(doc.state);
+    let n = 0;
+    ok.forEach((p, k) => {
+      const [x, , w] = boxes[k], nx = L + R - (x + w - 1);
+      if (nx !== x) n++;
+      if (p.type === "room") s.pos[p.i][0] = nx; else if (p.type === "lift") s.lifts[p.i][0] = nx; else s.vents[p.i][0] = nx;
+    });
+    return arranged(doc, s, n, opts.problemOpts, "mirror");
+  }
+  // the selected rooms stand on one floor row: the one most of them already use (ties: the lowest)
+  function alignFloors(doc, ids, opts) {
+    opts = opts || {};
+    const rs = rooms(doc);
+    ids = ids.filter((i) => doc.state.pos[i]);
+    if (ids.length < 2) return { error: "Select two or more rooms to line up their floors." };
+    const floorOf = (i) => doc.state.pos[i][1] + rs[i].h - 1, c = new Map();
+    ids.forEach((i) => c.set(floorOf(i), (c.get(floorOf(i)) || 0) + 1));
+    const f = opts.floor != null ? opts.floor : [...c.entries()].sort((a, b) => b[1] - a[1] || b[0] - a[0])[0][0];
+    const s = cloneState(doc.state);
+    let n = 0;
+    ids.forEach((i) => { const y = f - rs[i].h + 1; if (y !== s.pos[i][1]) { s.pos[i][1] = y; n++; } });
+    const r = arranged(doc, s, n, opts.problemOpts, "line up");
+    return r.error ? r : Object.assign(r, { floor: f });
+  }
+  // the selected rooms, left to right: the first and last stay, the ones between get equal gaps (the spare tiles
+  // that do not divide evenly go to the left-most gaps)
+  function distribute(doc, ids, opts) {
+    opts = opts || {};
+    const rs = rooms(doc);
+    ids = ids.filter((i) => doc.state.pos[i]).sort((a, b) => doc.state.pos[a][0] - doc.state.pos[b][0] || a - b);
+    if (ids.length < 3) return { error: "Select three or more rooms to spread them evenly." };
+    const first = ids[0], last = ids[ids.length - 1];
+    const x0 = doc.state.pos[first][0] + rs[first].w, x1 = doc.state.pos[last][0];
+    const inner = ids.slice(1, -1), used = inner.reduce((a, i) => a + rs[i].w, 0), spare = x1 - x0 - used;
+    if (spare < 0) return { error: "The rooms between the first and the last are wider than the room between them." };
+    const gaps = inner.length + 1, g = Math.floor(spare / gaps), extra = spare - g * gaps;
+    const s = cloneState(doc.state);
+    let x = x0, n = 0;
+    inner.forEach((i, k) => { x += g + (k < extra ? 1 : 0); if (s.pos[i][0] !== x) { s.pos[i][0] = x; n++; } x += rs[i].w; });
+    return arranged(doc, s, n, opts.problemOpts, "spread");
+  }
+
   return { KINDS, DEFAULTS, baseSettings, rooms, roomCount, occupancy, problems, blocking, problemOpts, onHull, freeTile, isRes,
+    mirror, alignFloors, distribute, newProblem, problemTexts, rectTiles,
     moveRooms, placeRoom, swapRooms, addLift, moveLift, resizeLift, setLift, removeLift, addVent, moveVent, removeVent, freeSpot, pieceAt,
     History, engineConfig, setupSig, optimizerScoreSig, hullRows, fromOptimizerLayout, fromTop, fromParsed, hullsThatFit, coordsText, roomShort,
     packDoc, unpackDoc, cloneState, plainState, stateKey, rowsKey,

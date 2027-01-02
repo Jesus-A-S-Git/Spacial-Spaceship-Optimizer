@@ -7,7 +7,7 @@ const $ = (id) => document.getElementById(id);
 const E = EditorCore;
 const OPT_SETTINGS = "shipOptimizerSettings.v1", OPT_RESULTS = "shipOptimizerResults.v1", OPT_MINE = "shipOptimizerMine.v1";
 const OPT_MINE_MAX = 4;                       // the optimizer keeps four own tabs (MINE_MAX in js/app.js)
-const SESSION_KEY = "shipEditorSession.v1", BACKUP_KEY = "shipEditorOptimizerBackup.v1";
+const SESSION_KEY = "shipEditorSession.v1", SESSION_KEY2 = "shipEditorSession.v2", TABS_MAX = 8, BACKUP_KEY = "shipEditorOptimizerBackup.v1";
 const TILE = 26, SCORE_DELAY = 300, SUGGEST_SECONDS = 5, SUGGEST_LONG = 20, HISTORY_KEEP = 150;
 const SVGNS = "http://www.w3.org/2000/svg";
 
@@ -34,7 +34,8 @@ function inkOn(hex) {
 }
 
 // ---------------------------------------------------------------- state
-let doc = null;            // {hull, rows, state, armor, name, shipId}
+let doc = null;            // {hull, rows, state, armor, name, shipId}: the shown tab's
+let tabs = [], active = -1, tabSeq = 0;   // open layouts [{doc, hist, sel, lastScored, id}]
 let hist = null;           // EditorCore.History
 let rs = [];               // rooms of doc (engine order)
 let sel = [];              // selected pieces [{type: "room" | "lift" | "vent", i}]
@@ -43,7 +44,10 @@ let base = E.baseSettings(readJson(OPT_SETTINGS));
 const cache = new Map();   // stateKey|armor -> {layout, terms, problems} from the engine (null layout = not legal)
 let shownProblems = [];
 
-const key = (state, armor) => E.stateKey(state) + "|" + armor;
+// cache keys hold the hull too: open tabs may have different hulls (d: the document, else the shown one)
+const hullKeys = new WeakMap();
+const hullKey = (h) => { if (!hullKeys.has(h)) { const t = h.join("/"); let k = 5381; for (let i = 0; i < t.length; i++) k = ((k * 33) ^ t.charCodeAt(i)) >>> 0; hullKeys.set(h, k.toString(36)); } return hullKeys.get(h); };
+const key = (state, armor, d) => hullKey((d || doc).hull) + "|" + E.stateKey(state) + "|" + armor;
 const curKey = () => key(doc.state, doc.armor);
 const scoredNow = () => { const c = doc && cache.get(curKey()); return c && c.layout ? c : null; };
 const scoreOf = (c) => (c && c.layout ? c.layout.final_score ?? c.layout.score : null);
@@ -140,50 +144,73 @@ async function runScore() {
   const k = curKey();
   if (cache.has(k)) { refreshScore(); return; }
   if (E.blocking(shownProblems).length) { refreshScore(); return; }   // not legal: the engine would only say so too
-  const d = doc, st = E.cloneState(doc.state), armor = doc.armor;
+  const d = doc, st = E.cloneState(doc.state);
   scoring = true;
   refreshScore();
   try {
     const r = await Engine.call("terms", Object.assign(cfgFor(d), { layout: E.plainState(st) }));
-    cache.set(key(st, armor), { layout: r.layout, terms: r.terms, problems: r.problems || [] });
+    cache.set(k, { layout: r.layout, terms: r.terms, problems: r.problems || [] });
     if (r.layout) lastScored = r.layout;
     trimCache();
   } catch (e) {
-    if (!(e instanceof Cancelled)) cache.set(key(st, armor), { layout: null, terms: null, problems: [], error: String(e.message || e) });
+    if (!(e instanceof Cancelled)) cache.set(k, { layout: null, terms: null, problems: [], error: String(e.message || e) });
   } finally { scoring = false; }
-  if (doc !== d) return;
+  if (doc !== d) { scheduleScore(); return; }
   if (curKey() !== k || !cache.has(k)) { scheduleScore(); }   // edited meanwhile, or cancelled along with a suggestion run
-  render(); refreshScore(); renderHistory(); renderWhat(); renderDiff();
+  render(); refreshScore(); renderHistory(); renderWhat(); renderDiff(); renderLint(); renderTabs();
 }
 function trimCache() { while (cache.size > 300) cache.delete(cache.keys().next().value); }
 
 // ---------------------------------------------------------------- opening a document
+// Each open layout is a tab with its own document, history and selection (tabs[active] is the one shown).
 function openDoc(d, label, opts) {
   opts = opts || {};
-  doc = Object.assign({ name: label || "Layout" }, d);
+  const nd = Object.assign({ name: label || "Layout" }, d);
   // the room list rides in the state (state.rows), so undo / redo also take back room list edits
-  hist = opts.history || new E.History(Object.assign(E.cloneState(doc.state), { rows: doc.rows }), "Opened " + (label || "layout"), HISTORY_KEEP);
-  doc.state = E.cloneState(hist.state);
+  const h = opts.history || new E.History(Object.assign(E.cloneState(nd.state), { rows: nd.rows }), "Opened " + (label || "layout"), HISTORY_KEEP);
+  nd.state = E.cloneState(h.state);
   // the layout as it was opened (for Compare with opened); a restored session keeps its own
-  if (!opts.history || !doc.origin) doc.origin = { state: E.cloneState(hist.items[0].state) };
-  syncRows();
-  sel = [];
-  lastScored = null;
-  clip = null;
-  clearSuggest();
-  clearHeat();
-  hideShove();
+  if (!opts.history || !nd.origin) nd.origin = { state: E.cloneState(h.items[0].state) };
+  stashTab();
+  let dropped = null;
+  if (tabs.length >= TABS_MAX) dropped = tabs.splice(tabs.findIndex((t, k) => k !== active), 1)[0];
+  tabs.push({ doc: nd, hist: h, sel: [], lastScored: null, id: ++tabSeq });
+  active = -1;
+  showTab(tabs.length - 1, opts.quiet);
+  if (!opts.quiet) say(`Opened ${doc.name}: ${rs.length} rooms, ${doc.state.lifts.length} lifts, ${doc.state.vents.length} vents.` + (dropped ? ` (${TABS_MAX} tabs at most: ${dropped.doc.name} was closed.)` : ""));
+  if (opts.note) say(opts.note);
+}
+// the shown tab's document, history and selection back into its tab
+function stashTab() { if (active >= 0 && tabs[active] && doc) Object.assign(tabs[active], { doc, hist, sel: sel.slice(), lastScored }); }
+// show tab k (-1 or none left: nothing open)
+function showTab(k, quiet) {
+  if (k !== active) stashTab();
+  active = tabs[k] ? k : -1;
+  const t = tabs[active];
+  doc = t ? t.doc : null; hist = t ? t.hist : null; lastScored = t ? t.lastScored : null;
+  if (doc) syncRows();
+  sel = t ? t.sel.filter((p) => valid(p)) : [];
+  liveState = null; drag = null; ghost = ""; pastePending = null;
+  clearSuggest(); clearHeat(); hideShove(); disarmStamp(); lintPending = null;
+  if (!doc) {
+    rs = []; shownProblems = [];
+    $("emptyMsg").hidden = false; $("docTitle").textContent = "No layout open";
+    render(); renderProblems(); updateButtons(); renderHistory(); renderRoomList(); renderPaste(); renderDiff(); refreshScore(); renderLint(); renderTabs();
+    saveSession();
+    return;
+  }
   $("armorCount").value = doc.armor;
   $("emptyMsg").hidden = true;
   $("docTitle").textContent = doc.name;
   updateSetupNote();
   changed(false);
-  if (!opts.quiet) say(`Opened ${doc.name}: ${rs.length} rooms, ${doc.state.lifts.length} lifts, ${doc.state.vents.length} vents.`);
-  if (opts.note) say(opts.note);
+  saveSession();
+  if (!quiet && tabs.length > 1) say(`Showing ${doc.name} (tab ${active + 1} of ${tabs.length}).`);
 }
 // after every change of doc.state (from an edit, undo / redo or opening)
 function syncRows() { if (doc.state.rows) doc.rows = doc.state.rows; else doc.state.rows = E.cloneState({ pos: [], lifts: [], vents: [], rows: doc.rows }).rows; rs = E.rooms(doc); }
 function changed(save) {
+  if (!doc) return;
   syncRows();
   if (heat && heat.key !== curKey()) clearHeat();
   shownProblems = E.problems(doc, E.problemOpts(base));
@@ -196,6 +223,9 @@ function changed(save) {
   renderDiff();
   scheduleScore();
   markSuggestStale();
+  renderLint();
+  renderTabs();
+  if (stampArmed) armStamp(stampArmed.stamp, true);
   if (save !== false) saveSession();
 }
 // one edit: a new state with a label for the history
@@ -223,28 +253,43 @@ function goTo(state) {
 function undo() { if (!hist || !hist.canUndo) return; const lab = hist.items[hist.at].label; goTo(hist.undo()); say("Undone: " + lab + "."); }
 function redo() { if (!hist || !hist.canRedo) return; goTo(hist.redo()); say("Redone: " + hist.items[hist.at].label + "."); }
 
-// session: the open document and its history survive a reload
+// session: the open tabs (documents and their histories) survive a reload; the shown tab keeps HISTORY_KEEP steps,
+// the others fewer when the browser's storage is short
 let saveTimer = null;
 function saveSession() {
   clearTimeout(saveTimer);
   saveTimer = setTimeout(() => {
-    if (!doc) return;
-    const h = hist.toJSON();
-    if (h.items.length > HISTORY_KEEP) { const cut = h.items.length - HISTORY_KEEP; h.items = h.items.slice(cut); h.at = Math.max(0, h.at - cut); }
-    const d = Object.assign({}, doc);
-    if (!writeJson(SESSION_KEY, { doc: d, history: h })) writeJson(SESSION_KEY, { doc: d, history: { items: [{ state: doc.state, label: "Opened" }], at: 0 } });
+    stashTab();
+    const pack = (t, keep) => {
+      const h = t.hist.toJSON();
+      if (h.items.length > keep) { const cut = h.items.length - keep; h.items = h.items.slice(cut); h.at = Math.max(0, h.at - cut); }
+      return { doc: Object.assign({}, t.doc), history: h };
+    };
+    for (const keep of [HISTORY_KEEP, 40, 1]) {
+      const out = { v: 2, active, tabs: tabs.map((t, k) => pack(t, k === active ? Math.max(keep, 1) : Math.min(keep, 40))) };
+      if (writeJson(SESSION_KEY2, out)) { try { localStorage.removeItem(SESSION_KEY); } catch (e) { /* ignore */ } return; }
+    }
   }, 250);
 }
-function restoreSession() {
-  const s = readJson(SESSION_KEY);
-  if (!s || !s.doc || !Array.isArray(s.doc.hull) || !Array.isArray(s.doc.rows)) return false;
+function tabFrom(s) {
+  if (!s || !s.doc || !Array.isArray(s.doc.hull) || !Array.isArray(s.doc.rows)) return null;
   const h = E.History.from(s.history, HISTORY_KEEP);
-  if (!h) return false;
+  if (!h) return null;
   const d = s.doc;
   h.items.forEach((it) => { if (!it.state.rows) it.state.rows = d.rows.map((r) => Object.assign({}, r)); });   // (saved before room list edits)
-  if (E.rooms({ rows: h.state.rows }).length !== h.state.pos.length) return false;
-  openDoc(d, d.name, { history: h, quiet: true });
-  say(`Back to ${d.name} (your edits are kept in this browser).`);
+  if (E.rooms({ rows: h.state.rows }).length !== h.state.pos.length) return null;
+  d.state = E.cloneState(h.state);
+  if (!d.origin) d.origin = { state: E.cloneState(h.items[0].state) };
+  return { doc: d, hist: h, sel: [], lastScored: null, id: ++tabSeq };
+}
+function restoreSession() {
+  const s2 = readJson(SESSION_KEY2), s1 = readJson(SESSION_KEY);
+  const list = s2 && Array.isArray(s2.tabs) ? s2.tabs : s1 ? [s1] : [];
+  tabs = list.map(tabFrom).filter(Boolean).slice(0, TABS_MAX);
+  if (!tabs.length) return false;
+  active = -1;
+  showTab(Math.max(0, Math.min(tabs.length - 1, s2 ? +s2.active || 0 : 0)), true);
+  say(`Back to ${doc.name}${tabs.length > 1 ? ` and ${tabs.length - 1} more tab${tabs.length > 2 ? "s" : ""}` : ""} (your edits are kept in this browser).`);
   return true;
 }
 
@@ -309,6 +354,7 @@ function render() {
   if (diffOn && doc.origin && !liveState) p.push(diffSvg());
   if (heat && heat.key === curKey() && !liveState) p.push(heatSvg());
   if (ghost) p.push(ghost);
+  if (stampArmed && !liveState) p.push(stampSvg());
   p.push('<g id="hl" pointer-events="none"></g>');
   svg.innerHTML = p.join("");
   if (hlMarks) highlight(hlMarks);
@@ -385,6 +431,10 @@ function updateButtons() {
   if (!drag) $("liftBar").hidden = !(sel.length === 1 && sel[0].type === "lift");   // not mid-drag: showing it would shift the canvas under the pointer
   ["copyBtn", "dlJsonBtn", "dlPngBtn", "shareBtn"].forEach((id) => { $(id).disabled = !on; });
   $("suggBtn").disabled = !on || Tools.busy("edits");
+  $("mirrorBtn").disabled = $("mirrorDeckBtn").disabled = !on || !sel.length;
+  $("alignBtn").disabled = !on || rooms.length < 2;
+  $("spreadBtn").disabled = !on || rooms.length < 3;
+  $("stampSave").disabled = !on || !rooms.length;
   renderWhat();
   updateSelInfo();
 }
@@ -617,6 +667,9 @@ function onDown(e) {
   const pt = svgPoint(e), tx = Math.floor(pt.x / TILE), ty = Math.floor(pt.y / TILE);
   const g = e.target.closest ? e.target.closest(".pc") : null;
   const add = e.shiftKey || e.ctrlKey || e.metaKey || multi;
+  if (hlMarks) highlight(null);
+  // a stamp picked in the Stamps panel: a tap puts it at the nearest legal spot
+  if (stampArmed) { drag = { mode: "stamp", tx, ty, x0: e.clientX, y0: e.clientY, id: e.pointerId }; return; }
   // a What if square: move the room there (on release, if the pointer did not wander off)
   if (e.target.classList && e.target.classList.contains("hc")) {
     drag = { mode: "heat", q: +e.target.dataset.q, x0: e.clientX, y0: e.clientY, id: e.pointerId };
@@ -670,6 +723,7 @@ function onDown(e) {
   } else drag = { mode: "tap-empty", x0: e.clientX, y0: e.clientY, id: e.pointerId };
 }
 function onMove(e) {
+  if (stampArmed && !stampDrag && (!drag || drag.mode === "stamp") && e.pointerType === "mouse") { stampOver(e); return; }
   if (!drag || e.pointerId !== drag.id) return;
   const pt = svgPoint(e);
   if (drag.mode === "move") {
@@ -744,6 +798,10 @@ function onUp(e) {
     else { render(); updateButtons(); }
   } else if (d.mode === "heat") {
     if (Math.hypot(e.clientX - d.x0, e.clientY - d.y0) < 10) heatApply(d.q);
+  } else if (d.mode === "stamp") {
+    if (Math.hypot(e.clientX - d.x0, e.clientY - d.y0) > 10 || !stampArmed) return;
+    const s = stampArmed.stamp, h = stampAt(s, d.tx, d.ty);
+    if (h.ok) placeStamp(s, h.x, h.y); else { stampHover = h; render(); say(`${s.name} cannot go there: ${h.reason} Tap a green corner, or press Escape.`); }
   } else if (d.mode === "resize") {
     const [x, n0, n1] = resizeEnds(d, svgPoint(e));
     const [, y0, y1] = d.orig;
@@ -790,6 +848,7 @@ function onKey(e) {
   if (mod && !e.altKey && (e.key === "y" || e.key === "Y") && !typing) { e.preventDefault(); redo(); return; }
   if (t !== $("canvas")) return;
   if (drag && e.key === "Escape") { drag = null; liveState = null; ghost = ""; render(); say("Drag cancelled."); return; }
+  if (e.key === "Escape" && stampArmed) { disarmStamp(); stampMsg(""); say("Stamp put away."); return; }
   const arrows = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] };
   if (arrows[e.key]) {
     e.preventDefault();
@@ -811,7 +870,8 @@ function onKey(e) {
   const k = e.key;
   if (k === "]" || k === "n") { e.preventDefault(); cycle(1); }
   else if (k === "[" || k === "p") { e.preventDefault(); cycle(-1); }
-  else if (k === "Escape") { if (shoveOffer) hideShove(); else if (heat) clearHeat(); sel = []; render(); updateButtons(); }
+  else if (k === "Escape") { if (stampArmed) { disarmStamp(); stampMsg(""); } else if (shoveOffer) hideShove(); else if (heat) clearHeat(); sel = []; highlight(null); render(); updateButtons(); }
+  else if (k === "m" || k === "M") { e.preventDefault(); arrange(e.shiftKey ? "mirrorDeck" : "mirror"); }
   else if (k === "h" || k === "H") { e.preventDefault(); runHeat(); }
   else if (k === "s" || k === "S") { e.preventDefault(); swapSel(); }
   else if (k === "Delete" || k === "Backspace") { e.preventDefault(); removeSel(); }
@@ -1621,6 +1681,370 @@ function renderDiff() {
   box.replaceChildren(...kids);
 }
 
+// ---------------------------------------------------------------- tabs: several open layouts
+function renderTabs() {
+  const bar = $("docTabs");
+  if (!bar) return;
+  bar.hidden = !tabs.length;
+  const kids = tabs.map((t, k) => {
+    const d = k === active ? doc : t.doc, h = k === active ? hist : t.hist;
+    const c = cache.get(key(d.state, d.armor, d)), sc = c && c.layout ? ` ${scoreOf(c).toFixed(0)}` : "";
+    const b = el("button", { type: "button", role: "tab", class: "doctab", "aria-selected": String(k === active), tabindex: k === active ? "0" : "-1", title: `${d.name} (${h.at} edit${h.at === 1 ? "" : "s"})` },
+      el("span", { class: "dtname", text: d.name }), el("span", { class: "dtscore", text: sc }));
+    b.onclick = () => { if (k !== active) showTab(k); };
+    b.onkeydown = (e) => {
+      const dir = e.key === "ArrowRight" ? 1 : e.key === "ArrowLeft" ? -1 : 0;
+      if (!dir) return;
+      e.preventDefault();
+      showTab((k + dir + tabs.length) % tabs.length);
+      const n = $("docTabs").querySelector('[aria-selected="true"]');
+      if (n) n.focus();
+    };
+    const x = el("button", { type: "button", class: "dtclose", "aria-label": `Close ${d.name}`, title: "Close this tab", text: "\u00d7" });
+    x.onclick = () => closeTab(k);
+    return el("span", { class: "dtwrap" + (k === active ? " on" : ""), role: "presentation" }, b, x);
+  });
+  const dup = el("button", { type: "button", class: "small", id: "dupTab", text: "Duplicate", title: "Open a copy of this layout (with its history) in a new tab", disabled: !doc });
+  dup.onclick = duplicateTab;
+  bar.replaceChildren(el("span", { class: "dtlist", role: "tablist", "aria-label": "Open layouts" }, ...kids), dup);
+}
+function closeTab(k) {
+  if (!tabs[k]) return;
+  stashTab();
+  const name = tabs[k].doc.name;
+  tabs.splice(k, 1);
+  const next = k < active ? active - 1 : k === active ? Math.min(k, tabs.length - 1) : active;
+  active = -1;
+  showTab(next, true);
+  say(`Closed ${name}.` + (doc ? ` Showing ${doc.name}.` : ""));
+}
+function duplicateTab() {
+  if (!doc) return;
+  stashTab();
+  if (tabs.length >= TABS_MAX) { say(`${TABS_MAX} tabs are open: close one first.`); return; }
+  const d = JSON.parse(JSON.stringify(doc));
+  d.name = (doc.name.replace(/ \(copy( \d+)?\)$/, "") + " (copy)").slice(0, 80);
+  tabs.splice(active + 1, 0, { doc: d, hist: E.History.from(JSON.parse(JSON.stringify(hist.toJSON())), HISTORY_KEEP), sel: [], lastScored, id: ++tabSeq });
+  const k = active + 1;
+  active = -1;
+  showTab(k, true);
+  say(`Duplicated as ${d.name}: edit it without changing the other tab.`);
+}
+
+// ---------------------------------------------------------------- arrange: mirror, align floors, distribute
+function arrange(what) {
+  if (!doc) return;
+  const po = E.problemOpts(base), ids = roomsOf(sel);
+  let r, label;
+  if (what === "mirror" || what === "mirrorDeck") {
+    r = E.mirror(doc, sel, { around: what === "mirror" ? "selection" : "deck", problemOpts: po });
+    label = `Mirror ${sel.length === 1 ? pieceName(sel[0]).replace(/ at .*$/, "") : sel.length + " pieces"} ${what === "mirror" ? "left-right" : "to the other side of the ship"}`;
+  } else if (what === "align") {
+    r = E.alignFloors(doc, ids, { problemOpts: po });
+    label = r.error ? "" : `Line up the floors of ${ids.length} rooms on row ${r.floor}`;
+  } else {
+    r = E.distribute(doc, ids, { problemOpts: po });
+    label = `Spread ${ids.length} rooms evenly`;
+  }
+  if (r.error) { say(r.error); return; }
+  commit(r.state, label);
+}
+
+// ---------------------------------------------------------------- layout check (js/editorlint.js)
+let lintTimer = null, lintItems = [], lintPending = null;   // lintPending: {id, key, cand: {state, armor}, score, from, label, busy, error}
+const LINT_SHOW = 5;
+function lintInput() {
+  const c = scoredNow();
+  const armor = c ? c.layout.armor : E.armorPreview(doc, base).tiles;
+  return { base, armor, armorKnown: true, bonus: c ? c.layout.bonus : [], problemOpts: E.problemOpts(base) };
+}
+function renderLint() {
+  clearTimeout(lintTimer);
+  lintTimer = setTimeout(drawLint, 80);
+}
+function drawLint() {
+  const box = $("lintBox");
+  if (!box) return;
+  if (!doc) { box.replaceChildren(); lintItems = []; return; }
+  if (lintPending && lintPending.key !== curKey()) lintPending = null;
+  if (E.blocking(shownProblems).length) { lintItems = []; box.replaceChildren(el("p", { class: "muted", text: "Fix the problems marked in red first: the check looks at legal layouts." })); return; }
+  lintItems = EditorLint.check(doc, lintInput());
+  if (!lintItems.length) { box.replaceChildren(el("p", { class: "note good", text: "Nothing to note: every combat room is reachable and armored, lifts and vents all link something." })); return; }
+  const kinds = [...new Set(lintItems.map((it) => it.kind))];
+  const fixable = lintItems.filter((it) => it.fix).length;
+  const kids = [el("p", { class: "muted", text: `${lintItems.length} note${lintItems.length > 1 ? "s" : ""}, ${fixable} with a fix.` })];
+  kinds.forEach((kd) => {
+    const items = lintItems.filter((it) => it.kind === kd);
+    const det = el("details", { class: "lintgroup", open: kinds.length <= 3 || kd === (lintPending && lintPending.kind) ? true : null },
+      el("summary", {}, el("b", { text: EditorLint.KIND_LABEL[kd] }), el("span", { class: "muted lcount", text: `(${items.length})` })));
+    const ul = el("ul", { class: "lintlist" });
+    items.slice(0, LINT_SHOW).forEach((it) => ul.append(lintRow(it)));
+    if (items.length > LINT_SHOW) ul.append(el("li", { class: "muted", text: `... and ${items.length - LINT_SHOW} more of this kind (fix these first).` }));
+    det.append(ul);
+    kids.push(det);
+  });
+  box.replaceChildren(...kids);
+}
+function lintRow(it) {
+  const li = el("li", { "data-lint": it.id }, el("span", { class: "ltext", text: it.text }));
+  const bar = el("span", { class: "toolbar tight" });
+  if (it.pieces.length || it.tiles.length) {
+    const b = el("button", { type: "button", class: "small", text: "Select" });
+    b.onclick = () => lintSelect(it);
+    bar.append(b);
+  }
+  const p = lintPending && lintPending.id === it.id ? lintPending : null;
+  if (it.fix && !p) {
+    const f = el("button", { type: "button", class: "small primary", text: "Fix: " + it.fix.label });
+    f.onclick = () => lintTry(it);
+    bar.append(f);
+  }
+  li.append(bar);
+  if (p) {
+    const out = el("div", { class: "lintfix", role: "status" });
+    if (p.busy) out.append(el("span", { class: "spinner", "aria-hidden": "true" }), el("span", { class: "muted", text: " " + p.busy }));
+    else if (p.error) out.append(el("span", { class: "muted", text: p.error + " " }));
+    else {
+      const d = p.score - p.from;
+      out.append(document.createTextNode(`${p.label}: score ${p.from.toFixed(1)} \u2192 ${p.score.toFixed(1)} `), el("b", { class: Math.abs(d) < 0.05 ? "" : d > 0 ? "up" : "down", text: `(${signed(d)})` }), document.createTextNode(" "));
+      const ap = el("button", { type: "button", class: "small primary", text: "Apply" });
+      ap.onclick = () => lintApply(it);
+      out.append(ap);
+    }
+    const no = el("button", { type: "button", class: "small", text: p.error ? "OK" : "Cancel" });
+    no.onclick = () => { lintPending = null; highlight(null); drawLint(); };
+    out.append(" ", no);
+    li.append(out);
+  }
+  return li;
+}
+function lintSelect(it) {
+  sel = it.pieces.slice();
+  render(); updateButtons();
+  const marks = it.tiles.map(([x, y]) => ({ x, y, w: 1, h: 1, what: "to" }));
+  if (marks.length) highlight(marks.concat(it.pieces.filter((p) => p.type === "room").map((p) => ({ x: doc.state.pos[p.i][0], y: doc.state.pos[p.i][1], w: rs[p.i].w, h: rs[p.i].h, what: "from" }))));
+  else highlight(null);
+  say(it.text);
+  $("canvas").focus({ preventScroll: true });
+}
+// a fix: its layout (and armor count) scored by the engine first; Apply then takes it
+async function lintTry(it) {
+  if (!doc || !it.fix) return;
+  const k = curKey(), d = doc, now = scoredNow();
+  if (!now) { lintPending = { id: it.id, kind: it.kind, key: k, error: "Wait for the score of this layout first." }; drawLint(); return; }
+  const f = it.fix, from = scoreOf(now);
+  lintPending = { id: it.id, kind: it.kind, key: k, busy: f.kind === "move" ? `Scoring ${Math.min(f.spots.length, 80)} spots for ${rs[f.room].name}...` : "Scoring the fix..." };
+  drawLint();
+  let cand = null, score = null;
+  try {
+    if (f.kind === "move") {
+      const spots = f.spots.slice(0, 80);
+      const r = await Tools.call("many", Object.assign(cfgFor(d), { layout: E.plainState(d.state), room: f.room, spots }));
+      let best = null;
+      r.results.forEach(([q, sc]) => { if (sc != null && (!best || sc > best.sc)) best = { q, sc }; });
+      if (!best) throw new Error("No spot nearby scores.");
+      const [x, y] = spots[best.q];
+      cand = { state: E.placeRoom(d.state, f.room, x, y), armor: d.armor, label: `Move ${rs[f.room].name} to ${x}, ${y}` };
+      score = best.sc;
+    } else {
+      cand = { state: f.kind === "armor" ? E.cloneState(d.state) : f.state, armor: f.kind === "armor" ? f.armor : d.armor, label: f.label };
+      const ck = key(cand.state, cand.armor, d), got = cache.get(ck);
+      if (got && got.layout) score = scoreOf(got);
+      else {
+        const dd = Object.assign({}, d, { state: cand.state, armor: cand.armor });
+        const r = await Engine.call("terms", Object.assign(cfgFor(dd), { layout: E.plainState(cand.state) }));
+        cache.set(ck, { layout: r.layout, terms: r.terms, problems: r.problems || [] });
+        if (!r.layout) throw new Error("The engine says the fixed layout is not legal.");
+        score = scoreOf(cache.get(ck));
+      }
+    }
+  } catch (e) {
+    if (doc === d && lintPending && lintPending.id === it.id) { lintPending = Object.assign(lintPending, { busy: null, error: e instanceof Cancelled ? "Stopped." : String(e.message || e) }); drawLint(); }
+    return;
+  } finally { toolsStatus(); }
+  if (doc !== d || curKey() !== k || !lintPending || lintPending.id !== it.id) return;
+  lintPending = Object.assign(lintPending, { busy: null, cand, score, from, label: cand.label });
+  if (cand.state !== d.state) {
+    const df = E.layoutDiff(d, Object.assign({}, d, { state: cand.state }));
+    highlight(df.moved.map((m) => ({ x: m.to[0], y: m.to[1], w: m.w, h: m.h, what: "to" })).concat(cand.state.lifts.filter((l) => !d.state.lifts.some((o) => String(o) === String(l))).map(([x, a, b]) => ({ x, y: a, w: 1, h: b - a + 1, what: "to" })),
+      cand.state.vents.filter((v) => !d.state.vents.some((o) => String(o) === String(v))).map(([x, y]) => ({ x, y, w: 1, h: 1, what: "to" }))));
+  }
+  drawLint();
+  const ap = $("lintBox").querySelector(`[data-lint="${CSS.escape(it.id)}"] .lintfix button.primary`);
+  if (ap) ap.focus({ preventScroll: true });
+}
+function lintApply(it) {
+  const p = lintPending;
+  if (!p || !p.cand || p.key !== curKey()) return;
+  lintPending = null;
+  highlight(null);
+  const label = `Check: ${p.label}`;
+  if (p.cand.armor !== doc.armor) {
+    doc.armor = p.cand.armor;
+    $("armorCount").value = doc.armor;
+  }
+  if (!commit(p.cand.state, label)) { changed(); say(label + "."); }
+  say(`${label} (${signed(p.score - p.from)}).`);
+}
+
+// ---------------------------------------------------------------- stamps (js/editorstamps.js)
+const STAMPS_KEY = "shipEditorStamps.v1", STAMPS_MAX = 30;
+let topStamps = [], stampArmed = null, stampHover = null;   // stampArmed: {stamp, spots, key}; stampHover: {x, y, ok, reason}
+const myStamps = () => (readJson(STAMPS_KEY) || []).map(EditorStamps.normalize).filter(Boolean);
+function loadStamps() {
+  fetch("data/top_stamps.json").then((r) => (r.ok ? r.json() : null)).catch(() => null).then((j) => {
+    topStamps = j && Array.isArray(j.stamps) ? j.stamps.map(EditorStamps.normalize).filter(Boolean) : [];
+    renderStamps();
+  });
+}
+function renderStamps() {
+  const box = $("stampList");
+  if (!box) return;
+  // mid-drag the list stays (the dragged button holds the pointer): only the pressed state changes
+  if (stampDrag) { box.querySelectorAll(".stampbtn").forEach((b, k) => b.setAttribute("aria-pressed", "false")); return; }
+  const fam = $("stampFam").value;
+  const list = (fam === "mine" ? myStamps() : fam === "all" ? myStamps().concat(topStamps) : topStamps.filter((s) => s.family === fam));
+  $("stampSave").disabled = !doc || !roomsOf(sel).length;
+  if (!list.length) { box.replaceChildren(el("p", { class: "muted", text: fam === "mine" ? "No stamps of your own yet: select some rooms and press Save selection as my stamp." : topStamps.length ? "No stamps of this kind." : "The top-100 stamps are not loaded (data/top_stamps.json)." })); return; }
+  box.replaceChildren(...list.map((s) => {
+    const card = el("div", { class: "stamp" + (stampArmed && stampArmed.stamp.id === s.id ? " on" : ""), role: "listitem" });
+    const b = el("button", { type: "button", class: "stampbtn", "aria-pressed": String(!!(stampArmed && stampArmed.stamp.id === s.id)), "aria-label": `${s.name}: ${EditorStamps.needs(s)}. Press, then tap the layout (or drag it there).`,
+      title: `${s.name}\n${EditorStamps.needs(s)}${s.ships ? `\nBuilt by ${s.ships} top-100 ships (e.g. rank ${s.ranks.slice(0, 3).join(", ")})` : ""}` });
+    const pic = el("span", { class: "stamppic" });
+    pic.innerHTML = EditorStamps.svg(s, Math.max(4, Math.min(9, Math.floor(72 / Math.max(s.w, s.h * 1.4)))));
+    b.append(pic, el("span", { class: "stampname", text: s.name }), el("small", { class: "muted", text: s.mine ? "yours" : `${s.ships} top ships` }));
+    b.addEventListener("pointerdown", (e) => stampDown(e, s));
+    b.onclick = (e) => { if (e.detail === 0 || !stampDragged) toggleStamp(s); stampDragged = false; };
+    card.append(b);
+    if (s.mine) {
+      const x = el("button", { type: "button", class: "dtclose", "aria-label": `Delete your stamp ${s.name}`, text: "\u00d7" });
+      x.onclick = () => { writeJson(STAMPS_KEY, (readJson(STAMPS_KEY) || []).filter((o) => o.id !== s.id)); if (stampArmed && stampArmed.stamp.id === s.id) disarmStamp(); renderStamps(); stampMsg(`Deleted ${s.name}.`); };
+      card.append(x);
+    }
+    return card;
+  }));
+}
+function stampMsg(t) { $("stampMsg").textContent = t; }
+const stampOpts = () => ({ problemOpts: E.problemOpts(base), addMissing: $("stampAdd").checked });
+function toggleStamp(s) { if (stampArmed && stampArmed.stamp.id === s.id) { disarmStamp(); stampMsg(""); } else armStamp(s); }
+// a stamp picked: its legal spots are marked on the layout; a tap there puts it
+function armStamp(s, quiet) {
+  if (!doc) { stampMsg("Open a layout first."); return; }
+  const spots = E.blocking(shownProblems).length ? [] : EditorStamps.spots(doc, s, Object.assign(stampOpts(), { near: selCenter() }));
+  stampArmed = { stamp: s, spots, key: curKey() };
+  const pl = spots.length ? EditorStamps.plan(doc, s, spots[0][0], spots[0][1], stampOpts()) : null;
+  const miss = pl && pl.missing.length ? pl.missingNames : [];
+  $("stampBar").hidden = false;
+  $("stampInfo").textContent = E.blocking(shownProblems).length ? `${s.name}: fix the problems marked in red first.` : spots.length ?
+    `${s.name}: ${spots.length} legal spot${spots.length > 1 ? "s" : ""} (green corners). Tap one on the layout, or drag the stamp there.` :
+    `${s.name}: no legal spot on this layout${$("stampAdd").checked ? "" : " with the rooms of your list only"}.`;
+  $("stampMissing").hidden = !miss.length;
+  $("stampMissing").textContent = miss.length ? `Your room list has no room for ${miss.join(", ")}: ${$("stampAdd").checked ? "they are added to it." : "those slots stay empty."}` : "";
+  if (!quiet) {
+    stampMsg("");
+    // on a narrow screen the layout is above the panels: bring it into view to tap a spot
+    if (window.innerWidth <= 960) $("stampBar").scrollIntoView({ block: "start", behavior: "smooth" });
+  }
+  render(); renderStamps();
+}
+function disarmStamp() {
+  if (!stampArmed && !stampHover) return;
+  stampArmed = null; stampHover = null;
+  const b = $("stampBar"); if (b) b.hidden = true;
+  if (doc) render();
+  renderStamps();
+}
+// the spot nearest to a tile within 2 tiles (the stamp's middle under the pointer), or the reason it cannot go there
+function stampAt(s, tx, ty) {
+  const ax = tx - Math.floor(s.w / 2), ay = ty - Math.floor(s.h / 2);
+  const spots = stampArmed && stampArmed.stamp === s && stampArmed.key === curKey() ? stampArmed.spots : EditorStamps.spots(doc, s, stampOpts());
+  let best = null;
+  spots.forEach(([x, y]) => { const d = Math.abs(x - ax) + Math.abs(y - ay); if (d <= 2 && (!best || d < best.d)) best = { x, y, d }; });
+  if (best) return { x: best.x, y: best.y, ok: true };
+  const p = EditorStamps.plan(doc, s, ax, ay, stampOpts());
+  const off = ax < 0 || ay < 0 || ax + s.w > W_() || ay + s.h > H_();
+  return { x: ax, y: ay, ok: false, reason: off ? "It does not fit inside the hull there." : p.ok ? "Not a legal spot." : p.reason };
+}
+function placeStamp(s, x, y) {
+  const p = EditorStamps.plan(doc, s, x, y, stampOpts());
+  if (!p.ok) { say(`${s.name} cannot go at ${x}, ${y}: ${p.reason}`); return false; }
+  const bits = [];
+  if (p.moved.length) bits.push(`moved ${p.moved.length > 3 ? p.moved.length + " rooms" : p.moved.map((m) => rs[m.i].name).join(", ")}`);
+  if (p.swapped.length) bits.push(`${p.swapped.map((w) => rs[w.i].name).join(", ")} took ${p.swapped.length > 1 ? "their" : "its"} place`);
+  if (p.added.length) bits.push(`added ${p.added.map((k) => s.rooms[k][6]).join(", ")} to the room list`);
+  if (p.missing.length && !p.added.length) bits.push(`left out ${p.missingNames.join(", ")}`);
+  sel = [];
+  if (commit(Object.assign({}, p.state, { rows: p.rows }), `Stamp ${s.name} at ${x}, ${y}`)) {
+    stampMsg(`Placed ${s.name} at ${x}, ${y}${bits.length ? ": " + bits.join("; ") : ""}.`);
+    disarmStamp();
+    return true;
+  }
+  return false;
+}
+function stampSvg() {
+  if (!stampArmed || stampArmed.key !== curKey()) return "";
+  const T = TILE, s = stampArmed.stamp, p = ['<g class="stampspots" pointer-events="none">'];
+  stampArmed.spots.forEach(([x, y]) => p.push(`<rect class="stampspot" x="${x * T + 2}" y="${y * T + 2}" width="${T / 2}" height="${T / 2}"/>`));
+  const h = stampHover;
+  if (h) {
+    p.push(`<g class="stampghost${h.ok ? "" : " bad"}">`);
+    s.rooms.forEach(([dx, dy, w, hh, , cat]) => p.push(`<rect x="${(h.x + dx) * T + 2}" y="${(h.y + dy) * T + 2}" width="${w * T - 4}" height="${hh * T - 4}" fill="${catOf(cat).color}"/>`));
+    s.lifts.forEach(([dx, a, b]) => p.push(`<rect x="${(h.x + dx) * T + 5}" y="${(h.y + a) * T}" width="${T - 10}" height="${(b - a + 1) * T}" fill="#38c6d9"/>`));
+    p.push(`<rect class="sgbox" x="${h.x * T}" y="${h.y * T}" width="${s.w * T}" height="${s.h * T}"/></g>`);
+  }
+  p.push("</g>");
+  return p.join("");
+}
+// dragging a stamp from the panel onto the layout (pointer events; a plain press arms it instead)
+let stampDrag = null, stampDragged = false;
+function stampDown(e, s) {
+  if (!doc || (e.button != null && e.button !== 0)) return;
+  stampDrag = { s, x0: e.clientX, y0: e.clientY, id: e.pointerId, on: false };
+  const tgt = e.currentTarget;
+  tgt.setPointerCapture(e.pointerId);
+  const mv = (ev) => {
+    if (!stampDrag || ev.pointerId !== stampDrag.id) return;
+    if (!stampDrag.on && Math.hypot(ev.clientX - stampDrag.x0, ev.clientY - stampDrag.y0) < 8) return;
+    if (!stampDrag.on) { stampDrag.on = true; stampDragged = true; if (!stampArmed || stampArmed.stamp.id !== s.id) armStamp(s, true); }
+    ev.preventDefault();
+    stampOver(ev);
+  };
+  const up = (ev) => {
+    if (!stampDrag || ev.pointerId !== stampDrag.id) return;
+    const d = stampDrag;
+    stampDrag = null;
+    tgt.removeEventListener("pointermove", mv); tgt.removeEventListener("pointerup", up); tgt.removeEventListener("pointercancel", up);
+    if (!d.on) return;
+    const h = stampHover;
+    stampHover = null;
+    if (!h) { say("Dropped outside the layout: nothing changed."); render(); return; }
+    if (h.ok) placeStamp(d.s, h.x, h.y); else { say(`${d.s.name} cannot go there: ${h.reason}`); render(); }
+  };
+  tgt.addEventListener("pointermove", mv); tgt.addEventListener("pointerup", up); tgt.addEventListener("pointercancel", up);
+}
+// the pointer over the layout with a stamp: where it would go (snapped to a legal spot when one is near)
+function stampOver(e) {
+  const svg = $("canvas"), r = svg.getBoundingClientRect();
+  if (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom) { if (stampHover) { stampHover = null; render(); } return; }
+  const pt = svgPoint(e), s = stampArmed.stamp;
+  const h = stampAt(s, Math.floor(pt.x / TILE), Math.floor(pt.y / TILE));
+  if (stampHover && stampHover.x === h.x && stampHover.y === h.y && stampHover.ok === h.ok) return;
+  stampHover = h;
+  render();
+  $("selInfo").textContent = h.ok ? `${s.name} at ${h.x}, ${h.y}: release to put it there.` : `${s.name} cannot go there: ${h.reason}`;
+}
+function saveMyStamp() {
+  const st = EditorStamps.fromSelection(doc, sel, $("stampName").value.trim());
+  if (!st) { stampMsg("Select the rooms to save (and the lifts and vents that go with them)."); return; }
+  const all = readJson(STAMPS_KEY) || [];
+  all.unshift(st);
+  if (!writeJson(STAMPS_KEY, all.slice(0, STAMPS_MAX))) { stampMsg("This browser's storage is full or blocked."); return; }
+  $("stampName").value = "";
+  $("stampFam").value = "mine";
+  renderStamps();
+  stampMsg(`Saved ${st.name} (${st.rooms.length} room${st.rooms.length > 1 ? "s" : ""}, ${st.w}x${st.h}) as your stamp.`);
+}
+
 // ---------------------------------------------------------------- wiring
 function setTool(t) {
   tool = t;
@@ -1700,6 +2124,13 @@ function wire() {
   $("pasteShove").onclick = () => pasteChoice("shove"); $("pasteSkip").onclick = () => pasteChoice("skip");
   $("pasteAnyway").onclick = () => pasteChoice("anyway"); $("pasteBack").onclick = () => pasteChoice("no");
   $("whatBtn").onclick = runHeat;
+  $("mirrorBtn").onclick = () => arrange("mirror"); $("mirrorDeckBtn").onclick = () => arrange("mirrorDeck");
+  $("alignBtn").onclick = () => arrange("align"); $("spreadBtn").onclick = () => arrange("spread");
+  $("stampFam").onchange = renderStamps;
+  $("stampSave").onclick = saveMyStamp;
+  $("stampName").onkeydown = (e) => { if (e.key === "Enter") { e.preventDefault(); saveMyStamp(); } };
+  $("stampAdd").onchange = () => { if (stampArmed) armStamp(stampArmed.stamp, true); };
+  $("stampCancel").onclick = () => { disarmStamp(); stampMsg(""); };
   $("whatClear").onclick = () => { clearHeat(); render(); };
   $("whatCancel").onclick = () => { clearHeat(true); render(); renderWhat("Stopped. The score of the layout is not affected."); };
   $("whatNear").onchange = () => { if (heat && !heat.running) runHeat(); };
@@ -1724,6 +2155,8 @@ function wire() {
 
 async function boot() {
   wire();
+  loadStamps();
+  renderTabs();
   fillOptimizer();
   updateButtons();
   refreshScore();
@@ -1731,13 +2164,14 @@ async function boot() {
   const loads = Promise.all([Hulls.load(false).catch(() => null), Top100.load({ page: true }), GameRooms.load()]);
   // the engine (Pyodide, ~10 MB) starts once the page's data is in, so the two downloads do not share the line
   loads.finally(() => { if (!Engine.started) { Engine.start(); engineStatus(); } });
-  // a share link opens first; else ?rank=N (a top-100 ship); else the last session
+  // the tabs of the last session come back; a share link or ?rank=N (a top-100 ship) opens in a new tab on top
   const hash = /[#&]l=([\w-]+)/.exec(location.hash);
   await loads;
   const dl = $("shipNames");
   Hulls.search("", 1e6).forEach((s) => dl.append(el("option", { value: s.name })));
   fillTop();
   GameRooms.fillDatalist($("gameRoomNames"));
+  const restored = restoreSession();
   let opened = false;
   if (hash) {
     try {
@@ -1751,9 +2185,11 @@ async function boot() {
   if (!opened && q.get("rank")) {
     const l = Top100.layouts.find((x) => String(x.rank) === q.get("rank"));
     if (l) { openTop(l); opened = true; setOpenTab("tabTop"); }
+    // (a reload shows the session, this layout included, instead of opening it again)
+    q.delete("rank");
+    history.replaceState(null, "", location.pathname + (q.toString() ? "?" + q : "") + location.hash);
   }
-  if (!opened) opened = restoreSession();
-  if (!opened && !optEntries.length) setOpenTab("tabTop");
+  if (!opened && !restored && !optEntries.length) setOpenTab("tabTop");
   $("suggBtn").disabled = !doc;
   engineStatus();
 }

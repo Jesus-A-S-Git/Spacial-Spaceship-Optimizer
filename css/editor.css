@@ -141,3 +141,45 @@ kbd { font: 12px/1 var(--font-mono); background: var(--panel2); padding: 2px 5px
 .difflist { margin: 6px 0 0; padding-left: 1.2em; max-height: 200px; overflow: auto; }
 .difflist .dfa { color: var(--good, #52d273); }
 .difflist .dfr { color: var(--bad, #ff5a5a); }
+
+/* tabs: several open layouts */
+.doctabs { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 6px; margin: 0 0 8px; border-bottom: 2px solid var(--border); padding-bottom: 4px; }
+.doctabs .dtlist { display: flex; flex-wrap: wrap; gap: 4px; min-width: 0; flex: 1 1 auto; }
+.dtwrap { display: inline-flex; align-items: stretch; min-width: 0; max-width: 100%; background: var(--well); box-shadow: inset 0 0 0 1px var(--border); }
+.dtwrap.on { box-shadow: inset 0 0 0 2px var(--accent); background: var(--accent-dim); }
+.doctab { display: inline-flex; gap: 6px; align-items: baseline; min-width: 0; max-width: 16em; padding: 5px 4px 5px 9px; font-size: var(--fs-xs); background: none; box-shadow: none; border: 0; color: var(--text); }
+.doctab .dtname { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.doctab .dtscore { color: var(--gold); font-variant-numeric: tabular-nums; }
+.dtclose { min-width: 28px; min-height: 28px; padding: 0 6px; font-size: 16px; line-height: 1; background: none; box-shadow: none; border: 0; color: var(--muted); }
+.dtclose:hover, .dtclose:focus-visible { color: var(--text); }
+#dupTab { margin-left: auto; }
+
+/* arrange buttons */
+.edtools .arrange { display: inline-flex; flex-wrap: wrap; gap: 4px; }
+
+/* layout check */
+.lintbox .note.good { background: rgba(60, 200, 120, .1); padding: 8px 12px; box-shadow: inset 4px 0 0 var(--good); font-size: var(--fs-sm); }
+.lintgroup { margin: 6px 0; }
+.lintgroup summary { cursor: pointer; font-size: var(--fs-sm); padding: 4px 0; }
+.lintlist { list-style: none; margin: 4px 0 0; padding: 0; display: grid; gap: 6px; }
+.lintlist li { font-size: var(--fs-sm); padding: 6px 8px; background: var(--well); box-shadow: inset 3px 0 0 var(--gold); display: grid; gap: 4px; }
+.lintlist .ltext { overflow-wrap: anywhere; }
+.lintfix { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
+
+/* stamps */
+.stamplist { display: grid; grid-template-columns: repeat(auto-fill, minmax(112px, 1fr)); gap: 6px; max-height: 340px; overflow: auto; margin: 6px 0; padding: 2px; }
+.stamp { position: relative; display: flex; min-width: 0; }
+.stampbtn { display: grid; justify-items: center; gap: 3px; width: 100%; min-width: 0; padding: 6px 4px; font-size: var(--fs-xs); text-align: center; touch-action: pan-y; cursor: grab; }
+.stampbtn[aria-pressed=true] { --face: var(--accent-dim); --bc: var(--accent); }
+.stamppic { display: flex; align-items: center; justify-content: center; min-height: 48px; }
+.stamppic svg { display: block; max-width: 100%; height: auto; }
+.stampname { overflow-wrap: anywhere; line-height: 1.25; }
+.stamp .dtclose { position: absolute; top: 0; right: 0; }
+.stampsave input { flex: 1 1 10em; min-width: 0; }
+.stampbar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; margin: 6px 0 0; padding: 8px 10px; font-size: var(--fs-sm); background: var(--accent-dim); box-shadow: inset 0 0 0 1px var(--accent); }
+#canvas .stampspot { fill: #5ce08a; fill-opacity: .85; stroke: #0c111b; stroke-width: 1; }
+#canvas .stampghost rect { fill-opacity: .6; }
+#canvas .stampghost .sgbox { fill: none; fill-opacity: 1; stroke: #5ce08a; stroke-width: 3; stroke-dasharray: 6 4; }
+#canvas .stampghost.bad .sgbox { stroke: var(--bad); }
+#canvas .stampghost.bad rect:not(.sgbox) { fill-opacity: .3; }
+.lintgroup .lcount { margin-left: 6px; }

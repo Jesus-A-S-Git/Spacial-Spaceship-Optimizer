@@ -62,7 +62,10 @@ ship-optimizer-site/
 │   ├── battleworker.js          Ship vs ship: worker that runs the long fights
 │   ├── editorcore.js            Layout editor logic: rooms in engine order, edits, legality checks, undo / redo, setup signatures,
 │   │                            room list edits, shoves, deck copy / paste, What if spots
-│   ├── editor.js                Layout editor page: drawing, mouse / touch / keyboard, live score, suggestions, save / send
+│   ├── editor.js                Layout editor page: drawing, mouse / touch / keyboard, live score, suggestions, save / send,
+│   │                            tabs, Layout check, Stamps
+│   ├── editorstamps.js          Layout editor stamps: place a deck pattern where it is legal, save a selection as a stamp
+│   ├── editorlint.js            Layout editor check: plain-language notes on a layout, each with a fix where it can
 │   └── worker.js                Web Worker: loads Pyodide and runs the optimizer off the main thread
 ├── python/
 │   ├── ship_layout_finder.py    YOUR optimizer, unmodified
@@ -78,6 +81,7 @@ ship-optimizer-site/
 │   ├── top_rooms.json           room guide per room type and design (Room guide tab, loaded on open)
 │   ├── top_hulls.json           hull guide per hull flown (Hull guide tab, loaded on open)
 │   ├── top_history.json         every saved top-100 snapshot, measured (Trends tab, loaded on open)
+│   ├── top_stamps.json          deck patterns many top ships build the same way (Layout editor stamps)
 │   ├── top_types.json           layout types, room pairs against chance, every top ship's type measures (loaded on open)
 │   ├── top_changes.json         what each player changed between two refreshes (Player changes tab, loaded on open)
 │   ├── top_loadouts.json        loadouts by rank and hull size, rank tests, hull placement consensus (loaded on open)
@@ -92,6 +96,7 @@ ship-optimizer-site/
 │   ├── pixyship_fetch_layouts.py   fetches the top-100 ladder layouts from PixyShip
 │   ├── analyze_top.py           analyses them (patterns, priors, room and hull guides)
 │   ├── history_top.py           measures every top-100 snapshot in the git history (Trends tab)
+│   ├── stamps_top.py            writes top_stamps.json (deck patterns of the top 100, for the Layout editor's Stamps)
 │   ├── layout_types_top.py      writes top_types.json and top_changes.json (Layout types, Room pairs, Player changes, Closest ship)
 │   ├── loadouts_top.py          writes top_loadouts.json (Loadouts tab, Hull guide gallery and placement consensus)
 │   ├── insights_top.py          writes top_planner.json, top_digest.json / .md and top_score_rank.json
@@ -114,7 +119,9 @@ ship-optimizer-site/
 │   ├── test_top_paths.py        checks how top layouts are read (one-tile lifts, stacked vents, command rooms, power band)
 │   ├── test_battle.js           checks the Ship vs ship mock model, tournament, tuner and sensitivity
 │   ├── test_projects.js         checks projects (round trip, strict import of untrusted files, storage) and presets
-│   ├── test_editor.js           checks the Layout editor logic (moves, swaps, lifts, vents, undo / redo, legality vs the engine, score terms)
+│   ├── test_editor.js           checks the Layout editor logic (moves, swaps, lifts, vents, undo / redo, legality vs the engine, score terms,
+│   │                            arrange tools, stamps, layout check)
+│   ├── test_stamps.py           checks stamps_top.py (a pattern of three ships found once, mirror images, the data file)
 │   ├── test_pwa.js              checks sw.js in a fake browser (install list, network first, stale-while-revalidate, offline)
 │   ├── test_roomwhy.js          checks the "Why is this room here?" text and helpers
 │   ├── test_util.js             checks js/util.js and that every page loads it before the scripts that use it
@@ -298,6 +305,60 @@ back* restores them); the tab then carries the optimizer's score signature, so i
   first is ready). Scoring never waits for them, and *Cancel* restarts only the second worker, so the score cannot be
   left stuck by a cancelled run (checked: a vent added while suggestions run is scored in about 1 s).
 
+### Tabs, arrange, layout check, stamps
+
+* **Tabs**: every layout you open (from the optimizer, the top 100, a paste, a share link or `?rank=N`) gets a tab
+  above the layout, with its own undo history and selection. Click a tab (or use the arrow keys on it) to switch;
+  *&times;* closes it; *Duplicate* opens a copy with its history, to try something without losing the original. At
+  most 8 tabs (opening a 9th closes the oldest one that is not shown). All tabs stay in this browser
+  (`shipEditorSession.v2`; the shown tab keeps 150 steps of history, the others 40, fewer when storage is short), and
+  a `?rank=N` link adds its tab to them instead of replacing them. The copied deck (Copy deck) stays when you switch, so
+  a deck can be pasted into another tab's layout of the same width. The score cache knows the hull, so two tabs with
+  the same rooms on different hulls never share a score.
+* **Arrange** (tool bar, for the selection): *Mirror* (M) flips it left-right in its own box (each piece stays on its
+  rows, so the rooms swap sides in place); *Mirror across* (Shift+M) moves it to the other side of the ship, across
+  the hull's width on those rows; *Align floors* puts the selected rooms on one floor row (the one most of them
+  already use); *Distribute* keeps the left-most and right-most room and gives the ones between equal gaps. Each one
+  is refused, with the reason ("Not done (it would not be legal): Laser (2x2) at 12, 5 overlaps Bedroom."), when it
+  would add a problem the layout did not have (`EditorCore.mirror`, `alignFloors`, `distribute`).
+* **Layout check** (panel, `js/editorlint.js`): plain notes on a legal layout, grouped by kind, updated after every
+  edit. *Select* selects the pieces (and marks the tiles) it is about; *Fix* first scores the fix (the score engine
+  for a local edit or another armor count, the tools engine's `many` for a move) and shows "score 812.4 -> 830.1
+  (+17.7)" with *Apply*; nothing changes before that. The checks:
+  * **Cut off**: combat or priority rooms crew cannot walk to from the main group (the engine's walking: floor rows,
+    lift tiles, vents; `tools/test_editor.js` checks it gives the engine's unreachable room pairs on every scored
+    layout). One note per group cut off together, with the missing link: the empty tiles on the floor row (fix: vents
+    there) or the shortest lift from beside the group to the main group (fix: add it).
+  * **No armor**: combat and priority rooms with no armor beside them (the engine's armor once scored, else the
+    armor preview). Fix: the armor count that gives it armor (the preview decides), else a move to the best nearby spot
+    with a free tile beside it.
+  * **On the hull edge**: reactors and shields with a side on the hull edge. Fix: the best spot within 6 tiles that is
+    off the edge (the engine scores each).
+  * **Lift end**: a lift end beside no room floor (and no vent). Fix: cut it to the decks it reaches, or remove it
+    when it reaches one deck or none.
+  * **Vent**: vents that link nothing (the engine's `useless_vents`). Fix: remove them.
+  * **Far from lifts**: rooms more than 14 tiles' walk from the nearest lift. Fix: a lift beside its row of rooms to
+    another deck, when there is a free column.
+  * **Wasted tiles**: groups of 3 or more empty hull tiles (no room, armor, lift, vent or bonus room). Fix: a higher
+    armor count when some of them are beside a combat room.
+  Every local fix must keep the layout legal and cut no room off. On the top 40 layouts the fixes gained
+  points in 50 of 57 cases (cut-off links -50 to +3100, vents -3 to +350, lift ends -6 to +220; the two armor count
+  fixes changed nothing), which is why the score change is shown before a fix is applied.
+* **Stamps** (panel, `js/editorstamps.js`, `data/top_stamps.json`): small pictures of deck patterns many top-100
+  ships build the same way, made by `tools/stamps_top.py` every two weeks (in the GitHub Action): rows of 2-4 rooms
+  side by side ("Reactor + Weapon", 49 top ships), rows with a lift at one end, rows with an armor belt above or below,
+  and two stacked rows. Weapons (lasers, missiles, cannons, hangars) count as one kind, a pattern and its mirror
+  image are one pattern, and only patterns at least 3 ships build are kept (28 stamps now). *Show* picks a kind.
+  Drag a stamp onto the layout with the mouse, or press it (on a phone: tap) and tap the layout: green corners mark
+  every legal spot, the stamp snaps to the nearest one within 2 tiles, and the ghost turns red with the reason where it
+  cannot go. Placing it moves rooms of your room list into its slots (the same size and kind; a room already in the
+  way first, then the nearest); a room in the way that fits no slot takes the spot one of those left (the same size),
+  else the stamp is refused; a slot your list has no room for is added to the room list (untick *Add rooms the room
+  list lacks* to leave it empty). Its lifts are added (joined to a lift in the same column), its armor is only drawn
+  (the engine places armor). One step of the history. *Save selection as my stamp* keeps the selected rooms (and the
+  lifts and vents with them) as a stamp of your own in this browser (`shipEditorStamps.v1`, 30 at most; *&times;*
+  deletes one).
+
 `node tools/test_editor.js` checks the editor's logic: its defaults and `setupSig` against `js/app.js`, top-100
 layouts read in the engine's room order, moves, swaps, lifts and vents, undo / redo, every legality check, the instant
 check against `layout_problems` on random edits (python3), that the score terms add up to the score, share links and
@@ -309,7 +370,11 @@ shoves (a full deck sends the room below; only when no sideways shove works), th
 reaching into the deck: warn, skip leaves it legal, shove moves it aside), lift ends (decks reached, snapping, no snap
 into a room), the armor preview (free tiles, shared tiles first, priority rooms, the non-combat rule, and against the
 engine's armor on scored layouts), and the layout diff (swapped twins are no move, added, removed, vents, term changes)
-(`--quick` skips the python part).
+the arrange tools (mirror in the box and across the deck, lifts too, align, distribute, refusals, and every result legal
+on top layouts), stamps (the data file, reuse, add or leave out a missing room, trade places, refusals, every spot
+legal, a selection saved and read back) and the layout check (a cut-off room and its lift, a vent gap, lift ends,
+vents, armor, the hull edge, empty tiles, every local fix legal on top layouts, and its walking model against the
+engine) (`--quick` skips the python part). `python3 tools/test_stamps.py` checks the stamp miner.
 
 ## Import a layout
 
@@ -1044,6 +1109,8 @@ optimizer learned:
   *Compare your ship* and *Closest ship* keep the hull id of a top-100 example, and for a typed or guessed name take
   the hull the layout fits (the hull box lists each one with its level and size). Before, *Compare your ship* took
   the first hull with the name, often the level 12 one.
+* `tools/stamps_top.py` runs in the Action after the top-100 fetch (under 1 s) and writes `data/top_stamps.json` (8 KB,
+  loaded by the Layout editor).
 * `tools/layout_types_top.py` runs in the Action after `history_top.py` (2-3 s). `--no-git` skips the player
   changes. Both files load only when one of the four tabs is opened (top_types.json 67 KB, top_changes.json 190 KB,
   36 KB gzipped; only the latest refresh keeps the full change for the before / after pictures).

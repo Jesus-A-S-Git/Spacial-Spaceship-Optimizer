@@ -9,7 +9,12 @@
 //   * the engine's score_breakdown (js/worker.js "terms") splits the score into terms that add up to it;
 //   * share links pack and unpack a document;
 //   * room list edits (add / remove / change a room), shoves along a deck, every legal spot of a room (What if),
-//     deck copy / paste, and the engine's score_many (js/worker.js "many") against single scores.
+//     deck copy / paste, and the engine's score_many (js/worker.js "many") against single scores;
+//   * arrange tools (mirror, align floors, distribute) keep the layout legal or refuse with a reason;
+//   * stamps (js/editorstamps.js, data/top_stamps.json): read, placed only where legal, rooms reused / added / traded,
+//     a selection saved as a stamp and put back; the layout check (js/editorlint.js): cut-off rooms and their missing
+//     link, lift ends, vents, armor, the hull edge, far rooms and empty tiles, each fix legal; its walking model gives
+//     the engine's unreachable room pairs.
 //     node tools/test_editor.js            (about 30 s: the engine part runs python3)
 //     node tools/test_editor.js --quick    (no engine part)
 "use strict";
@@ -18,8 +23,8 @@ const ROOT = path.join(__dirname, "..");
 const read = (f) => fs.readFileSync(path.join(ROOT, f), "utf8");
 const ctx = { console };
 vm.createContext(ctx);
-for (const f of ["js/categories.js", "js/gamerooms.js", "js/hulls.js", "js/top.js", "js/layoutio.js", "js/editorcore.js"]) vm.runInContext(read(f), ctx, { filename: f });
-const { EditorCore: E, Top100, Hulls, LayoutIO, catOf } = vm.runInContext("({ EditorCore, Top100, Hulls, LayoutIO, catOf })", ctx);
+for (const f of ["js/categories.js", "js/gamerooms.js", "js/hulls.js", "js/top.js", "js/layoutio.js", "js/editorcore.js", "js/editorstamps.js", "js/editorlint.js"]) vm.runInContext(read(f), ctx, { filename: f });
+const { EditorCore: E, Top100, Hulls, LayoutIO, catOf, EditorStamps: ST, EditorLint: LT } = vm.runInContext("({ EditorCore, Top100, Hulls, LayoutIO, catOf, EditorStamps, EditorLint })", ctx);
 const quick = process.argv.includes("--quick");
 
 let fails = 0, checks = 0;
@@ -398,6 +403,150 @@ ok(legal.length >= docs.length * 0.6, `only ${legal.length} of ${docs.length} to
   ok(plan.shove && !E.blocking(E.problems(Object.assign({}, dT, { rows: plan.state.rows, state: plan.shove.state }))).length, `shove: the tall room moves aside (${plan.shove && JSON.stringify(plan.shove.moved)})`);
 }
 
+// ---- arrange: mirror, align floors, distribute (legal results, or a reason)
+// a small test ship: 24 x 6, two decks (floors on rows 1 and 4)
+const mini = () => ({
+  hull: Array.from({ length: 6 }, () => "x".repeat(24)), armor: 10, name: "mini",
+  rows: [{ name: "Reactor", cat: "reactor", w: 2, h: 2, count: 1 }, { name: "Laser", cat: "laser", w: 2, h: 2, count: 3 }, { name: "Bedroom", cat: "crew", w: 2, h: 2, count: 1 }],
+  state: { pos: [[0, 0], [2, 0], [4, 0], [4, 3], [12, 3]], lifts: [[8, 1, 4]], vents: [[15, 5]] },
+});
+const P0 = E.problemOpts(E.baseSettings(null));
+{
+  const d = mini(), sel = [0, 1, 2].map((i) => ({ type: "room", i }));
+  const m = E.mirror(d, sel, { around: "selection", problemOpts: P0 });
+  ok(!m.error && same(m.state.pos.slice(0, 3), [[4, 0], [2, 0], [0, 0]]) && m.moved === 2, `mirror in the selection's box: ${JSON.stringify(m)}`);
+  const m2 = E.mirror(d, sel, { around: "deck", problemOpts: P0 });
+  ok(!m2.error && same(m2.state.pos.slice(0, 3), [[22, 0], [20, 0], [18, 0]]), `mirror across the deck: ${JSON.stringify(m2.state && m2.state.pos)}`);
+  const lift = E.mirror(d, [{ type: "lift", i: 0 }], { around: "deck", problemOpts: P0 });
+  ok(!lift.error && same(lift.state.lifts[0], [15, 1, 4]), "a lift mirrors across the deck");
+  const bad = E.mirror(d, [{ type: "room", i: 3 }, { type: "room", i: 4 }], { around: "selection", problemOpts: P0 });
+  ok(!bad.error && same(bad.state.pos[3], [12, 3]) && same(bad.state.pos[4], [4, 3]), "mirroring two rooms swaps their sides");
+  const clash = E.mirror(Object.assign(mini(), { state: Object.assign(mini().state, { pos: [[0, 0], [2, 0], [4, 0], [4, 3], [18, 3]] }) }), [{ type: "room", i: 3 }], { around: "deck", problemOpts: P0 });
+  ok(!!clash.error && /overlaps/.test(clash.error), `a mirror that lands on a room is refused with the reason: ${clash.error}`);
+  ok(!!E.mirror(d, [], {}).error, "mirror needs a selection");
+  const d2 = mini(); d2.state.pos[1] = [2, 1];
+  const a = E.alignFloors(d2, [0, 1, 2], { problemOpts: P0 });
+  ok(!a.error && a.floor === 1 && a.state.pos[1][1] === 0, `align floors: the floor most rooms use (${JSON.stringify(a)})`);
+  ok(/already/.test(E.alignFloors(d, [0, 1, 2], { problemOpts: P0 }).error), "align floors: nothing to do");
+  const d3 = mini(); d3.state.pos[3] = [10, 0]; d3.state.lifts = [];   // reactor 0, lasers at 2, 4 and 10 on one deck
+  const s3 = E.distribute(d3, [0, 1, 2, 3], { problemOpts: P0 });
+  ok(!s3.error && same([0, 1, 2, 3].map((i) => s3.state.pos[i][0]), [0, 4, 7, 10]), `distribute: even gaps (${JSON.stringify(s3.state && s3.state.pos)})`);
+  ok(/three/.test(E.distribute(d3, [0, 1], {}).error), "distribute needs three rooms");
+  ok(/legal/.test(E.alignFloors(Object.assign(mini(), { state: { pos: [[0, 0], [2, 0], [0, 3], [4, 3], [12, 3]], lifts: [], vents: [] } }), [0, 2], { floor: 4, problemOpts: P0 }).error || ""), "align floors onto another room is refused");
+  // on real top layouts: every arrange result is legal
+  let tried = 0, refused = 0;
+  legal.slice(0, 8).forEach((dd) => {
+    const rsd = E.rooms(dd), po = E.problemOpts(E.baseSettings(null));
+    for (let i = 0; i + 2 < rsd.length; i += 5) {
+      const ids = [i, i + 1, i + 2];
+      [E.mirror(dd, ids.map((q) => ({ type: "room", i: q })), { problemOpts: po }), E.alignFloors(dd, ids, { problemOpts: po }), E.distribute(dd, ids, { problemOpts: po })].forEach((r) => {
+        tried++;
+        if (r.error) { refused++; return; }
+        ok(!E.blocking(E.problems(Object.assign({}, dd, { state: r.state }), po)).length, `rank ${dd.rank}: arrange result not legal`);
+      });
+    }
+  });
+  ok(tried > 50 && refused < tried, `arrange on top layouts: ${tried} tried, ${refused} refused`);
+}
+
+// ---- stamps: the top-100 file, placing, reusing / adding / trading rooms, my stamps
+{
+  const file = JSON.parse(read("data/top_stamps.json"));
+  const stamps = file.stamps.map(ST.normalize);
+  ok(stamps.length >= 10 && stamps.every(Boolean), `top_stamps.json: ${stamps.length} stamps, all readable`);
+  ok(new Set(stamps.map((s) => s.family)).size >= 3, "stamps of several families");
+  stamps.forEach((s) => {
+    ok(s.rooms.every(([x, y, w, h]) => x + w <= s.w && y + h <= s.h), `stamp ${s.id}: rooms inside its box`);
+    const t = new Set(); let clash = false;
+    s.rooms.forEach(([x, y, w, h]) => E.rectTiles(x, y, w, h).forEach(([a, b]) => { if (t.has(a + "," + b)) clash = true; t.add(a + "," + b); }));
+    s.lifts.forEach(([x, a, b]) => { for (let y = a; y <= b; y++) if (t.has(x + "," + y)) clash = true; });
+    ok(!clash, `stamp ${s.id}: no room overlaps another or a lift`);
+    ok(s.ships >= 3 && /<svg/.test(ST.svg(s)) && (ST.svg(s).match(/<rect/g) || []).length >= s.rooms.length, `stamp ${s.id}: support and picture`);
+  });
+  ok(ST.normalize({ w: 2, h: 2, rooms: [[1, 0, 2, 2, "weapon", "laser", "x"]] }) === null, "a stamp with a room outside its box is refused");
+  ok(ST.normalize(null) === null && ST.normalize({ w: 3, h: 2, rooms: [] }) === null, "empty stamps are refused");
+  // a stamp of two lasers side by side with a lift, on the mini ship
+  const st2 = ST.normalize({ id: "t", name: "Laser x2 with lift", w: 5, h: 2, rooms: [[0, 0, 2, 2, "weapon", "laser", "Laser"], [2, 0, 2, 2, "weapon", "laser", "Laser"]], lifts: [[4, 0, 1]], vents: [] });
+  const d = mini(), po = P0;
+  const p = ST.plan(d, st2, 14, 0, { problemOpts: po });
+  ok(p.ok && p.moved.length === 2 && !p.added.length, `plan: two lasers move into the stamp (${p.reason || ""})`);
+  const dn = Object.assign({}, d, { rows: p.rows, state: p.state }), rsn = E.rooms(dn);
+  ok(!E.blocking(E.problems(dn, po)).length, "plan: the result is legal");
+  ok(same(dn.state.pos.filter((q, i) => rsn[i].cat === "laser").map((q) => q.join(",")).filter((q) => q === "14,0" || q === "16,0").sort(), ["14,0", "16,0"]), "plan: the lasers stand in the stamp's slots");
+  ok(dn.state.lifts.some((l) => same(l, [18, 0, 1])), "plan: the stamp's lift is added");
+  // a slot the room list has no room for: added (or left out)
+  const st3 = ST.normalize({ id: "u", name: "Shield + Laser", w: 4, h: 2, rooms: [[0, 0, 2, 2, "shield", "shield", "Shield Generator"], [2, 0, 2, 2, "weapon", "laser", "Laser"]] });
+  const p3 = ST.plan(d, st3, 16, 3, { problemOpts: po });
+  ok(p3.ok && p3.added.length === 1 && p3.moved.length === 1, `plan: a missing shield is added (${p3.reason || ""})`);
+  ok(E.rooms({ rows: p3.rows }).length === E.rooms(d).length + 1 && p3.rows.some((r) => r.cat === "shield" && r.count === 1), "plan: the room list has the new shield");
+  const p3b = ST.plan(d, st3, 16, 3, { problemOpts: po, addMissing: false });
+  ok(p3b.ok && !p3b.added.length && p3b.missing.length === 1 && E.rooms({ rows: p3b.rows }).length === E.rooms(d).length, "plan: or left out");
+  // a room in the way: it takes the place a reused room leaves (same size), else the stamp is refused
+  const p4 = ST.plan(d, st2, 11, 3, { problemOpts: po });
+  ok(p4.ok && p4.swapped.length === 1 && rsn && E.rooms(d)[p4.swapped[0].i].cat === "crew", `plan: the bedroom in the way trades places (${p4.reason || ""})`);
+  const d5 = mini(); d5.rows[2] = { name: "Bedroom", cat: "crew", w: 3, h: 2, count: 1 };
+  const p5 = ST.plan(d5, st2, 11, 3, { problemOpts: po });
+  ok(!p5.ok && /Bedroom is in the way/.test(p5.reason), `plan: refused when a room is in the way (${p5.reason})`);
+  ok(!ST.plan(d, st2, 22, 0, { problemOpts: po }).ok, "plan: refused off the hull");
+  const sp = ST.spots(d, st2, { problemOpts: po });
+  ok(sp.length > 5 && sp.every(([x, y]) => ST.plan(d, st2, x, y, { problemOpts: po }).ok), `spots: ${sp.length}, every one legal`);
+  // a selection as a stamp, put back elsewhere: the same shape
+  const mine = ST.fromSelection(d, [{ type: "room", i: 1 }, { type: "room", i: 2 }, { type: "lift", i: 0 }], "");
+  ok(mine && mine.w === 7 && mine.h === 5 && mine.rooms.length === 2 && same(mine.lifts, [[6, 1, 4]]) && mine.mine && /Weapon/.test(mine.name), `fromSelection: ${JSON.stringify(mine)}`);
+  ok(same(ST.normalize(JSON.parse(JSON.stringify(mine))), mine), "a saved stamp reads back the same");
+  // on real top layouts: every spot found is legal
+  let placed = 0;
+  legal.slice(0, 5).forEach((dd) => stamps.slice(0, 12).forEach((s) => {
+    const spots = ST.spots(dd, s, { problemOpts: po });
+    spots.slice(0, 2).forEach(([x, y]) => {
+      const r = ST.plan(dd, s, x, y, { problemOpts: po });
+      const d2 = Object.assign({}, dd, { rows: r.rows, state: r.state });
+      ok(r.ok && !E.newProblem(dd, r.state, po) && E.rooms(d2).length === d2.state.pos.length, `rank ${dd.rank} stamp ${s.id} at ${x}, ${y}`);
+      placed++;
+    });
+  }));
+  ok(placed >= 20, `stamps placed on top layouts: ${placed}`);
+}
+
+// ---- layout check (lint)
+{
+  const d = mini(), base0 = E.baseSettings(null), po = P0;
+  const items = LT.check(d, { base: base0, armor: [], armorKnown: true, problemOpts: po });
+  const by = (k) => items.filter((it) => it.kind === k);
+  const cut = by("cut")[0];
+  ok(cut && cut.pieces.length === 1 && cut.pieces[0].i === 3 && /x=6, y 1-4/.test(cut.text) && cut.fix && cut.fix.kind === "state", `cut-off laser: the missing lift is named (${cut && cut.text})`);
+  if (cut && cut.fix) {
+    const after = LT.check(Object.assign({}, d, { state: cut.fix.state }), { base: base0, armor: [], armorKnown: true, problemOpts: po });
+    ok(!after.some((it) => it.kind === "cut"), "after the fix no room is cut off");
+  }
+  const lift = by("lift")[0];
+  ok(lift && /both ends/.test(lift.text) && lift.fix && lift.fix.state.lifts.length === 0, "a lift beside no floor: remove it");
+  const vent = by("vent")[0];
+  ok(vent && vent.pieces.length === 1 && vent.fix && vent.fix.state.vents.length === 0, "a vent that links nothing: remove it");
+  ok(by("edge").some((it) => it.pieces[0].i === 0), "the reactor on the hull edge");
+  ok(by("bare").length === 4, `no armor: 4 combat rooms (${by("bare").length})`);
+  ok(by("waste").length === 1 && /could take armor/.test(by("waste")[0].text) && by("waste")[0].fix.kind === "armor", "empty tiles, with an armor fix");
+  // a vent gap: a laser on the same floor two tiles off
+  const dg = mini(); dg.state.pos[3] = [7, 0]; dg.state.lifts = []; dg.state.vents = [];
+  const g = LT.check(dg, { base: base0, armor: [], problemOpts: po }).find((it) => it.kind === "cut");
+  ok(g && g.fix && g.fix.state.vents.length === 1 && same(g.fix.state.vents[0], [6, 1]), `a one-tile gap: a vent joins it (${g && g.text})`);
+  // a lift end: cut back to the decks it reaches
+  const dl = mini(); dl.state.lifts = [[6, 0, 5]]; dl.state.pos[3] = [7, 3];
+  const le = LT.check(dl, { base: base0, armor: [], problemOpts: po }).find((it) => it.kind === "lift");
+  ok(le && le.fix && same(le.fix.state.lifts[0], [6, 1, 4]), `lift ends cut to y 1-4 (${le && JSON.stringify(le.fix)})`);
+  // on top layouts: every local fix keeps the layout legal
+  let fixes = 0;
+  legal.slice(0, 12).forEach((dd) => {
+    const out = LT.check(dd, { base: base0, armor: [], armorKnown: true, problemOpts: po });
+    out.forEach((it) => {
+      ok(typeof it.text === "string" && it.text.length > 20 && Array.isArray(it.pieces) && LT.KIND_LABEL[it.kind], `lint item format ${it.id}`);
+      if (it.fix && it.fix.kind === "state") { fixes++; ok(!E.newProblem(dd, it.fix.state, po), `rank ${dd.rank} ${it.id}: fix is legal`); }
+      if (it.fix && it.fix.kind === "move") ok(it.fix.spots.every(([x, y]) => !E.newProblem(dd, E.placeRoom(dd.state, it.fix.room, x, y), po)), `rank ${dd.rank} ${it.id}: move spots legal`);
+    });
+  });
+  ok(fixes >= 3, `local fixes on top layouts: ${fixes}`);
+}
+
 // ---- the engine: score_breakdown, and the instant check against layout_problems on random edits
 if (!quick) {
   const base = E.baseSettings(null);
@@ -462,6 +611,19 @@ print(json.dumps(out))
   });
   console.log(`info armor preview: ${agree} of ${tot} tiles where the engine put armor (${(100 * agree / Math.max(1, tot)).toFixed(0)}%)`);
   ok(tot > 0 && agree / tot > 0.5, "the armor preview agrees with the engine on most tiles");
+  // the layout check's walking model: the same unreachable combat room pairs as the engine
+  let walkSame = 0, walkTot = 0;
+  res.forEach((r, i) => {
+    const dd = caseDocs[i];
+    if (!dd || !r.msg.layout) return;
+    const m = LT.walkModel(dd, dd.state, { walkNoncombat: base.walk_noncombat, ventGameLinks: base.walk_noncombat }), parts = new Map();
+    m.rs.forEach((q, k) => { if (q.kind === "priority" || q.kind === "combat") { const a = m.anchor(k) || "none" + k; parts.set(a, (parts.get(a) || 0) + 1); } });
+    const all = [...parts.values()].reduce((a, b) => a + b, 0), pairs = [...parts.values()].reduce((a, c) => a + c * (all - c), 0) / 2;
+    walkTot++;
+    if (pairs === r.msg.layout.stats.unreachable_pairs) walkSame++;
+    else console.log(`walk model case ${i}: ${pairs} unreachable pairs, engine ${r.msg.layout.stats.unreachable_pairs}`);
+  });
+  ok(walkTot >= 6 && walkSame === walkTot, `walking model: ${walkSame} of ${walkTot} layouts give the engine's unreachable pairs`);
 
   // score_many (What if): one room at several spots, each the same as scoring that layout on its own
   {

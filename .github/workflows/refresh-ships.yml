@@ -75,6 +75,11 @@ jobs:
           if [ -f data/top_layouts.json ]; then
             if [ -f build/top/layouts.json ]; then python3 tools/loadouts_top.py --raw build/top/layouts.json; else python3 tools/loadouts_top.py; fi
           fi
+      - name: Deck stamps for the Layout editor
+        # writes data/top_stamps.json (the editor's Stamps panel: deck patterns many top ships build the same way)
+        continue-on-error: true
+        run: |
+          if [ -f data/top_layouts.json ]; then python3 tools/stamps_top.py; fi
       - name: Room list planner, what changed, score vs rank
         # writes data/top_planner.json (Room list planner tab), data/top_digest.json and data/top_digest.md (What
         # changed: the latest refresh against the previous one, as markdown ready to post) and data/top_score_rank.json
